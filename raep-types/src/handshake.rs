@@ -245,6 +245,21 @@ pub enum TurnState {
     /// Human approval is pending.
     #[serde(rename = "AWAITING_APPROVAL")]
     AwaitingApproval,
+    /// Thinking: the provider is streaming reasoning.
+    #[serde(rename = "REASONING")]
+    Reasoning,
+    /// Answering: the provider is streaming the answer text.
+    #[serde(rename = "RESPONDING")]
+    Responding,
+    /// Preparing a tool call: its name and arguments are streaming.
+    #[serde(rename = "PREPARING_TOOL")]
+    PreparingTool,
+    /// Compacting the context.
+    #[serde(rename = "COMPACTING")]
+    Compacting,
+    /// A transient failure is being retried.
+    #[serde(rename = "RETRYING")]
+    Retrying,
     /// Turn completed.
     #[serde(rename = "COMPLETED")]
     Completed,

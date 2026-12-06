@@ -88,7 +88,7 @@ with `*` are required. Schema: `https://raep.vyde.dev/v1/payloads/<TYPE>.json`.
 | --- | --- | --- |
 | `SESSION_STATE.status` | `ACTIVE`, `SUSPENDED`, `CLOSED` | — |
 | `SESSION_CLOSED.reason` | `client`, `ttl`, `retention`, `admin`, `parent_closed` | — |
-| `TURN_STATE_CHANGED.state` | `QUEUED`, `CALLING_PROVIDER`, `EXECUTING_TOOL`, `AWAITING_APPROVAL`, `COMPLETED`, `CANCELLED`, `FAILED` | — |
+| `TURN_STATE_CHANGED.state` | `QUEUED`, `CALLING_PROVIDER`, `REASONING`, `RESPONDING`, `PREPARING_TOOL`, `EXECUTING_TOOL`, `AWAITING_APPROVAL`, `COMPACTING`, `RETRYING`, `COMPLETED`, `CANCELLED`, `FAILED` | — |
 | `TURN_STATE_CHANGED.stop_reason` | `end_turn`, `max_tokens`, `cancelled`, `error`, `tool_limit`, `budget_exceeded` | — |
 | `TOKEN_DELTA.channel` | `text`, `reasoning` | — |
 | `TOKEN_DELTA.kind` (reasoning only)` | `summary`, `raw`, `redacted` | — |

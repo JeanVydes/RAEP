@@ -12,6 +12,8 @@ are §21.
 ```text
 USER_INPUT ─▶ QUEUED ─▶ CALLING_PROVIDER ─▶ EXECUTING_TOOL
               │              │                       │
+              │              ├──▶ REASONING · RESPONDING · PREPARING_TOOL
+              │              ├──▶ COMPACTING · RETRYING
               │              └──▶ AWAITING_APPROVAL ──┤
               └──▶ terminal: COMPLETED · CANCELLED · FAILED
 ```

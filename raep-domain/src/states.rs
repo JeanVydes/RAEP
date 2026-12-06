@@ -18,8 +18,18 @@ pub enum TurnState {
     Queued,
     /// The provider is generating output.
     CallingProvider,
+    /// The provider is streaming reasoning.
+    Reasoning,
+    /// The provider is streaming the answer.
+    Responding,
+    /// A tool call is being prepared.
+    PreparingTool,
     /// A tool is executing.
     ExecutingTool,
+    /// The context is being compacted.
+    Compacting,
+    /// A transient failure is being retried.
+    Retrying,
     /// The turn completed successfully.
     Completed,
     /// The turn failed.

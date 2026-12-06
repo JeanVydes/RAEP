@@ -52,13 +52,23 @@ impl fmt::Display for IdentifierError {
 
 impl std::error::Error for IdentifierError {}
 
-id_type!(/// A frame identifier.
-    FrameId);
-id_type!(/// A session identifier.
-    SessionId);
-id_type!(/// A turn identifier.
-    TurnId);
-id_type!(/// A detached job identifier.
-    JobId);
-id_type!(/// A tool-call identifier.
-    ToolCallId);
+id_type!(
+    /// A frame identifier.
+    FrameId
+);
+id_type!(
+    /// A session identifier.
+    SessionId
+);
+id_type!(
+    /// A turn identifier.
+    TurnId
+);
+id_type!(
+    /// A detached job identifier.
+    JobId
+);
+id_type!(
+    /// A tool-call identifier.
+    ToolCallId
+);

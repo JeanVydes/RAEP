@@ -11,13 +11,65 @@ impl TurnState {
     fn can_transition_to(self, next: Self) -> bool {
         match self {
             Self::Queued => matches!(next, Self::CallingProvider | Self::Cancelled | Self::Failed),
+            // The provider's sub-phases are one another's neighbours: it
+            // reasons, answers, prepares a call, and comes back after a tool.
             Self::CallingProvider => matches!(
                 next,
-                Self::ExecutingTool | Self::Completed | Self::Failed | Self::Cancelled
+                Self::Reasoning
+                    | Self::Responding
+                    | Self::PreparingTool
+                    | Self::ExecutingTool
+                    | Self::Compacting
+                    | Self::Retrying
+                    | Self::Completed
+                    | Self::Failed
+                    | Self::Cancelled
+            ),
+            Self::Reasoning => matches!(
+                next,
+                Self::Responding
+                    | Self::PreparingTool
+                    | Self::CallingProvider
+                    | Self::Failed
+                    | Self::Cancelled
+            ),
+            Self::Responding => matches!(
+                next,
+                Self::Reasoning
+                    | Self::PreparingTool
+                    | Self::CallingProvider
+                    | Self::Completed
+                    | Self::Failed
+                    | Self::Cancelled
+            ),
+            Self::PreparingTool => matches!(
+                next,
+                Self::ExecutingTool
+                    | Self::Responding
+                    | Self::CallingProvider
+                    | Self::Failed
+                    | Self::Cancelled
             ),
             Self::ExecutingTool => matches!(
                 next,
-                Self::CallingProvider | Self::Completed | Self::Failed | Self::Cancelled
+                Self::CallingProvider
+                    | Self::Reasoning
+                    | Self::Responding
+                    | Self::Completed
+                    | Self::Failed
+                    | Self::Cancelled
+            ),
+            Self::Compacting => matches!(
+                next,
+                Self::CallingProvider | Self::Responding | Self::Failed | Self::Cancelled
+            ),
+            Self::Retrying => matches!(
+                next,
+                Self::CallingProvider
+                    | Self::Reasoning
+                    | Self::Responding
+                    | Self::Failed
+                    | Self::Cancelled
             ),
             Self::Completed | Self::Failed | Self::Cancelled => false,
         }

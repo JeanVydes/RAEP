@@ -50,6 +50,27 @@ fn typed_payloads_serialize_to_schema_names() {
     })
     .unwrap();
     assert_eq!(state["state"], "CALLING_PROVIDER");
+
+    // The provider's work is split by what it is producing, so a client can
+    // tell reasoning from the answer from a tool call being prepared.
+    for (state, wire) in [
+        (TurnState::Reasoning, "REASONING"),
+        (TurnState::Responding, "RESPONDING"),
+        (TurnState::PreparingTool, "PREPARING_TOOL"),
+        (TurnState::Compacting, "COMPACTING"),
+        (TurnState::Retrying, "RETRYING"),
+    ] {
+        let value = serde_json::to_value(TurnStateChanged {
+            state: state.clone(),
+            stop_reason: None,
+            usage: None,
+            error: None,
+        })
+        .unwrap();
+        assert_eq!(value["state"], wire);
+        let decoded: TurnStateChanged = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.state, state);
+    }
 }
 
 #[test]

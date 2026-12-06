@@ -10,6 +10,10 @@ All notable changes to RAEP are recorded here. The project follows
 - Public documentation site at `https://raep.vyde.dev` (GitHub Pages from `docs/`).
 - Frame index generated from the message catalog (`docs/frame-index.md`).
 - CI: Rust tests, schema/vector validation, frame-index sync, link check.
+- Finer turn phases on `TURN_STATE_CHANGED.state`: `REASONING`, `RESPONDING`,
+  `PREPARING_TOOL`, `COMPACTING` and `RETRYING` beside `CALLING_PROVIDER`. They are
+  optional detail: a server may keep reporting only `CALLING_PROVIDER`, and a client
+  treats any provider phase as a working turn.
 
 ## [0.1.0] - 2026-11-05
 

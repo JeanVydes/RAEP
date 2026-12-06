@@ -717,12 +717,22 @@ Rules:
 ### 12.2 State machine
 
 ```
-QUEUED -> CALLING_PROVIDER <-> EXECUTING_TOOL
-               |    ^              |
-               |    +-- AWAITING_APPROVAL (from EXECUTING_TOOL, before run)
-               v
+QUEUED -> CALLING_PROVIDER -> REASONING | RESPONDING | PREPARING_TOOL
+              ^    |              |           |
+              |    |              +-----------+---> EXECUTING_TOOL <-> CALLING_PROVIDER
+              |    +-- COMPACTING / RETRYING (from any provider phase)
+              |                                  |
+              |                                  +-- AWAITING_APPROVAL (before run)
+              v
   COMPLETED | FAILED | CANCELLED   (terminal)
 ```
+
+The provider phases say what is being produced: `REASONING` while reasoning streams,
+`RESPONDING` while answer text streams, `PREPARING_TOOL` while a tool call's name and
+arguments stream, `EXECUTING_TOOL` while the tool runs, `COMPACTING` while the context is
+rewritten and `RETRYING` between a transient failure and its retry. A server MAY report
+only `CALLING_PROVIDER` for all of them: the finer states are optional detail, and a
+client MUST treat any provider phase as "the turn is working".
 
 Any non-terminal state MAY move to `CANCELLED` on cancel, or to `FAILED` on unrecoverable error. A terminal state is emitted exactly once per turn, and no further events with that `turn_id` follow it except late job events, which carry `job_id`. A turn blocked in `wait_agent` stays in `EXECUTING_TOOL`.
 
@@ -1516,7 +1526,7 @@ Agent tools are called by the model, not sent as frames: `spawn_agent`, `inspect
 | --- | --- |
 | `SESSION_STATE.status` | `ACTIVE`, `SUSPENDED`, `CLOSED` |
 | `SESSION_CLOSED.reason` | `client`, `ttl`, `retention`, `admin`, `parent_closed` |
-| `TURN_STATE_CHANGED.state` | `QUEUED`, `CALLING_PROVIDER`, `EXECUTING_TOOL`, `AWAITING_APPROVAL`, `COMPLETED`, `CANCELLED`, `FAILED` |
+| `TURN_STATE_CHANGED.state` | `QUEUED`, `CALLING_PROVIDER`, `REASONING`, `RESPONDING`, `PREPARING_TOOL`, `EXECUTING_TOOL`, `AWAITING_APPROVAL`, `COMPACTING`, `RETRYING`, `COMPLETED`, `CANCELLED`, `FAILED` |
 | `TURN_STATE_CHANGED.stop_reason` | `end_turn`, `max_tokens`, `cancelled`, `error`, `tool_limit`, `budget_exceeded` |
 | `TOKEN_DELTA.channel` | `text`, `reasoning` |
 | `TOKEN_DELTA.kind` (reasoning only) | `summary`, `raw`, `redacted` |
