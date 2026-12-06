@@ -15,6 +15,7 @@ pub fn session_state(status: SessionStatus) -> SessionState {
 pub fn turn_state(state: TurnState) -> WireTurnState {
     match state {
         TurnState::Queued => WireTurnState::Queued,
+        TurnState::Started => WireTurnState::Started,
         TurnState::CallingProvider => WireTurnState::CallingProvider,
         TurnState::Reasoning => WireTurnState::Reasoning,
         TurnState::Responding => WireTurnState::Responding,

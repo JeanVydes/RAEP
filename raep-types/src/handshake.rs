@@ -236,6 +236,10 @@ pub enum TurnState {
     /// Input is queued.
     #[serde(rename = "QUEUED")]
     Queued,
+    /// The server began working on the turn: it is no longer only queued,
+    /// and the provider has not produced anything yet.
+    #[serde(rename = "STARTED")]
+    Started,
     /// Provider generation is active.
     #[serde(rename = "CALLING_PROVIDER")]
     CallingProvider,

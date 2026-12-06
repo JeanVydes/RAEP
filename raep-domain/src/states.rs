@@ -16,6 +16,8 @@ pub enum SessionStatus {
 pub enum TurnState {
     /// Input is accepted but not executing yet.
     Queued,
+    /// The turn is being processed: nothing from the provider yet.
+    Started,
     /// The provider is generating output.
     CallingProvider,
     /// The provider is streaming reasoning.

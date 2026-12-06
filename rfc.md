@@ -717,7 +717,7 @@ Rules:
 ### 12.2 State machine
 
 ```
-QUEUED -> CALLING_PROVIDER -> REASONING | RESPONDING | PREPARING_TOOL
+QUEUED -> STARTED -> CALLING_PROVIDER -> REASONING | RESPONDING | PREPARING_TOOL
               ^    |              |           |
               |    |              +-----------+---> EXECUTING_TOOL <-> CALLING_PROVIDER
               |    +-- COMPACTING / RETRYING (from any provider phase)
@@ -727,7 +727,8 @@ QUEUED -> CALLING_PROVIDER -> REASONING | RESPONDING | PREPARING_TOOL
   COMPLETED | FAILED | CANCELLED   (terminal)
 ```
 
-The provider phases say what is being produced: `REASONING` while reasoning streams,
+`STARTED` says the server took the turn and is working on it, before the provider has
+produced anything (context assembly, a compaction, a retry). The provider phases say what is being produced: `REASONING` while reasoning streams,
 `RESPONDING` while answer text streams, `PREPARING_TOOL` while a tool call's name and
 arguments stream, `EXECUTING_TOOL` while the tool runs, `COMPACTING` while the context is
 rewritten and `RETRYING` between a transient failure and its retry. A server MAY report
@@ -1526,7 +1527,7 @@ Agent tools are called by the model, not sent as frames: `spawn_agent`, `inspect
 | --- | --- |
 | `SESSION_STATE.status` | `ACTIVE`, `SUSPENDED`, `CLOSED` |
 | `SESSION_CLOSED.reason` | `client`, `ttl`, `retention`, `admin`, `parent_closed` |
-| `TURN_STATE_CHANGED.state` | `QUEUED`, `CALLING_PROVIDER`, `REASONING`, `RESPONDING`, `PREPARING_TOOL`, `EXECUTING_TOOL`, `AWAITING_APPROVAL`, `COMPACTING`, `RETRYING`, `COMPLETED`, `CANCELLED`, `FAILED` |
+| `TURN_STATE_CHANGED.state` | `QUEUED`, `STARTED`, `CALLING_PROVIDER`, `REASONING`, `RESPONDING`, `PREPARING_TOOL`, `EXECUTING_TOOL`, `AWAITING_APPROVAL`, `COMPACTING`, `RETRYING`, `COMPLETED`, `CANCELLED`, `FAILED` |
 | `TURN_STATE_CHANGED.stop_reason` | `end_turn`, `max_tokens`, `cancelled`, `error`, `tool_limit`, `budget_exceeded` |
 | `TOKEN_DELTA.channel` | `text`, `reasoning` |
 | `TOKEN_DELTA.kind` (reasoning only) | `summary`, `raw`, `redacted` |

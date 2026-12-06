@@ -54,6 +54,7 @@ fn typed_payloads_serialize_to_schema_names() {
     // The provider's work is split by what it is producing, so a client can
     // tell reasoning from the answer from a tool call being prepared.
     for (state, wire) in [
+        (TurnState::Started, "STARTED"),
         (TurnState::Reasoning, "REASONING"),
         (TurnState::Responding, "RESPONDING"),
         (TurnState::PreparingTool, "PREPARING_TOOL"),

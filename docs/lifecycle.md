@@ -10,7 +10,7 @@ are §21.
 ## Turns ([RFC §12](../rfc.md#12-turn-lifecycle))
 
 ```text
-USER_INPUT ─▶ QUEUED ─▶ CALLING_PROVIDER ─▶ EXECUTING_TOOL
+USER_INPUT ─▶ QUEUED ─▶ STARTED ─▶ CALLING_PROVIDER ─▶ EXECUTING_TOOL
               │              │                       │
               │              ├──▶ REASONING · RESPONDING · PREPARING_TOOL
               │              ├──▶ COMPACTING · RETRYING

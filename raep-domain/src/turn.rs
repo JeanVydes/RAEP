@@ -10,7 +10,25 @@ impl TurnState {
 
     fn can_transition_to(self, next: Self) -> bool {
         match self {
-            Self::Queued => matches!(next, Self::CallingProvider | Self::Cancelled | Self::Failed),
+            Self::Queued => matches!(
+                next,
+                Self::Started | Self::CallingProvider | Self::Cancelled | Self::Failed
+            ),
+            // Started is "the work began": any phase the work can be in may
+            // follow it, and none of them returns to it.
+            Self::Started => matches!(
+                next,
+                Self::CallingProvider
+                    | Self::Reasoning
+                    | Self::Responding
+                    | Self::PreparingTool
+                    | Self::ExecutingTool
+                    | Self::Compacting
+                    | Self::Retrying
+                    | Self::Completed
+                    | Self::Failed
+                    | Self::Cancelled
+            ),
             // The provider's sub-phases are one another's neighbours: it
             // reasons, answers, prepares a call, and comes back after a tool.
             Self::CallingProvider => matches!(
