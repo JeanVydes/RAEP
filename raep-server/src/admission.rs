@@ -47,6 +47,12 @@ pub enum Decision {
         /// Recorded outcome, if retained.
         outcome: Option<Value>,
     },
+    /// The operation was admitted earlier and its outcome is indeterminate:
+    /// its reservation was abandoned or dropped. Never execute it again.
+    Indeterminate {
+        /// Receipt of the original operation.
+        receipt: OperationReceipt,
+    },
 }
 
 /// The admission pipeline for one server.
@@ -119,6 +125,7 @@ impl AdmissionPipeline {
                 receipt,
                 outcome: Some(outcome.clone()),
             }),
+            Admission::Indeterminate => Ok(Decision::Indeterminate { receipt }),
         }
     }
 

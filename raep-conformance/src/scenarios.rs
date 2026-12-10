@@ -212,6 +212,7 @@ pub fn run(scenario: &Scenario) -> Result<ScenarioResult, String> {
                     }
                     Decision::Duplicate => DecisionMarker::Duplicate,
                     Decision::Replay { .. } => DecisionMarker::Replay,
+                    Decision::Indeterminate { .. } => DecisionMarker::Indeterminate,
                 });
             }
             Step::Settle => {
@@ -259,9 +260,10 @@ pub fn run(scenario: &Scenario) -> Result<ScenarioResult, String> {
                     }
                     Decision::Duplicate => DecisionMarker::Duplicate,
                     Decision::Replay { .. } => DecisionMarker::Replay,
-                });
-            }
-            Step::HistoryPage => {
+                    Decision::Indeterminate { .. } => DecisionMarker::Indeterminate,
+            });
+        }
+        Step::HistoryPage => {
                 let session = raep_domain::EntityId::new("session-1").map_err(|e| e.to_string())?;
                 fixture.history_items =
                     futures_lite_block_on(fixture.runtime.inner.page(&session, None, 10))
@@ -304,6 +306,7 @@ enum DecisionMarker {
     Execute,
     Duplicate,
     Replay,
+    Indeterminate,
 }
 
 fn futures_lite_block_on<T>(future: raep_ports::BoxFuture<'_, T>) -> T {
