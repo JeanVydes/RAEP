@@ -61,6 +61,7 @@ pub struct ReferenceRuntime {
     configuration_revision: BTreeMap<String, u64>,
     deferred_configuration: BTreeMap<String, Value>,
     views: BTreeMap<String, (u64, raep_types::View)>,
+    jobs: BTreeMap<String, (raep_types::JobState, Vec<raep_types::OutputChunk>)>,
     next: u64,
 }
 
@@ -437,6 +438,20 @@ impl PresentationAccess for ReferenceRuntime {
 }
 
 impl ReferenceRuntime {
+    /// Records a job with its retained output.
+    pub fn record_job(
+        &mut self,
+        id: &str,
+        state: raep_types::JobState,
+        output: Vec<raep_types::OutputChunk>,
+    ) -> Result<(), ReferenceFailure> {
+        if self.jobs.contains_key(id) {
+            return Err(ReferenceFailure::Exhausted);
+        }
+        self.jobs.insert(id.to_owned(), (state, output));
+        Ok(())
+    }
+
     /// Publishes a view for a resource at a revision.
     ///
     /// A later revision supersedes an earlier one; a lower revision is refused
@@ -454,5 +469,80 @@ impl ReferenceRuntime {
         }
         self.views.insert(resource.to_owned(), (revision, view));
         Ok(())
+    }
+}
+
+impl raep_ports::JobControl for ReferenceRuntime {
+    type Error = ReferenceFailure;
+
+    fn state<'a>(
+        &'a self,
+        job: &'a EntityId,
+    ) -> BoxFuture<'a, Result<Option<raep_types::JobState>, Self::Error>> {
+        Box::pin(async move { Ok(self.jobs.get(job.as_str()).map(|(state, _)| state.clone())) })
+    }
+
+    fn output<'a>(
+        &'a self,
+        job: &'a EntityId,
+        from_index: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<Vec<raep_types::OutputChunk>, Self::Error>> {
+        Box::pin(async move {
+            let chunks = self
+                .jobs
+                .get(job.as_str())
+                .map(|(_, chunks)| chunks.as_slice())
+                .unwrap_or_default();
+            Ok(chunks
+                .iter()
+                .skip(usize::try_from(from_index).unwrap_or(usize::MAX))
+                .take(limit)
+                .cloned()
+                .collect())
+        })
+    }
+
+    fn cancel<'a>(&'a mut self, job: &'a EntityId) -> BoxFuture<'a, Result<(), Self::Error>> {
+        Box::pin(async move {
+            match self.jobs.get_mut(job.as_str()) {
+                Some((state, _)) if *state == raep_types::JobState::Running => {
+                    *state = raep_types::JobState::Killed;
+                    Ok(())
+                }
+                Some(_) => Err(ReferenceFailure::Exhausted),
+                None => Err(ReferenceFailure::Exhausted),
+            }
+        })
+    }
+
+    fn list<'a>(
+        &'a self,
+        query: &'a raep_ports::JobQuery,
+    ) -> BoxFuture<'a, Result<Vec<raep_ports::JobSummary>, Self::Error>> {
+        Box::pin(async move {
+            let limit = query.limit.unwrap_or(100);
+            let wanted = query
+                .status
+                .as_deref()
+                .map(|status| status.to_ascii_uppercase());
+            // The limit is applied while collecting, never after building the
+            // whole list.
+            Ok(self
+                .jobs
+                .iter()
+                .filter(|(_, (state, _))| {
+                    wanted
+                        .as_deref()
+                        .is_none_or(|wanted| format!("{state:?}").eq_ignore_ascii_case(wanted))
+                })
+                .take(usize::try_from(limit).unwrap_or(usize::MAX))
+                .map(|(id, (state, chunks))| raep_ports::JobSummary {
+                    id: EntityId::new(id.clone()).unwrap_or_else(|_| EntityId::new("job").unwrap()),
+                    state: state.clone(),
+                    output_chunks: chunks.len() as u64,
+                })
+                .collect())
+        })
     }
 }

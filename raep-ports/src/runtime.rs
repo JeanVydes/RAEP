@@ -448,4 +448,33 @@ pub trait JobControl {
 
     /// Requests cancellation.
     fn cancel<'a>(&'a mut self, job: &'a EntityId) -> BoxFuture<'a, Result<(), Self::Error>>;
+
+    /// Lists jobs matching a bounded query, newest first.
+    ///
+    /// The adapter must honour `limit` while collecting, never after building
+    /// the whole list, and must return a typed error for an unusable limit.
+    fn list<'a>(
+        &'a self,
+        query: &'a JobQuery,
+    ) -> BoxFuture<'a, Result<Vec<JobSummary>, Self::Error>>;
+}
+
+/// A bounded query over a runtime's jobs.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct JobQuery {
+    /// Optional status filter, compared case-insensitively with the job state.
+    pub status: Option<String>,
+    /// Maximum results; `None` means the adapter's default bound.
+    pub limit: Option<u64>,
+}
+
+/// One job as listed by the runtime.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct JobSummary {
+    /// Job identity.
+    pub id: EntityId,
+    /// Current state.
+    pub state: JobState,
+    /// Number of retained output chunks.
+    pub output_chunks: u64,
 }

@@ -306,4 +306,11 @@ impl JobControl for Absent {
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
         Self::unsupported()
     }
+
+    fn list<'a>(
+        &'a self,
+        _query: &'a raep_ports::JobQuery,
+    ) -> BoxFuture<'a, Result<Vec<raep_ports::JobSummary>, Self::Error>> {
+        Self::unsupported()
+    }
 }

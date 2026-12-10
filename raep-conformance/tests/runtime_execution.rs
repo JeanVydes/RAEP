@@ -298,3 +298,72 @@ fn an_unregistered_extension_is_unsupported_but_a_registered_one_is_checked() {
     );
     assert!(matches!(outcome, Err(ServerError::UnsupportedOperation(_))));
 }
+
+#[test]
+fn job_listing_is_bounded_and_honours_its_filter() {
+    use raep_ports::{JobControl, JobQuery};
+    use raep_types::{JobState, OutputChunk};
+
+    let mut runtime = ReferenceRuntime::new();
+    let session = raep_domain::EntityId::new("job-1").unwrap();
+    runtime
+        .record_job("job-1", JobState::Running, Vec::new())
+        .unwrap();
+    runtime
+        .record_job(
+            "job-2",
+            JobState::Completed,
+            vec![
+                OutputChunk {
+                    stream: "stdout".to_owned(),
+                    index: 0,
+                    data: "one".to_owned(),
+                },
+                OutputChunk {
+                    stream: "stdout".to_owned(),
+                    index: 1,
+                    data: "two".to_owned(),
+                },
+            ],
+        )
+        .unwrap();
+    runtime
+        .record_job("job-3", JobState::Completed, Vec::new())
+        .unwrap();
+
+    // No filter: the limit is applied while collecting.
+    let all = block_on(runtime.list(&JobQuery {
+        status: None,
+        limit: Some(2),
+    }))
+    .unwrap();
+    assert_eq!(all.len(), 2);
+
+    // Status filter, case-insensitive.
+    let completed = block_on(runtime.list(&JobQuery {
+        status: Some("completed".to_owned()),
+        limit: Some(10),
+    }))
+    .unwrap();
+    assert_eq!(completed.len(), 2);
+    assert!(completed
+        .iter()
+        .all(|summary| summary.state == JobState::Completed));
+
+    // State and retained output are observable per job.
+    assert_eq!(
+        block_on(runtime.state(&session)).unwrap(),
+        Some(JobState::Running)
+    );
+    let job_two = raep_domain::EntityId::new("job-2").unwrap();
+    assert_eq!(block_on(runtime.output(&job_two, 0, 1)).unwrap().len(), 1);
+
+    // Cancellation is a real transition, and cancelling a finished job is a
+    // conflict, not a silent success.
+    block_on(runtime.cancel(&session)).unwrap();
+    assert_eq!(
+        block_on(runtime.state(&session)).unwrap(),
+        Some(JobState::Killed)
+    );
+    assert!(block_on(runtime.cancel(&job_two)).is_err());
+}
