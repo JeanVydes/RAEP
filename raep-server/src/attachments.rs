@@ -11,6 +11,8 @@
 //! A controller change goes through a reservation: the previous controller
 //! keeps its authority until the replacement is authorized and committed, and
 //! a failed or cancelled reservation leaves the previous state coherent.
+//! Every reservation belongs to one authority transition, identified by a
+//! generation, so a stale reservation can never grant a newer one.
 
 use raep_types::AttachMode;
 use std::collections::BTreeMap;
@@ -71,6 +73,8 @@ pub enum AttachmentError {
     },
     /// The session is closed and accepts no attachments.
     SessionClosed,
+    /// The reservation was superseded by a newer authority transition.
+    StaleReservation,
 }
 
 impl fmt::Display for AttachmentError {
@@ -85,6 +89,7 @@ impl fmt::Display for AttachmentError {
             Self::NotController => formatter.write_str("the attachment is not a controller"),
             Self::LimitReached { max } => write!(formatter, "at most {max} attachments"),
             Self::SessionClosed => formatter.write_str("the session is closed"),
+            Self::StaleReservation => formatter.write_str("the reservation is stale"),
         }
     }
 }
@@ -126,7 +131,14 @@ pub struct AttachmentSet {
     closed: bool,
     attachments: BTreeMap<AttachmentId, Attachment>,
     controller: Option<AttachmentId>,
-    pending: Option<AttachmentId>,
+    pending: Option<Pending>,
+    generation: u64,
+}
+
+#[derive(Clone, Debug)]
+struct Pending {
+    id: AttachmentId,
+    generation: u64,
 }
 
 impl AttachmentSet {
@@ -138,10 +150,12 @@ impl AttachmentSet {
             attachments: BTreeMap::new(),
             controller: None,
             pending: None,
+            generation: 0,
         }
     }
 
-    /// Marks the logical session closed; no new attachment is accepted.
+    /// Marks the logical session closed: no new attachment is accepted and
+    /// control is released.
     pub fn close(&mut self) {
         self.closed = true;
         self.pending = None;
@@ -207,11 +221,19 @@ impl AttachmentSet {
         Ok(())
     }
 
+    fn next_generation(&mut self) -> Result<u64, AttachmentError> {
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .ok_or(AttachmentError::TakeoverInProgress)?;
+        Ok(self.generation)
+    }
+
     /// Reserves control for a controller attachment.
     ///
-    /// With no controller the reservation commits immediately. With a live
+    /// With no controller the reservation can be granted. With a live
     /// controller it succeeds only when `takeover` is requested, and the
-    /// previous controller keeps control until [`Reservation::grant`].
+    /// previous controller keeps control until [`AttachmentSet::grant`].
     ///
     /// # Errors
     ///
@@ -237,54 +259,104 @@ impl AttachmentSet {
                 });
             }
         }
-        self.pending = Some(id.clone());
+        if !self.attachments.contains_key(&id) && self.attachments.len() >= self.max_attachments {
+            return Err(AttachmentError::LimitReached {
+                max: self.max_attachments,
+            });
+        }
+        let generation = self.next_generation()?;
+        self.pending = Some(Pending {
+            id: id.clone(),
+            generation,
+        });
         Ok(Reservation {
             attachment: Attachment {
                 id,
                 principal: principal.into(),
                 mode: AttachMode::Controller,
             },
+            generation,
             committed: false,
         })
     }
 
     /// Commits a reservation and returns the superseded controller.
     ///
+    /// The superseded attachment is not left claiming controller mode: it is
+    /// demoted to observer in the same transition. A reservation whose
+    /// generation no longer matches the pending transition is stale and does
+    /// nothing.
+    ///
     /// # Errors
     ///
-    /// Returns [`AttachmentError::NotAttached`] when the reservation is stale.
+    /// Returns [`AttachmentError::StaleReservation`] when the reservation is
+    /// stale, and [`AttachmentError::LimitReached`] or
+    /// [`AttachmentError::SessionClosed`] when the transition cannot commit.
     pub fn grant(
         &mut self,
         reservation: &mut Reservation,
     ) -> Result<Option<AttachmentId>, AttachmentError> {
-        if reservation.committed || self.pending.as_ref() != Some(&reservation.attachment.id) {
-            return Err(AttachmentError::NotAttached);
+        if reservation.committed {
+            return Err(AttachmentError::StaleReservation);
+        }
+        let pending = self
+            .pending
+            .as_ref()
+            .ok_or(AttachmentError::StaleReservation)?;
+        if pending.id != reservation.attachment.id || pending.generation != reservation.generation {
+            return Err(AttachmentError::StaleReservation);
         }
         if self.closed {
             return Err(AttachmentError::SessionClosed);
         }
+        // Validate the replacement before mutating anything.
+        let replacing = self.attachments.get(&reservation.attachment.id);
+        if replacing.is_none() && self.attachments.len() >= self.max_attachments {
+            return Err(AttachmentError::LimitReached {
+                max: self.max_attachments,
+            });
+        }
         self.pending = None;
-        self.open(reservation.attachment.clone())?;
+        self.attachments.insert(
+            reservation.attachment.id.clone(),
+            reservation.attachment.clone(),
+        );
         let previous = self.controller.replace(reservation.attachment.id.clone());
+        if let Some(previous_id) = &previous {
+            if previous_id != &reservation.attachment.id {
+                if let Some(attachment) = self.attachments.get_mut(previous_id) {
+                    attachment.mode = AttachMode::Observer;
+                }
+            }
+        }
         reservation.committed = true;
         Ok(previous)
     }
 
     /// Cancels a reservation, leaving control unchanged.
+    ///
+    /// A stale reservation cancels nothing.
     pub fn cancel(&mut self, reservation: Reservation) {
-        if self.pending.as_ref() == Some(&reservation.attachment.id) {
+        if self.pending.as_ref().is_some_and(|pending| {
+            pending.id == reservation.attachment.id && pending.generation == reservation.generation
+        }) {
             self.pending = None;
         }
     }
 
     /// Removes one attachment.
     ///
-    /// Removing the controller releases control.
+    /// Removing the controller releases control; a pending reservation for it
+    /// is dropped too.
     pub fn detach(&mut self, id: &AttachmentId) -> Option<Attachment> {
         if self.controller.as_ref() == Some(id) {
             self.controller = None;
         }
-        if self.pending.as_ref() == Some(id) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| &pending.id == id)
+        {
             self.pending = None;
         }
         self.attachments.remove(id)
@@ -307,15 +379,23 @@ impl AttachmentSet {
     pub fn holds_control(&self, id: &AttachmentId) -> bool {
         self.controller.as_ref() == Some(id)
     }
+
+    /// Returns whether a takeover is negotiating.
+    pub fn takeover_in_progress(&self) -> bool {
+        self.pending.is_some()
+    }
 }
 
 /// An in-progress controller change.
 ///
 /// Dropping it without [`AttachmentSet::grant`] leaves the previous
-/// controller in place.
+/// controller in place and the pending transition blocked; callers should
+/// [`AttachmentSet::cancel`] it on disconnect. A reservation is bound to one
+/// authority transition by generation and can never grant a later one.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Reservation {
     attachment: Attachment,
+    generation: u64,
     committed: bool,
 }
 
@@ -323,5 +403,10 @@ impl Reservation {
     /// Returns the attachment the reservation is for.
     pub fn attachment(&self) -> &Attachment {
         &self.attachment
+    }
+
+    /// Returns the authority transition this reservation belongs to.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 }
