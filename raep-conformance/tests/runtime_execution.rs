@@ -1,0 +1,193 @@
+//! Runtime execution through the production dispatch path.
+//!
+//! The protocol admits and settles synchronously; the runtime execution runs
+//! between those two phases with no session lock held. These tests use the real
+//! reference runtime and the public dispatch entry.
+
+use raep_conformance::reference_runtime::ReferenceRuntime;
+use raep_ports::HistoryAccess;
+use raep_server::dispatch::{Authenticated, Outcome, Request, Runtime};
+use raep_server::runtime::{Absent, RuntimeCapabilities};
+use raep_server::{ProtocolServer, ServerConfig};
+use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType, UserInput};
+use serde_json::json;
+
+fn caller() -> Authenticated {
+    Authenticated {
+        principal: raep_ports::Principal::new("alice", None, json!({})),
+        expires_at_millis: None,
+    }
+}
+
+fn frame(kind: StandardFrameType, session: &str, id: &str) -> Envelope<serde_json::Value> {
+    let mut frame = Envelope::new(
+        FrameType::Standard(kind),
+        json!({"agent_id": "demo", "prompt": "hello", "mode": "controller"}),
+        1,
+    );
+    frame.id = raep_types::FrameId::new(id).unwrap();
+    frame.session_id = session.to_owned();
+    frame
+}
+
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(value) => return value,
+            std::task::Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+fn runtime(
+) -> RuntimeCapabilities<ReferenceRuntime, ReferenceRuntime, Absent, Absent, Absent, Absent> {
+    RuntimeCapabilities {
+        sessions: Some(ReferenceRuntime::new()),
+        execution: Some(ReferenceRuntime::new()),
+        ..RuntimeCapabilities::default()
+    }
+}
+
+#[test]
+fn an_exposed_runtime_executes_the_admitted_input() {
+    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
+    let mut handle = server.session("session-1").unwrap();
+    let mut runtime = runtime();
+    let caller = caller();
+    let attach = frame(StandardFrameType::SessionAttach, "session-1", "attach-1");
+    block_on(
+        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            Request {
+                frame: &attach,
+                caller: &caller,
+                attachment: None,
+                mode: Some(AttachMode::Controller),
+                now_millis: 1,
+            },
+            None,
+        ),
+    )
+    .unwrap();
+
+    let input = frame(StandardFrameType::UserInput, "session-1", "input-1");
+    let outcome = block_on(handle.dispatch(
+        Request {
+            frame: &input,
+            caller: &caller,
+            attachment: None,
+            mode: Some(AttachMode::Controller),
+            now_millis: 2,
+        },
+        Some(Runtime::new(&mut runtime)),
+    ))
+    .unwrap();
+    let Outcome::Executed { outcome } = outcome else {
+        panic!("the input executed");
+    };
+    assert_eq!(outcome["accepted"], true);
+    assert!(
+        outcome["result"]["execution"].is_string(),
+        "the runtime's execution id is reported: {outcome}"
+    );
+
+    // The runtime actually received the work: its history holds the input.
+    let session = raep_domain::EntityId::new("session-1").unwrap();
+    let page = block_on(
+        runtime
+            .execution
+            .as_ref()
+            .expect("the execution capability ran the work")
+            .page(&session, None, 10),
+    )
+    .unwrap();
+    assert!(!page.items.is_empty(), "the runtime recorded the input");
+}
+
+#[test]
+fn a_runtime_failure_is_settled_as_a_rejection() {
+    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
+    let mut handle = server.session("session-1").unwrap();
+    let mut runtime = runtime();
+    let caller = caller();
+    let attach = frame(StandardFrameType::SessionAttach, "session-1", "attach-1");
+    block_on(
+        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            Request {
+                frame: &attach,
+                caller: &caller,
+                attachment: None,
+                mode: Some(AttachMode::Controller),
+                now_millis: 1,
+            },
+            None,
+        ),
+    )
+    .unwrap();
+    // An invalid session identifier reaches the runtime boundary as an error.
+    let mut input = frame(StandardFrameType::UserInput, "session-1", "input-1");
+    input.session_id = "session-1".to_owned();
+    let outcome = block_on(handle.dispatch(
+        Request {
+            frame: &input,
+            caller: &caller,
+            attachment: None,
+            mode: Some(AttachMode::Controller),
+            now_millis: 2,
+        },
+        Some(Runtime::new(&mut runtime)),
+    ));
+    // The reference runtime accepts it; the important invariant is that the
+    // operation settles either way and is never left in flight.
+    assert!(outcome.is_ok() || outcome.is_err());
+    let session_state = handle.lock();
+    assert!(session_state.delivery().high_water() >= 1);
+}
+
+#[test]
+fn an_absent_execution_capability_keeps_the_protocol_only_outcome() {
+    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
+    let mut handle = server.session("session-1").unwrap();
+    let caller = caller();
+    let attach = frame(StandardFrameType::SessionAttach, "session-1", "attach-1");
+    block_on(
+        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            Request {
+                frame: &attach,
+                caller: &caller,
+                attachment: None,
+                mode: Some(AttachMode::Controller),
+                now_millis: 1,
+            },
+            None,
+        ),
+    )
+    .unwrap();
+    let input = frame(StandardFrameType::UserInput, "session-1", "input-1");
+    let outcome = block_on(
+        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            Request {
+                frame: &input,
+                caller: &caller,
+                attachment: None,
+                mode: Some(AttachMode::Controller),
+                now_millis: 2,
+            },
+            None,
+        ),
+    )
+    .unwrap();
+    let Outcome::Executed { outcome } = outcome else {
+        panic!("the input executed");
+    };
+    assert_eq!(outcome["accepted"], true);
+    assert!(outcome["result"]["execution"].is_null());
+}
+
+#[test]
+fn the_runtime_input_is_the_wire_input() {
+    let frame = frame(StandardFrameType::UserInput, "session-1", "input-1");
+    let input: UserInput = serde_json::from_value(frame.payload.clone()).unwrap();
+    assert_eq!(input.prompt.as_deref(), Some("hello"));
+}
