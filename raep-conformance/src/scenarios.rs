@@ -1,11 +1,14 @@
 #![warn(missing_docs)]
 
-//! Executable conformance scenarios.
+//! Executable component scenarios.
 //!
-//! A scenario drives the public protocol path of a running server through a
-//! carrier, exactly as a client would. It never reaches into the server's
-//! private state; when it needs a failure, the fixture is configured to
-//! produce one.
+//! These drive individual protocol mechanisms - delivery, admission,
+//! attachment authority, a runtime capability - against a fixture that holds
+//! them as separate objects. They are component and composition tests, not
+//! protocol conformance: they never open a carrier connection and never
+//! exercise the server's dispatch path. Public black-box conformance lives in
+//! `raep-conformance/tests/black_box.rs`, which speaks real WebSocket and
+//! HTTP/SSE to the reference server.
 
 use crate::reference_runtime::ReferenceRuntime;
 use raep_ports::{
@@ -59,8 +62,10 @@ pub enum Step {
     Acknowledge(String, u64),
     /// Read replay after a cursor.
     Replay(u64),
-    /// Reserve controller authority.
+    /// Reserve controller authority and commit it.
     ReserveController(String),
+    /// Reserve controller authority and cancel it.
+    CancelControllerReservation(String),
     /// Admit one request under a principal.
     Admit(String),
     /// Settle the last admitted request.
@@ -92,6 +97,8 @@ pub enum Expectation {
     Observed(&'static str),
     /// History returned this many items.
     HistoryItems(usize),
+    /// The controller is this attachment (or none).
+    Controller(Option<String>),
 }
 
 /// The fixture a scenario runs against.
@@ -192,10 +199,26 @@ pub fn run(scenario: &Scenario) -> Result<ScenarioResult, String> {
                     .attachments
                     .reserve_controller(id, "principal", true)
                     .map_err(|error| error.to_string())?;
+                // The reservation alone changes nothing: the previous
+                // controller keeps control until the grant commits.
+                if fixture.attachments.controller().map(|c| c.id().as_str()) == Some(name.as_str())
+                {
+                    return Ok(ScenarioResult::Fail {
+                        reason: format!("{name}: a reservation granted control before commit"),
+                    });
+                }
                 fixture
                     .attachments
                     .grant(&mut reservation)
                     .map_err(|error| error.to_string())?;
+            }
+            Step::CancelControllerReservation(name) => {
+                let id = AttachmentId::new(name.clone()).map_err(|error| error.to_string())?;
+                let reservation = fixture
+                    .attachments
+                    .reserve_controller(id, "principal", true)
+                    .map_err(|error| error.to_string())?;
+                fixture.attachments.cancel(reservation);
             }
             Step::Admit(principal) => {
                 // A retry resends the same operation: same id, same content.
@@ -289,6 +312,13 @@ pub fn run(scenario: &Scenario) -> Result<ScenarioResult, String> {
                             | (Some(ExecutionObservation::Settled { .. }), &"settled")
                     ),
                     Expectation::HistoryItems(expected) => fixture.history_items == *expected,
+                    Expectation::Controller(expected) => {
+                        fixture
+                            .attachments
+                            .controller()
+                            .map(|c| c.id().as_str().to_owned())
+                            == *expected
+                    }
                 };
                 if !holds {
                     return Ok(ScenarioResult::Fail {

@@ -54,7 +54,9 @@ fn multi_observer_acknowledgement_preserves_replay() {
 }
 
 #[test]
-fn concurrent_duplicates_are_admitted_once() {
+fn a_retried_operation_is_admitted_once() {
+    // Sequential duplicates at the component level; genuine concurrency is
+    // covered by raep-core's registry tests and the black-box carrier tests.
     let result = run(&scenario(
         "idempotent-admission",
         vec![
@@ -76,7 +78,20 @@ fn a_takeover_is_reserved_before_it_is_granted() {
         "controller-takeover",
         vec![
             Step::ReserveController("a1".to_owned()),
+            expect(
+                "the first attachment controls",
+                Expectation::Controller(Some("a1".to_owned())),
+            ),
             Step::ReserveController("a2".to_owned()),
+            expect(
+                "the takeover replaced the controller",
+                Expectation::Controller(Some("a2".to_owned())),
+            ),
+            Step::CancelControllerReservation("a3".to_owned()),
+            expect(
+                "a cancelled takeover changes nothing",
+                Expectation::Controller(Some("a2".to_owned())),
+            ),
         ],
     ))
     .unwrap();

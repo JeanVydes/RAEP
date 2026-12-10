@@ -294,6 +294,8 @@ pub enum StopReason {
 }
 
 /// A bounded server limit advertised during handshake.
+///
+/// Every field is optional: an absent limit means the RFC default applies.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HelloLimits {
     /// Largest accepted frame.
@@ -308,6 +310,46 @@ pub struct HelloLimits {
     pub max_queued_inputs: Option<u64>,
     /// Maximum commands per second.
     pub max_commands_per_s: Option<u64>,
+    /// Parts in one content array.
+    pub max_parts: Option<u64>,
+    /// Raw bytes of one inline source.
+    pub max_inline_bytes: Option<u64>,
+    /// Largest upload.
+    pub max_upload_bytes: Option<u64>,
+    /// Retention of job output, in seconds.
+    pub job_output_retention_s: Option<u64>,
+    /// How long a closed or idle session is kept, in seconds.
+    pub session_retention_s: Option<u64>,
+    /// Largest client tool result.
+    pub max_client_tool_result_bytes: Option<u64>,
+    /// Largest tool result passed to the model.
+    pub max_tool_result_bytes: Option<u64>,
+    /// Largest realtime input stream.
+    pub max_input_stream_bytes: Option<u64>,
+    /// Largest workspace snapshot.
+    pub max_workspace_bytes: Option<u64>,
+    /// Snapshots kept per session.
+    pub max_snapshots: Option<u64>,
+    /// Pinned turns per session.
+    pub max_pinned_turns: Option<u64>,
+    /// Controllers and viewers attached at once.
+    pub max_participants: Option<u64>,
+    /// Retention of runs, in seconds.
+    pub run_retention_s: Option<u64>,
+    /// Largest inspect_agent response.
+    pub max_inspect_bytes: Option<u64>,
+    /// Largest structured child output.
+    pub max_result_bytes: Option<u64>,
+    /// Retention of a closed child, in seconds.
+    pub child_retention_s: Option<u64>,
+    /// Notification targets per session.
+    pub max_notify_targets: Option<u64>,
+    /// Largest output part.
+    pub max_output_part_bytes: Option<u64>,
+    /// Largest export bundle.
+    pub max_export_bytes: Option<u64>,
+    /// Lifetime of an export download, in seconds.
+    pub export_ttl_s: Option<u64>,
 }
 
 /// Server handshake payload.

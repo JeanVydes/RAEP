@@ -28,8 +28,14 @@ cargo test --workspace --no-default-features --locked
 echo "== MSRV"
 if rustup toolchain list 2>/dev/null | grep -q '^1.89.0'; then
   cargo +1.89.0 check --workspace --all-features --locked
+elif [ "${RAEP_ALLOW_SKIPPED_MSRV:-0}" = "1" ]; then
+  echo "WAIVED: MSRV toolchain 1.89.0 is not installed (RAEP_ALLOW_SKIPPED_MSRV=1)"
+  MSRV_WAIVED=1
 else
-  echo "SKIPPED: MSRV toolchain 1.89.0 is not installed (rust-version = 1.89)"
+  echo "FAILED: MSRV toolchain 1.89.0 is not installed (rust-version = 1.89)"
+  echo "Install it with: rustup toolchain install 1.89.0"
+  echo "Set RAEP_ALLOW_SKIPPED_MSRV=1 only to run the rest locally; CI never waives it."
+  exit 1
 fi
 
 echo "== dependency graph"
@@ -47,4 +53,9 @@ echo "== spec: registries agree"
 echo "== spec: links"
 "$PY" scripts/check_links.py
 
-echo "== all checks passed"
+echo "== done"
+if [ "${MSRV_WAIVED:-0}" = "1" ]; then
+  echo "== all runnable checks passed; MSRV was WAIVED, not verified"
+else
+  echo "== all checks passed"
+fi
