@@ -15,6 +15,7 @@ pub mod admission;
 pub mod attachments;
 pub mod delivery;
 pub mod idempotency;
+pub mod runtime;
 
 use delivery::SessionDelivery;
 use raep_types::{Envelope, FrameType, Hello, HelloLimits, StandardFrameType, WIRE_VERSION};
