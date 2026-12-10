@@ -253,6 +253,32 @@ fn capability_negotiation_is_not_authorization() {
 }
 
 #[test]
+fn a_relationship_is_not_a_grant() {
+    let mut links = raep_types::ResourceLinks::default();
+    links.relate(raep_types::Relationship {
+        from: "parent".to_owned(),
+        to: "child".to_owned(),
+        kind: raep_types::RelationshipKind::Child,
+        provenance: None,
+    });
+    assert!(!links.permits("parent-user", "control", 0));
+
+    links.grant(
+        "parent-user",
+        raep_types::Grant {
+            resource: "child".to_owned(),
+            operation: "control".to_owned(),
+            delegable: false,
+            expires_at: Some(100),
+        },
+    );
+    assert!(links.permits("parent-user", "control", 99));
+    assert!(!links.permits("parent-user", "control", 100));
+    assert!(!links.permits("parent-user", "cancel", 0));
+    assert!(!links.permits("stranger", "control", 0));
+}
+
+#[test]
 fn usage_never_represents_missing_values_as_zero() {
     let usage = UsageObservation::default();
     let encoded = serde_json::to_value(&usage).unwrap();

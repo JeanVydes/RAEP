@@ -19,7 +19,14 @@ USER_INPUT ─▶ QUEUED ─▶ STARTED ─▶ CALLING_PROVIDER ─▶ EXECUTING
 ```
 
 - One active turn per session at a time; `queue_policy` decides what a
-  second input does (`reject` / `queue` / `interrupt`).
+  second input does (`reject` / `queue` / `interrupt` / `steer`).
+- The diagram is a presentation of two independent dimensions: the
+  **lifecycle** (admitted, queued, active, cancelling, settled with a typed
+  outcome) and the **activities** happening now (several may coexist). A
+  settled turn is never reopened by a late event.
+- Steering reports its milestones (`ACCEPTED`, `QUEUED`, `APPLIED`,
+  `REJECTED`, `CANCELLED`, `SUPERSEDED`); acceptance does not prove the
+  runtime consumed the content.
 - Deltas stream (`TOKEN_DELTA`, `TOOL_OUTPUT_DELTA`, `JOB_PROGRESS_DELTA`)
   until the terminal `TURN_STATE_CHANGED`.
 - `CANCEL_TURN` stops the active turn; cancellation is not failure.
@@ -36,9 +43,10 @@ Client-side tools invert step 3: `CLIENT_TOOL_REQUEST` → `CLIENT_TOOL_RESULT`.
 ## Background jobs ([RFC §14](../rfc.md#14-background-jobs))
 
 `JOB_STARTED` → `JOB_PROGRESS_DELTA` → `JOB_FINISHED` (`RUNNING` … terminal).
-`JOB_LIST` / `JOB_GET` query them. On completion the result is injected into
-the agent history as a system event, possibly starting a new turn
-(`triggered_new_turn`).
+`JOB_LIST` / `JOB_GET` query them. Whether a completed result reaches a
+conversation is a runtime policy (`job_turn_policy`): it may be injected as a
+system event and start a new turn (`triggered_new_turn`), or only be recorded.
+The job is observable either way.
 
 ## History control ([RFC §18](../rfc.md#18-history-control-fork-rewind-compaction-and-snapshots))
 

@@ -71,6 +71,8 @@ pub enum Step {
     Observe,
     /// Read a history page.
     HistoryPage,
+    /// Admit one extension operation by its namespaced name.
+    AdmitExtension(String),
     /// A check that must hold.
     Expect(&'static str, Expectation),
 }
@@ -241,6 +243,23 @@ pub fn run(scenario: &Scenario) -> Result<ScenarioResult, String> {
                     .ok_or_else(|| "no execution".to_owned())?;
                 fixture.observed = futures_lite_block_on(fixture.runtime.inner.next(&execution))
                     .map_err(|error| error.to_string())?;
+            }
+            Step::AdmitExtension(name) => {
+                let mut frame = fixture.retried_frame.clone();
+                frame.kind = FrameType::Extension(name.clone());
+                frame.session_id = "session-1".to_owned();
+                let decision = fixture
+                    .admission
+                    .admit(&frame, "principal-a", "session-1")
+                    .map_err(|error| error.to_string())?;
+                fixture.last_decision = Some(match decision {
+                    Decision::Execute(_, reservation) => {
+                        fixture.last_reservation = Some(reservation);
+                        DecisionMarker::Execute
+                    }
+                    Decision::Duplicate => DecisionMarker::Duplicate,
+                    Decision::Replay { .. } => DecisionMarker::Replay,
+                });
             }
             Step::HistoryPage => {
                 let session = raep_domain::EntityId::new("session-1").map_err(|e| e.to_string())?;

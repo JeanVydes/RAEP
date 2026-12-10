@@ -109,6 +109,23 @@ fn the_reference_runtime_produces_observable_work() {
 }
 
 #[test]
+fn an_extension_operation_is_admitted_without_core_changes() {
+    let result = run(&scenario(
+        "extension-admission",
+        vec![
+            Step::AdmitExtension("X_acme_ops_v1".to_owned()),
+            Step::AdmitExtension("X_acme_ops_v1".to_owned()),
+            expect("a retried extension is a duplicate", Expectation::Duplicate),
+            Step::Settle,
+            Step::AdmitExtension("X_acme_ops_v1".to_owned()),
+            expect("its outcome replays", Expectation::Replayed),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(result, ScenarioResult::Pass);
+}
+
+#[test]
 fn a_scenario_skips_when_the_capability_is_not_advertised() {
     let mut scenario = scenario("skipped", Vec::new());
     scenario.requires = Some("federation".to_owned());
