@@ -88,6 +88,7 @@ async fn connection<A, U>(
     // One attachment per connection, established by SESSION_ATTACH.
     let mut attachment: Option<AttachmentId> = None;
     let mut mode: Option<AttachMode> = None;
+    let mut attached_session: Option<String> = None;
     while let Some(Ok(message)) = socket.recv().await {
         match message {
             Message::Text(text) => {
@@ -166,6 +167,7 @@ async fn connection<A, U>(
                         ) {
                             attachment = AttachmentId::new(frame.id.as_str()).ok();
                             mode = Some(attach_mode(&frame));
+                            attached_session = Some(frame.session_id.clone());
                         }
                         let answer = answer_frame(
                             &frame,
@@ -259,17 +261,13 @@ async fn connection<A, U>(
         }
     }
     // Disconnect cleanup: the attachment is removed from its session.
-    if let Some(attachment) = attachment {
+    if let (Some(attachment), Some(session_id)) = (attachment, attached_session) {
         let server = state.server();
-        if let Ok(handle) = server.session_resuming(&attachment_session(&attachment), 0) {
+        if let Ok(handle) = server.session(&session_id) {
             let mut session = handle.lock();
             session.attachments_mut().detach(&attachment);
         }
     }
-}
-
-fn attachment_session(_attachment: &AttachmentId) -> String {
-    String::new()
 }
 
 fn attach_mode(frame: &Envelope<Value>) -> AttachMode {

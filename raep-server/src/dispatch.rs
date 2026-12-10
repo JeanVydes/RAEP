@@ -168,7 +168,21 @@ impl ProtocolServer {
         let handle = self.session(resource)?;
         let subject = caller.subject_key();
         let mut session = handle.lock();
-        let requested_mode = mode.unwrap_or(AttachMode::Controller);
+        let requested_mode = frame
+            .payload
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(|mode| match mode {
+                "observer" => AttachMode::Observer,
+                _ => AttachMode::Controller,
+            })
+            .or(mode)
+            .unwrap_or(AttachMode::Controller);
+        let takeover = frame
+            .payload
+            .get("takeover")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let id = match attachment {
             Some(id) => id.clone(),
             None => AttachmentId::new(frame.id.as_str())
@@ -178,7 +192,7 @@ impl ProtocolServer {
             AttachMode::Observer => session.attachments_mut().attach_observer(id, subject),
             AttachMode::Controller => session
                 .attachments_mut()
-                .reserve_controller(id, subject, true)
+                .reserve_controller(id, subject, takeover)
                 .and_then(|mut reservation| {
                     session
                         .attachments_mut()
