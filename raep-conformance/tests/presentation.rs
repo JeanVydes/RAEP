@@ -118,6 +118,7 @@ fn a_view_carries_no_authority_and_actions_use_the_operation_path() {
     };
     block_on(
         handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            &raep_types::OperationCatalog::new(1),
             Request {
                 frame: &attach,
                 caller: &caller,
@@ -154,6 +155,7 @@ fn a_view_carries_no_authority_and_actions_use_the_operation_path() {
     unsupported.kind = FrameType::Standard(StandardFrameType::SessionFork);
     let outcome = block_on(
         handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            &raep_types::OperationCatalog::new(1),
             Request {
                 frame: &unsupported,
                 caller: &caller,

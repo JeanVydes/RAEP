@@ -98,7 +98,7 @@ pub struct Request<'a> {
 ///
 /// Everything else is an explicit [`ServerError::UnsupportedOperation`] until a
 /// handler exists; an extension is accepted only when the runtime registers it.
-pub fn is_supported_operation(kind: &FrameType) -> bool {
+pub fn is_supported_operation(kind: &FrameType, operations: &raep_types::OperationCatalog) -> bool {
     matches!(
         kind,
         FrameType::Standard(
@@ -113,7 +113,12 @@ pub fn is_supported_operation(kind: &FrameType) -> bool {
                 | StandardFrameType::CancelJob
                 | StandardFrameType::SessionConfigure
         )
-    ) || matches!(kind, FrameType::Extension(_))
+    ) || match kind {
+        // An extension is supported only when it is registered: discovery and
+        // invocation agree because both read the same catalogue.
+        FrameType::Extension(name) => operations.latest(name).is_some(),
+        FrameType::Standard(_) => false,
+    }
 }
 
 /// The runtime capabilities a dispatch may use.
@@ -155,6 +160,7 @@ impl SessionHandle {
     #[allow(clippy::too_many_arguments)]
     pub async fn dispatch<S, E, O, H, C, J>(
         &mut self,
+        operations: &raep_types::OperationCatalog,
         request: Request<'_>,
         runtime: Option<Runtime<'_, S, E, O, H, C, J>>,
     ) -> Result<Outcome, ServerError>
@@ -178,7 +184,17 @@ impl SessionHandle {
                 return Err(ServerError::Expired);
             }
         }
-        if !is_supported_operation(&frame.kind) {
+        if let FrameType::Extension(name) = &frame.kind {
+            // The registered descriptor is the contract: an unregistered
+            // extension is unsupported, and a registered one has its declared
+            // input requirements checked before anything executes.
+            let descriptor = operations
+                .latest(name)
+                .ok_or_else(|| ServerError::UnsupportedOperation(operation_name(&frame.kind)))?;
+            raep_types::check_required_properties(descriptor, &frame.payload)
+                .map_err(|error| ServerError::InvalidFrame(format!("{error:?}")))?;
+        }
+        if !is_supported_operation(&frame.kind, operations) {
             return Err(ServerError::UnsupportedOperation(operation_name(
                 &frame.kind,
             )));

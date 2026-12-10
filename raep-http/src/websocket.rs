@@ -149,10 +149,12 @@ async fn connection<A, U>(
                         }
                     }
                 }
+                let server_operations = state.server().operations().clone();
                 let result = match directory_session(&state, &frame.session_id) {
                     Ok(mut handle) => {
                         handle
                             .dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(
+                                &server_operations,
                                 Request {
                                     frame: &frame,
                                     caller: &caller,

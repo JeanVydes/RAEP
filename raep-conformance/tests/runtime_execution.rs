@@ -59,6 +59,7 @@ fn an_exposed_runtime_executes_the_admitted_input() {
     let attach = frame(StandardFrameType::SessionAttach, "session-1", "attach-1");
     block_on(
         handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            &raep_types::OperationCatalog::new(1),
             Request {
                 frame: &attach,
                 caller: &caller,
@@ -73,6 +74,7 @@ fn an_exposed_runtime_executes_the_admitted_input() {
 
     let input = frame(StandardFrameType::UserInput, "session-1", "input-1");
     let outcome = block_on(handle.dispatch(
+        &raep_types::OperationCatalog::new(1),
         Request {
             frame: &input,
             caller: &caller,
@@ -128,6 +130,7 @@ fn a_runtime_failure_is_settled_as_a_rejection() {
     let attach = frame(StandardFrameType::SessionAttach, "session-1", "attach-1");
     block_on(
         handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            &raep_types::OperationCatalog::new(1),
             Request {
                 frame: &attach,
                 caller: &caller,
@@ -143,6 +146,7 @@ fn a_runtime_failure_is_settled_as_a_rejection() {
     let mut input = frame(StandardFrameType::UserInput, "session-1", "input-1");
     input.session_id = "session-1".to_owned();
     let outcome = block_on(handle.dispatch(
+        &raep_types::OperationCatalog::new(1),
         Request {
             frame: &input,
             caller: &caller,
@@ -167,6 +171,7 @@ fn an_absent_execution_capability_keeps_the_protocol_only_outcome() {
     let attach = frame(StandardFrameType::SessionAttach, "session-1", "attach-1");
     block_on(
         handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            &raep_types::OperationCatalog::new(1),
             Request {
                 frame: &attach,
                 caller: &caller,
@@ -181,6 +186,7 @@ fn an_absent_execution_capability_keeps_the_protocol_only_outcome() {
     let input = frame(StandardFrameType::UserInput, "session-1", "input-1");
     let outcome = block_on(
         handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            &raep_types::OperationCatalog::new(1),
             Request {
                 frame: &input,
                 caller: &caller,
@@ -204,4 +210,91 @@ fn the_runtime_input_is_the_wire_input() {
     let frame = frame(StandardFrameType::UserInput, "session-1", "input-1");
     let input: UserInput = serde_json::from_value(frame.payload.clone()).unwrap();
     assert_eq!(input.prompt.as_deref(), Some("hello"));
+}
+
+#[test]
+fn an_unregistered_extension_is_unsupported_but_a_registered_one_is_checked() {
+    use raep_server::ServerError;
+    use raep_types::{Idempotency, InvocationMode, OperationDescriptor, SideEffect};
+
+    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
+    let mut handle = server.session("session-1").unwrap();
+    let caller = caller();
+    let mut extension = frame(StandardFrameType::SessionAttach, "session-1", "ext-1");
+    extension.kind = FrameType::Extension("acme.echo".to_owned());
+    extension.payload = json!({});
+
+    // Unregistered: an explicit unsupported outcome, never a silent success.
+    let outcome = block_on(
+        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            &raep_types::OperationCatalog::new(1),
+            Request {
+                frame: &extension,
+                caller: &caller,
+                attachment: None,
+                mode: None,
+                now_millis: 1,
+            },
+            None,
+        ),
+    );
+    assert!(matches!(outcome, Err(ServerError::UnsupportedOperation(_))));
+
+    // Registered: the descriptor's required input is enforced before anything
+    // runs, so a payload missing it is an invalid frame.
+    let mut catalog = raep_types::OperationCatalog::new(4);
+    catalog
+        .register(
+            OperationDescriptor {
+                id: "acme.echo".to_owned(),
+                namespace: Some("acme".to_owned()),
+                version: "1".to_owned(),
+                title: "Echo".to_owned(),
+                description: None,
+                input_schema: json!({"type": "object", "required": ["text"]}),
+                output_schema: None,
+                resources: vec!["session".to_owned()],
+                requires: Vec::new(),
+                side_effect: SideEffect::ReadOnly,
+                mode: InvocationMode::Immediate,
+                cancellable: false,
+                progress: false,
+                idempotency: Idempotency::Natural,
+            },
+            raep_types::MAX_SCHEMA_BYTES,
+        )
+        .unwrap();
+    let outcome = block_on(
+        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            &catalog,
+            Request {
+                frame: &extension,
+                caller: &caller,
+                attachment: None,
+                mode: None,
+                now_millis: 1,
+            },
+            None,
+        ),
+    );
+    assert!(matches!(outcome, Err(ServerError::InvalidFrame(_))));
+
+    // With the required property the operation is still unsupported, because
+    // this deployment registers no handler for it: a descriptor is metadata,
+    // not an implementation.
+    extension.payload = json!({"text": "hello"});
+    let outcome = block_on(
+        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            &catalog,
+            Request {
+                frame: &extension,
+                caller: &caller,
+                attachment: None,
+                mode: None,
+                now_millis: 1,
+            },
+            None,
+        ),
+    );
+    assert!(matches!(outcome, Err(ServerError::UnsupportedOperation(_))));
 }

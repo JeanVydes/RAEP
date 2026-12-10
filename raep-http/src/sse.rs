@@ -123,6 +123,7 @@ where
         frame.session_id = session_id.clone();
         frame
     };
+    let server_operations = state.server().operations().clone();
     {
         let mut handle = match directory_session(&state, &session_id) {
             Ok(handle) => handle,
@@ -130,6 +131,7 @@ where
         };
         if let Err(error) = handle
             .dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(
+                &server_operations,
                 Request {
                     frame: &attach_frame,
                     caller: &caller,

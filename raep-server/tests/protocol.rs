@@ -10,7 +10,7 @@ fn dispatch(
 ) -> Result<Outcome, ServerError> {
     let session_id = request.frame.session_id.clone();
     let mut handle = server.session(&session_id).unwrap();
-    futures_lite_block_on(handle.dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(request, None))
+    futures_lite_block_on(handle.dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(&raep_types::OperationCatalog::new(1), request, None))
 }
 
 fn futures_lite_block_on<T>(future: impl std::future::Future<Output = T>) -> T {

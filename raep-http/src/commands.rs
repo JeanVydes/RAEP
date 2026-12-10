@@ -114,10 +114,14 @@ where
     // An HTTP command has no connection-scoped attachment: authority is
     // resolved from the controller the principal holds on the session.
     let attachment = None::<AttachmentId>;
+    // A bounded snapshot of the catalogue: the directory guard is released
+    // before dispatch awaits, and the catalogue never changes under one frame.
+    let server_operations = state.server().operations().clone();
     let result = match directory_session(&state, &resource) {
         Ok(mut handle) => {
             handle
                 .dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(
+                    &server_operations,
                     Request {
                         frame: &frame,
                         caller: &caller,

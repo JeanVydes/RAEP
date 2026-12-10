@@ -249,6 +249,7 @@ pub struct ProtocolServer<
     config: ServerConfig,
     accepting: bool,
     sessions: Mutex<BTreeMap<String, SessionHandle>>,
+    operations: raep_types::OperationCatalog,
     runtime: runtime::RuntimeCapabilities<S, E, O, H, C, J>,
 }
 
@@ -298,6 +299,7 @@ where
             config,
             accepting: true,
             sessions: Mutex::new(BTreeMap::new()),
+            operations: raep_types::OperationCatalog::new(256),
             runtime: runtime::RuntimeCapabilities::default(),
         })
     }
@@ -327,6 +329,29 @@ where
     /// Returns the runtime capability composition.
     pub fn runtime(&mut self) -> &mut runtime::RuntimeCapabilities<S, E, O, H, C, J> {
         &mut self.runtime
+    }
+
+    /// Returns the registered operation catalogue.
+    pub fn operations(&self) -> &raep_types::OperationCatalog {
+        &self.operations
+    }
+
+    /// Registers one discoverable operation.
+    ///
+    /// Registration is the only way an extension becomes invocable: a
+    /// descriptor is metadata, and the catalogue is the binding between it and
+    /// a handler the deployment actually has.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`raep_types::CatalogError`] for a full catalogue, a duplicate
+    /// identity or an invalid descriptor.
+    pub fn register_operation(
+        &mut self,
+        descriptor: raep_types::OperationDescriptor,
+    ) -> Result<(), raep_types::CatalogError> {
+        self.operations
+            .register(descriptor, raep_types::MAX_SCHEMA_BYTES)
     }
 
     /// Returns the configured maximum inbound frame size.
