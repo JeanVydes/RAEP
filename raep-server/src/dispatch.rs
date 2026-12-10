@@ -239,12 +239,13 @@ impl ProtocolServer {
         if mode != Some(AttachMode::Controller) {
             return Err(ServerError::NotAuthorizedAttachment);
         }
+        let Some(attachment) = attachment else {
+            return Err(ServerError::NotAuthorizedAttachment);
+        };
         let handle = self.session(resource)?;
         let mut session = handle.lock();
-        if let Some(attachment) = attachment {
-            if !session.attachments().holds_control(attachment) {
-                return Err(ServerError::NotAuthorizedAttachment);
-            }
+        if !session.attachments().holds_control(attachment) {
+            return Err(ServerError::NotAuthorizedAttachment);
         }
         let subject = caller.subject_key();
         let decision = session.admission_mut().admit(frame, &subject, resource)?;
