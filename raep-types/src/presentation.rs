@@ -356,6 +356,51 @@ impl ValidatedView {
     }
 }
 
+/// What a client knows about one view at a given revision.
+///
+/// A view is revisioned: a client discards a view whose revision it has already
+/// passed, and a request that names an old revision is answered with the current
+/// one so the client can resynchronize instead of mixing two snapshots.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ViewOutcome {
+    /// The current view.
+    Current {
+        /// The validated view, boxed so one large view does not size every
+        /// outcome.
+        view: Box<ValidatedView>,
+    },
+    /// The client already holds this revision or a newer one.
+    NotModified {
+        /// Revision the client holds.
+        revision: u64,
+    },
+    /// There is no view for the resource.
+    NotFound,
+    /// The requested revision is older than what the runtime retains.
+    StaleRevision {
+        /// Oldest retained revision.
+        oldest: u64,
+        /// Current revision.
+        current: u64,
+    },
+    /// The runtime cannot serve presentation right now.
+    Unavailable {
+        /// Whether the client may retry.
+        retryable: bool,
+    },
+}
+
+impl ViewOutcome {
+    /// Returns whether the outcome ends the exchange without a new view.
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::NotModified { .. } | Self::NotFound | Self::StaleRevision { .. }
+        )
+    }
+}
+
 /// The wire shape of a view, before any validation.
 ///
 /// Private: it exists so the decode boundary can choose its limits.

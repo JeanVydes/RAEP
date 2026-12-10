@@ -12,7 +12,8 @@
 use raep_domain::{DomainError, EntityId};
 use raep_ports::{
     AdapterError, BoxFuture, Configuration, ConfigurationOutcome, ExecutionControl, ExecutionId,
-    ExecutionObservation, ExecutionObservationPort, HistoryAccess, OutputChannel, SessionAccess,
+    ExecutionObservation, ExecutionObservationPort, HistoryAccess, OutputChannel,
+    PresentationAccess, SessionAccess,
 };
 use raep_types::{ExecutionLifecycle, ExecutionOutcome, UserInput};
 use serde_json::{json, Value};
@@ -57,6 +58,7 @@ pub struct ReferenceRuntime {
     executions: BTreeMap<String, Vec<ScriptedStep>>,
     positions: BTreeMap<String, usize>,
     configuration: BTreeMap<String, Value>,
+    views: BTreeMap<String, (u64, raep_types::View)>,
     next: u64,
 }
 
@@ -369,3 +371,55 @@ impl Configuration for ReferenceRuntime {
 
 /// Asserts the reference failure satisfies the adapter contract.
 pub fn _error_contract_holds<E: AdapterError>() {}
+
+impl PresentationAccess for ReferenceRuntime {
+    type Error = ReferenceFailure;
+
+    fn view<'a>(
+        &'a self,
+        resource: &'a str,
+        known_revision: Option<u64>,
+    ) -> BoxFuture<'a, Result<raep_types::ViewOutcome, Self::Error>> {
+        Box::pin(async move {
+            use raep_types::{PresentationLimits, ValidatedView, ViewOutcome};
+            let Some((revision, view)) = self.views.get(resource) else {
+                return Ok(ViewOutcome::NotFound);
+            };
+            if known_revision.is_some_and(|known| known >= *revision) {
+                return Ok(ViewOutcome::NotModified {
+                    revision: known_revision.unwrap_or(*revision),
+                });
+            }
+            // The view is validated at the runtime boundary: a view that
+            // violates the vocabulary's bounds is an unavailable capability,
+            // never a silently truncated tree.
+            match ValidatedView::new(view.clone(), &PresentationLimits::default()) {
+                Ok(view) => Ok(ViewOutcome::Current {
+                    view: Box::new(view),
+                }),
+                Err(_) => Ok(ViewOutcome::Unavailable { retryable: false }),
+            }
+        })
+    }
+}
+
+impl ReferenceRuntime {
+    /// Publishes a view for a resource at a revision.
+    ///
+    /// A later revision supersedes an earlier one; a lower revision is refused
+    /// so a stale view can never overwrite a newer one.
+    pub fn publish_view(
+        &mut self,
+        resource: &str,
+        revision: u64,
+        view: raep_types::View,
+    ) -> Result<(), ReferenceFailure> {
+        if let Some((current, _)) = self.views.get(resource) {
+            if revision <= *current {
+                return Err(ReferenceFailure::Exhausted);
+            }
+        }
+        self.views.insert(resource.to_owned(), (revision, view));
+        Ok(())
+    }
+}

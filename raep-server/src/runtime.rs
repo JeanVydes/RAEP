@@ -9,7 +9,7 @@
 
 use raep_ports::{
     AdapterError, BoxFuture, Configuration, ExecutionControl, ExecutionObservationPort,
-    HistoryAccess, JobControl, SessionAccess,
+    HistoryAccess, JobControl, PresentationAccess, SessionAccess,
 };
 
 /// The session capability as the server composes it: lifecycle plus agent
@@ -33,6 +33,23 @@ pub trait HistorySlot: HistoryAccess {}
 
 impl<T: HistoryAccess> HistorySlot for T {}
 
+/// The presentation capability as the server composes it.
+pub trait PresentationSlot: PresentationAccess {}
+
+impl<T: PresentationAccess> PresentationSlot for T {}
+
+impl PresentationAccess for Absent {
+    type Error = raep_ports::RuntimeError;
+
+    fn view<'a>(
+        &'a self,
+        _resource: &'a str,
+        _known_revision: Option<u64>,
+    ) -> BoxFuture<'a, Result<raep_types::ViewOutcome, Self::Error>> {
+        Self::unsupported()
+    }
+}
+
 /// The configuration capability as the server composes it.
 pub trait ConfigurationSlot: Configuration {}
 
@@ -48,7 +65,7 @@ impl<T: JobControl> JobSlot for T {}
 /// Each field is a separate contract instance. `None` means "this runtime
 /// does not expose that capability", which the protocol reports as
 /// unsupported rather than as a failure.
-pub struct RuntimeCapabilities<S, E, O, H, C, J> {
+pub struct RuntimeCapabilities<S, E, O, H, C, J, P = Absent> {
     /// Session lifecycle, if exposed.
     pub sessions: Option<S>,
     /// Execution control, if exposed.
@@ -61,9 +78,11 @@ pub struct RuntimeCapabilities<S, E, O, H, C, J> {
     pub configuration: Option<C>,
     /// Job control, if exposed.
     pub jobs: Option<J>,
+    /// Semantic presentation, if exposed.
+    pub presentation: Option<P>,
 }
 
-impl<S, E, O, H, C, J> Default for RuntimeCapabilities<S, E, O, H, C, J> {
+impl<S, E, O, H, C, J, P> Default for RuntimeCapabilities<S, E, O, H, C, J, P> {
     fn default() -> Self {
         Self {
             sessions: None,
@@ -72,11 +91,12 @@ impl<S, E, O, H, C, J> Default for RuntimeCapabilities<S, E, O, H, C, J> {
             history: None,
             configuration: None,
             jobs: None,
+            presentation: None,
         }
     }
 }
 
-impl<S, E, O, H, C, J> RuntimeCapabilities<S, E, O, H, C, J> {
+impl<S, E, O, H, C, J, P> RuntimeCapabilities<S, E, O, H, C, J, P> {
     /// Returns the capability names this runtime exposes.
     pub fn capability_names(&self) -> Vec<&'static str> {
         let mut names = Vec::new();
@@ -97,6 +117,9 @@ impl<S, E, O, H, C, J> RuntimeCapabilities<S, E, O, H, C, J> {
         }
         if self.jobs.is_some() {
             names.push("runtime.jobs");
+        }
+        if self.presentation.is_some() {
+            names.push("runtime.presentation");
         }
         names
     }

@@ -334,6 +334,25 @@ pub trait HistoryAccess {
     ) -> BoxFuture<'a, Result<raep_types::HistoryPageOutcome, Self::Error>>;
 }
 
+/// Publishes and retrieves semantic views, without rendering them.
+///
+/// The runtime owns what a view contains; RAEP owns the bounded vocabulary, the
+/// revision contract and the fact that a view conveys no authority. An absent
+/// capability answers [`RuntimeError::Unsupported`] rather than an empty view.
+pub trait PresentationAccess {
+    /// Adapter-specific failure.
+    type Error: AdapterError;
+
+    /// Returns the current view of a resource, or the typed reason it cannot be
+    /// served. A request naming a revision the client already holds answers
+    /// [`raep_types::ViewOutcome::NotModified`] instead of resending it.
+    fn view<'a>(
+        &'a self,
+        resource: &'a str,
+        known_revision: Option<u64>,
+    ) -> BoxFuture<'a, Result<raep_types::ViewOutcome, Self::Error>>;
+}
+
 /// Reads and changes a session's effective configuration.
 pub trait Configuration {
     /// Adapter-specific failure.
