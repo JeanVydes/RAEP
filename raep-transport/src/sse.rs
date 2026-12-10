@@ -263,8 +263,9 @@ fn wire_type_name(kind: &FrameType) -> Result<String, SseError> {
 /// field parser ignores.
 ///
 /// After an error the decoder is reset to an empty buffer, so it can be used
-/// for a fresh stream; records completed earlier in the failing call are
-/// discarded with it.
+/// for a fresh stream. [`SseDecoder::feed`] discards records completed earlier
+/// in the failing call; [`SseDecoder::feed_partial`] returns them with the
+/// error so no decoded data is lost.
 #[derive(Clone, Debug)]
 pub struct SseDecoder {
     buffer: Vec<u8>,
@@ -315,6 +316,32 @@ impl SseDecoder {
     /// [`SseError::InvalidUtf8`] when a record is not UTF-8 and the other
     /// [`SseError`] variants for malformed fields.
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Vec<SseRecord>, SseError> {
+        match self.feed_partial(bytes)? {
+            (records, Some(error)) => {
+                // The documented contract: a failed feed returns the error and
+                // discards the records decoded in the same call. Callers that
+                // must keep them use `feed_partial`.
+                let _ = records;
+                Err(error)
+            }
+            (records, None) => Ok(records),
+        }
+    }
+
+    /// Feeds bytes and returns every completed record alongside the error that
+    /// stopped the stream, if any.
+    ///
+    /// The records completed before the failure are returned with it, so a
+    /// caller never loses already decoded data. After an error the decoder is
+    /// reset and a further feed starts a fresh stream.
+    ///
+    /// # Errors
+    ///
+    /// This method itself never returns `Err`; the failure is the second value.
+    pub fn feed_partial(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<(Vec<SseRecord>, Option<SseError>), SseError> {
         let mut records = Vec::new();
         let mut input = bytes;
         while !input.is_empty() {
@@ -322,21 +349,23 @@ impl SseDecoder {
             let (chunk, rest) = input.split_at(input.len().min(room));
             self.buffer.extend_from_slice(chunk);
             input = rest;
-            // Drain first: a record that completed within this chunk is valid
-            // even when the chunk also filled the buffer to the bound.
-            records.extend(self.drain_records()?);
+            match self.drain_records() {
+                Ok(completed) => records.extend(completed),
+                Err(error) => return Ok((records, Some(error))),
+            }
             if self.pending_bytes() >= self.max_record_bytes {
                 // The buffered record fills the bound and is still not
-                // complete: its terminator would push it over. Return the
-                // records that already completed so a caller never loses
-                // decoded data, and keep the error so it cannot continue.
+                // complete: its terminator would push it over.
                 self.reset();
-                return Err(SseError::RecordTooLarge {
-                    limit: self.max_record_bytes,
-                });
+                return Ok((
+                    records,
+                    Some(SseError::RecordTooLarge {
+                        limit: self.max_record_bytes,
+                    }),
+                ));
             }
         }
-        Ok(records)
+        Ok((records, None))
     }
 
     /// Ends the stream and returns its trailing record, if any.

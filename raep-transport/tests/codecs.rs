@@ -386,3 +386,66 @@ fn the_prelude_decodes_into_a_retry_and_a_comment() {
     );
     assert_eq!(records[1], SseRecord::Comment("keepalive".to_owned()));
 }
+
+#[test]
+fn records_completed_before_a_failure_are_not_lost() {
+    use raep_transport::{SseDecoder, SseError, SseRecord};
+    let mut decoder = SseDecoder::with_limit(16);
+    // One complete record, then a record that can never complete in 16 bytes.
+    let input = b"data: ok\n\ndata: this record is far too long\n\n";
+    let (records, error) = decoder.feed_partial(input).unwrap();
+    assert_eq!(records.len(), 1, "the complete record is kept");
+    assert!(matches!(records[0], SseRecord::Event(_)));
+    assert!(matches!(error, Some(SseError::RecordTooLarge { .. })));
+    // The decoder is reset and can serve a fresh stream.
+    let next = decoder.feed(b"data: next\n\n").unwrap();
+    assert_eq!(next.len(), 1);
+}
+
+#[test]
+fn a_record_exactly_at_the_bound_is_accepted() {
+    use raep_transport::{SseDecoder, SseRecord};
+    // "data: x\n\n" is 9 bytes; use a bound of exactly 9.
+    let mut decoder = SseDecoder::with_limit(9);
+    let records = decoder.feed(b"data: x\n\n").unwrap();
+    assert!(matches!(records.as_slice(), [SseRecord::Event(_)]));
+}
+
+#[test]
+fn invalid_utf8_in_a_decoded_record_is_explicit() {
+    use raep_transport::{SseDecoder, SseError};
+    let mut decoder = SseDecoder::default();
+    let error = decoder.feed(b"data: \xff\xfe\n\n").unwrap_err();
+    assert!(matches!(error, SseError::InvalidUtf8));
+}
+
+#[test]
+fn retry_and_data_in_one_block_keep_the_event() {
+    use raep_transport::{SseCodec, SseRecord};
+    let record = SseCodec
+        .parse_record("retry: 2000\ndata: hello\n\n")
+        .unwrap();
+    match record {
+        SseRecord::Event(event) => {
+            assert_eq!(event.data, "hello");
+            assert_eq!(event.retry, Some(2000));
+        }
+        other => panic!("expected an event, got {other:?}"),
+    }
+}
+
+#[test]
+fn every_fragmentation_of_one_record_decodes_identically() {
+    use raep_transport::{SseDecoder, SseRecord};
+    let input = b"id: 42\nevent: HELLO\ndata: {\"a\":1}\n\n".to_vec();
+    for split in 0..=input.len() {
+        let mut decoder = SseDecoder::default();
+        let mut records = decoder.feed(&input[..split]).unwrap();
+        records.extend(decoder.feed(&input[split..]).unwrap());
+        assert_eq!(records.len(), 1, "split at {split}");
+        assert!(
+            matches!(records[0], SseRecord::Event(_)),
+            "split at {split}"
+        );
+    }
+}
