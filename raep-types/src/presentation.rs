@@ -8,6 +8,11 @@
 //! operation even if it renders nothing. Every collection and string is
 //! bounded, and validation rejects a view that exceeds a bound instead of
 //! truncating it silently.
+//!
+//! Decoding a view from the wire goes through [`ValidatedView::from_json`] or
+//! [`ValidatedView::from_bytes`] with the limits the deployment negotiated:
+//! [`View`] deliberately has no `Deserialize`, because a decode without those
+//! limits would silently substitute a default policy.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,6 +31,12 @@ pub struct PresentationLimits {
     pub max_items: usize,
     /// Maximum samples in one series.
     pub max_samples: usize,
+    /// Maximum bytes of the whole serialized view, metadata and fallback
+    /// included.
+    ///
+    /// Item, node and string bounds do not bound the total: many small nodes,
+    /// or a metadata tree of small values, can still be large.
+    pub max_bytes: usize,
 }
 
 impl Default for PresentationLimits {
@@ -36,6 +47,7 @@ impl Default for PresentationLimits {
             max_string_chars: 16 * 1024,
             max_items: 1024,
             max_samples: 4096,
+            max_bytes: 256 * 1024,
         }
     }
 }
@@ -53,9 +65,43 @@ pub enum PresentationError {
     TooManyItems,
     /// A series exceeded the sample limit.
     TooManySamples,
+    /// The serialized view exceeded the byte limit.
+    TooLarge {
+        /// Serialized size.
+        bytes: usize,
+    },
+    /// The view is not decodable under the given limits.
+    Invalid {
+        /// What was rejected.
+        reason: String,
+    },
 }
 
+impl std::fmt::Display for PresentationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooDeep => formatter.write_str("component nesting exceeds the depth limit"),
+            Self::TooManyNodes => formatter.write_str("view exceeds the node limit"),
+            Self::StringTooLong => formatter.write_str("a string exceeds the character limit"),
+            Self::TooManyItems => formatter.write_str("a collection exceeds the item limit"),
+            Self::TooManySamples => formatter.write_str("a series exceeds the sample limit"),
+            Self::TooLarge { bytes } => {
+                write!(formatter, "view is {bytes} bytes, over the byte limit")
+            }
+            Self::Invalid { reason } => write!(formatter, "invalid view: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for PresentationError {}
+
 /// The smallest useful vocabulary of semantic components.
+///
+/// The vocabulary is open on the wire: a client that meets a component kind it
+/// does not know decodes it as [`Component::Unknown`] instead of failing the
+/// whole view, so the view's `fallback` stays reachable exactly when it is
+/// needed. An unknown component renders nothing on its own and never carries
+/// authority.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Component {
@@ -156,6 +202,13 @@ pub enum Component {
         /// Human-readable alternative.
         alt: Option<String>,
     },
+    /// A component kind this client does not know.
+    ///
+    /// Decoded from any `kind` outside the vocabulary above. Its remaining
+    /// fields are dropped: unknown content is never interpreted, and a client
+    /// renders the view's `fallback` instead.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Status severity.
@@ -204,7 +257,13 @@ pub enum FieldKind {
 }
 
 /// One semantic view of a resource.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+///
+/// A view is decoded from the wire only through [`ValidatedView`], which needs
+/// the limits a deployment negotiated; this type has no `Deserialize` so no
+/// decode can silently fall back to [`PresentationLimits::default`]. Build it
+/// directly (for a server) or decode it with [`ValidatedView::from_json`] (for a
+/// client), then call [`View::validate`] before rendering.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct View {
     /// View identity, stable across revisions.
     pub id: String,
@@ -224,8 +283,119 @@ pub struct View {
     pub fallback: Option<Box<Component>>,
 }
 
+/// A view that satisfied explicit limits when it was decoded.
+///
+/// The limits are supplied at the boundary because only the deployment knows
+/// them: [`PresentationLimits::default`] documents a typical profile, not a
+/// negotiated policy. Decode with [`ValidatedView::from_json`] or
+/// [`ValidatedView::from_bytes`]; the inner [`View`] is then safe to render.
+///
+/// The type deliberately has no `Deserialize`: decoding without the limits a
+/// deployment negotiated would silently substitute the default profile.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct ValidatedView(View);
+
+impl ValidatedView {
+    /// Validates an already-constructed view under explicit limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PresentationError`] describing the first violated bound.
+    pub fn new(view: View, limits: &PresentationLimits) -> Result<Self, PresentationError> {
+        view.validate(limits)?;
+        Ok(Self(view))
+    }
+
+    /// Decodes and validates a JSON view under explicit limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PresentationError::Invalid`] when the document does not
+    /// decode, and the bound error when it decodes but violates a limit.
+    pub fn from_json(
+        document: &str,
+        limits: &PresentationLimits,
+    ) -> Result<Self, PresentationError> {
+        Self::from_bytes(document.as_bytes(), limits)
+    }
+
+    /// Decodes and validates a JSON view under explicit limits.
+    ///
+    /// The document is rejected before decoding when it already exceeds
+    /// `max_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PresentationError::Invalid`] when the document does not
+    /// decode, and the bound error when it decodes but violates a limit.
+    pub fn from_bytes(
+        document: &[u8],
+        limits: &PresentationLimits,
+    ) -> Result<Self, PresentationError> {
+        if document.len() > limits.max_bytes {
+            return Err(PresentationError::TooLarge {
+                bytes: document.len(),
+            });
+        }
+        let raw: RawView =
+            serde_json::from_slice(document).map_err(|error| PresentationError::Invalid {
+                reason: error.to_string(),
+            })?;
+        Self::new(raw.into_view(), limits)
+    }
+
+    /// Returns the validated view.
+    pub fn as_view(&self) -> &View {
+        &self.0
+    }
+
+    /// Consumes the wrapper and returns the validated view.
+    pub fn into_view(self) -> View {
+        self.0
+    }
+}
+
+/// The wire shape of a view, before any validation.
+///
+/// Private: it exists so the decode boundary can choose its limits.
+#[derive(Deserialize)]
+struct RawView {
+    id: String,
+    resource: String,
+    revision: u64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    accessible_label: Option<String>,
+    root: Component,
+    #[serde(default)]
+    metadata: BTreeMap<String, Value>,
+    #[serde(default)]
+    fallback: Option<Box<Component>>,
+}
+
+impl RawView {
+    fn into_view(self) -> View {
+        View {
+            id: self.id,
+            resource: self.resource,
+            revision: self.revision,
+            title: self.title,
+            accessible_label: self.accessible_label,
+            root: self.root,
+            metadata: self.metadata,
+            fallback: self.fallback,
+        }
+    }
+}
+
 impl View {
     /// Validates the view against presentation limits.
+    ///
+    /// Covers the identity strings, the title and accessible label, the root
+    /// component, the fallback, every metadata key and value (as JSON text
+    /// bounded by `max_string_chars`) and the total serialized size.
     ///
     /// # Errors
     ///
@@ -233,13 +403,46 @@ impl View {
     pub fn validate(&self, limits: &PresentationLimits) -> Result<(), PresentationError> {
         validate_str(&self.id, limits)?;
         validate_str(&self.resource, limits)?;
+        for text in [self.title.as_deref(), self.accessible_label.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            validate_str(text, limits)?;
+        }
         let mut budget = limits.max_nodes;
         validate_component(&self.root, limits, 1, &mut budget)?;
         if let Some(fallback) = &self.fallback {
             validate_component(fallback, limits, 1, &mut budget)?;
         }
+        validate_metadata(&self.metadata, limits)?;
+        let bytes = serde_json::to_vec(self).map_err(|error| PresentationError::Invalid {
+            reason: error.to_string(),
+        })?;
+        if bytes.len() > limits.max_bytes {
+            return Err(PresentationError::TooLarge { bytes: bytes.len() });
+        }
         Ok(())
     }
+}
+
+/// Bounds every metadata key and value.
+///
+/// Metadata is arbitrary JSON, so it is bounded as its serialized text: each
+/// key and each value must fit `max_string_chars`, the entry count must fit
+/// `max_items`, and the total is covered by the view's byte bound.
+fn validate_metadata(
+    metadata: &BTreeMap<String, Value>,
+    limits: &PresentationLimits,
+) -> Result<(), PresentationError> {
+    check_len(metadata.len(), limits)?;
+    for (key, value) in metadata {
+        validate_str(key, limits)?;
+        let text = serde_json::to_string(value).map_err(|error| PresentationError::Invalid {
+            reason: error.to_string(),
+        })?;
+        validate_str(&text, limits)?;
+    }
+    Ok(())
 }
 
 fn validate_str(value: &str, limits: &PresentationLimits) -> Result<(), PresentationError> {
@@ -346,6 +549,9 @@ fn validate_component(
                 validate_str(value, limits)?;
             }
         }
+        // Nothing to bound beyond the node it already consumed: the payload of
+        // an unknown component was dropped at decode time.
+        Component::Unknown => {}
     }
     Ok(())
 }

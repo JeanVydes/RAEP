@@ -8,13 +8,29 @@
 //! authority. Every continuation outcome is explicit, so a client never
 //! silently restarts from the beginning.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::fmt;
 
 /// A server-defined opaque continuation token.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+///
+/// The invariant (non-empty, at most [`Cursor::MAX_LEN`] characters) holds for
+/// every value: the field is private and deserialization goes through
+/// [`Cursor::new`], so an empty or oversized cursor from the wire fails to
+/// decode instead of reaching a request.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct Cursor(String);
+
+impl<'de> Deserialize<'de> for Cursor {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
 
 impl Cursor {
     /// Largest accepted cursor, in characters.
@@ -51,6 +67,24 @@ pub enum PaginationError {
     InvalidByteLimit,
 }
 
+impl fmt::Display for PaginationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCursor => {
+                formatter.write_str("cursor is empty or longer than the accepted maximum")
+            }
+            Self::InvalidLimit => {
+                formatter.write_str("item limit is zero or above the negotiated maximum")
+            }
+            Self::InvalidByteLimit => {
+                formatter.write_str("byte limit is zero or above the negotiated maximum")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PaginationError {}
+
 /// One request for a bounded page.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HistoryPageRequest {
@@ -82,6 +116,9 @@ pub enum PageOrder {
 
 impl HistoryPageRequest {
     /// Validates the request against the bounds the server negotiated.
+    ///
+    /// The cursor needs no re-validation: [`Cursor`] can only hold a value the
+    /// wire boundary already accepted.
     ///
     /// # Errors
     ///

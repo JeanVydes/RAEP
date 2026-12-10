@@ -1,7 +1,7 @@
 use raep_types::{
     is_valid_namespace, Component, Cursor, DescriptorError, ExecutionLifecycle, ExecutionOutcome,
-    HistoryPageOutcome, OperationDescriptor, PageOrder, PresentationLimits, SideEffect,
-    StatusLevel, SteeringState, UsageObservation, UsageSource, View,
+    HistoryPageOutcome, OperationDescriptor, PageOrder, PresentationError, PresentationLimits,
+    SideEffect, StatusLevel, SteeringState, UsageObservation, UsageSource, ValidatedView, View,
 };
 use serde_json::json;
 
@@ -11,6 +11,28 @@ fn cursors_are_bounded_and_opaque() {
     assert!(Cursor::new("x".repeat(Cursor::MAX_LEN + 1)).is_err());
     let cursor = Cursor::new("eyJvZmZzZXQiOjEyfQ").unwrap();
     assert_eq!(cursor.as_str(), "eyJvZmZzZXQiOjEyfQ");
+}
+
+#[test]
+fn oversized_cursor_from_the_wire_is_rejected() {
+    // Cursor::new enforces the invariant; decoding must not bypass it.
+    let empty = json!({"cursor": "", "limit": 10});
+    assert!(serde_json::from_value::<raep_types::HistoryPageRequest>(empty).is_err());
+
+    let oversized = json!({"cursor": "x".repeat(Cursor::MAX_LEN + 1), "limit": 10});
+    assert!(serde_json::from_value::<raep_types::HistoryPageRequest>(oversized).is_err());
+
+    let at_bound = json!({"cursor": "x".repeat(Cursor::MAX_LEN), "limit": 10});
+    let request: raep_types::HistoryPageRequest = serde_json::from_value(at_bound).unwrap();
+    assert_eq!(
+        request.cursor.map(|cursor| cursor.as_str().len()),
+        Some(Cursor::MAX_LEN)
+    );
+
+    // The same boundary applies to every field that carries a cursor, not only
+    // to the request.
+    let outcome = json!({"state": "page", "items": [], "next": "x".repeat(Cursor::MAX_LEN + 1)});
+    assert!(serde_json::from_value::<HistoryPageOutcome>(outcome).is_err());
 }
 
 #[test]
@@ -167,6 +189,228 @@ fn presentation_views_are_bounded() {
 }
 
 #[test]
+fn an_unknown_component_kind_does_not_destroy_the_view() {
+    // A server may add a component kind this client does not know. The view
+    // must still decode, the unknown component must not carry anything, and
+    // the fallback must remain reachable exactly when it is needed.
+    let document = json!({
+        "id": "v1",
+        "resource": "session:1",
+        "revision": 3,
+        "title": null,
+        "accessible_label": null,
+        "root": {"kind": "hologram", "projection": {"depth": 2}},
+        "metadata": {},
+        "fallback": {"kind": "text", "text": "plain view"}
+    });
+    let view = ValidatedView::from_json(&document.to_string(), &PresentationLimits::default())
+        .unwrap()
+        .into_view();
+    assert_eq!(view.root, Component::Unknown);
+    let fallback = view.fallback.as_deref().unwrap();
+    assert_eq!(
+        fallback,
+        &Component::Text {
+            text: "plain view".to_owned()
+        }
+    );
+
+    // The same holds for a nested unknown kind inside a known container.
+    let nested = json!({
+        "id": "v1",
+        "resource": "session:1",
+        "revision": 3,
+        "title": null,
+        "accessible_label": null,
+        "root": {"kind": "list", "ordered": false, "items": [
+            {"kind": "text", "text": "known"},
+            {"kind": "starmap", "stars": 12}
+        ]},
+        "metadata": {},
+        "fallback": null
+    });
+    let view = ValidatedView::from_json(&nested.to_string(), &PresentationLimits::default())
+        .unwrap()
+        .into_view();
+    match view.root {
+        Component::List { items, .. } => {
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[1], Component::Unknown);
+        }
+        other => panic!("expected a list, got {other:?}"),
+    }
+
+    // An unknown kind is not a licence to skip the known payload: a known kind
+    // with a missing required field is still rejected.
+    let malformed = json!({"kind": "text"});
+    assert!(serde_json::from_value::<Component>(malformed).is_err());
+}
+
+#[test]
+fn view_metadata_title_and_labels_are_bounded() {
+    let limits = PresentationLimits {
+        max_string_chars: 8,
+        max_items: 2,
+        ..PresentationLimits::default()
+    };
+    let mut view = View {
+        id: "v1".to_owned(),
+        resource: "s:1".to_owned(),
+        revision: 1,
+        title: None,
+        accessible_label: None,
+        root: Component::Text {
+            text: "hi".to_owned(),
+        },
+        metadata: Default::default(),
+        fallback: None,
+    };
+    view.validate(&limits).unwrap();
+
+    view.title = Some("x".repeat(9));
+    assert_eq!(
+        view.validate(&limits),
+        Err(PresentationError::StringTooLong)
+    );
+    view.title = Some("x".repeat(8));
+    view.accessible_label = Some("y".repeat(9));
+    assert_eq!(
+        view.validate(&limits),
+        Err(PresentationError::StringTooLong)
+    );
+    view.accessible_label = None;
+
+    // Metadata is arbitrary JSON, so a value is bounded as its serialized text.
+    view.metadata.insert("k".to_owned(), json!("short"));
+    view.validate(&limits).unwrap();
+    view.metadata
+        .insert("long".to_owned(), json!("x".repeat(9)));
+    assert_eq!(
+        view.validate(&limits),
+        Err(PresentationError::StringTooLong)
+    );
+    view.metadata.remove("long");
+
+    view.metadata.insert("k".repeat(9), json!(1));
+    assert_eq!(
+        view.validate(&limits),
+        Err(PresentationError::StringTooLong)
+    );
+    view.metadata.remove(&"k".repeat(9));
+
+    view.metadata.insert("a".to_owned(), json!(1));
+    view.metadata.insert("b".to_owned(), json!(2));
+    assert_eq!(view.validate(&limits), Err(PresentationError::TooManyItems));
+}
+
+#[test]
+fn a_view_over_the_total_byte_bound_is_rejected() {
+    let limits = PresentationLimits {
+        max_bytes: 400,
+        ..PresentationLimits::default()
+    };
+    let small = View {
+        id: "v1".to_owned(),
+        resource: "session:1".to_owned(),
+        revision: 1,
+        title: None,
+        accessible_label: None,
+        root: Component::Text {
+            text: "hi".to_owned(),
+        },
+        metadata: Default::default(),
+        fallback: None,
+    };
+    small.validate(&limits).unwrap();
+
+    // Every single field is under its own bound; only the total exceeds.
+    let large = View {
+        root: Component::Group {
+            title: None,
+            children: (0..20)
+                .map(|index| Component::Text {
+                    text: format!("{index:02}").repeat(4),
+                })
+                .collect(),
+        },
+        ..small.clone()
+    };
+    assert!(matches!(
+        large.validate(&limits),
+        Err(PresentationError::TooLarge { bytes }) if bytes > limits.max_bytes
+    ));
+
+    // The decode boundary rejects an oversized document before decoding it…
+    let document = serde_json::to_string(&large).unwrap();
+    assert!(matches!(
+        ValidatedView::from_json(&document, &limits),
+        Err(PresentationError::TooLarge { .. })
+    ));
+    // …and validates what it does decode.
+    let decoded =
+        ValidatedView::from_json(&serde_json::to_string(&small).unwrap(), &limits).unwrap();
+    assert_eq!(decoded.into_view(), small);
+
+    // A document that fits the byte bound but breaks a structural bound is
+    // still rejected after decoding.
+    let deep = View {
+        root: Component::Group {
+            title: None,
+            children: vec![Component::Group {
+                title: None,
+                children: vec![Component::Group {
+                    title: None,
+                    children: Vec::new(),
+                }],
+            }],
+        },
+        ..small.clone()
+    };
+    let deep_document = serde_json::to_string(&deep).unwrap();
+    let tight = PresentationLimits {
+        max_depth: 2,
+        ..limits
+    };
+    assert!(matches!(
+        ValidatedView::from_json(&deep_document, &tight),
+        Err(PresentationError::TooDeep)
+    ));
+}
+
+#[test]
+fn a_decoded_view_is_validated() {
+    // A view that violates a bound is refused at the decode boundary, not only
+    // by a caller who remembers to call validate().
+    let mut root = json!({"kind": "text", "text": "deep"});
+    for _ in 0..PresentationLimits::default().max_depth {
+        root = json!({"kind": "list", "ordered": false, "items": [root]});
+    }
+    let too_deep = json!({
+        "id": "v1",
+        "resource": "session:1",
+        "revision": 1,
+        "title": null,
+        "accessible_label": null,
+        "root": root,
+        "metadata": {},
+        "fallback": null
+    });
+    assert!(matches!(
+        ValidatedView::from_json(&too_deep.to_string(), &PresentationLimits::default()),
+        Err(PresentationError::TooDeep)
+    ));
+
+    // A view that is fine under a negotiated policy but not under a tighter one
+    // is decided by the limits given at the boundary, not by a hidden default.
+    let document = too_deep.to_string();
+    let loose = PresentationLimits {
+        max_depth: 64,
+        ..PresentationLimits::default()
+    };
+    assert!(ValidatedView::from_json(&document, &loose).is_ok());
+}
+
+#[test]
 fn an_unknown_presentation_kind_decodes_to_a_known_fallback() {
     // A client that does not know a component still decodes the envelope and
     // can use the fallback; the view itself stays valid data.
@@ -200,6 +444,84 @@ fn descriptor() -> OperationDescriptor {
 }
 
 #[test]
+fn a_protocol_relative_ref_is_rejected() {
+    for reference in ["//evil.example/x", "//evil.example/schema.json#/a"] {
+        let descriptor = OperationDescriptor {
+            input_schema: json!({"$ref": reference}),
+            ..descriptor()
+        };
+        assert!(
+            matches!(
+                descriptor.validate(64 * 1024),
+                Err(DescriptorError::ExternalReference { .. })
+            ),
+            "{reference} must be rejected"
+        );
+    }
+
+    // Nested references are walked, not only the top level.
+    let nested = OperationDescriptor {
+        output_schema: Some(
+            json!({"properties": {"a": {"items": [{"$ref": "//evil.example/y"}]}}}),
+        ),
+        ..descriptor()
+    };
+    assert!(matches!(
+        nested.validate(64 * 1024),
+        Err(DescriptorError::ExternalReference { .. })
+    ));
+
+    // Local fragments and pointers still pass.
+    for reference in ["#/$defs/page", "/properties/a", "#"] {
+        let descriptor = OperationDescriptor {
+            input_schema: json!({"$ref": reference}),
+            ..descriptor()
+        };
+        assert!(descriptor.validate(64 * 1024).is_ok(), "{reference}");
+    }
+
+    // A `$ref` that is not a string is malformed, not silently ignored.
+    let malformed = OperationDescriptor {
+        input_schema: json!({"$ref": 7}),
+        ..descriptor()
+    };
+    assert_eq!(
+        malformed.validate(64 * 1024),
+        Err(DescriptorError::InvalidSchema)
+    );
+}
+
+#[test]
+fn a_schema_walk_is_bounded_in_depth() {
+    let mut schema = json!({"type": "string"});
+    for _ in 0..(raep_types::MAX_SCHEMA_DEPTH + 1) {
+        schema = json!({"items": schema});
+    }
+    let descriptor = OperationDescriptor {
+        input_schema: schema,
+        ..descriptor()
+    };
+    assert_eq!(
+        descriptor.validate(64 * 1024),
+        Err(DescriptorError::SchemaTooDeep)
+    );
+
+    // The size bound is measured exactly like the wire encoding: just under
+    // passes, just over is rejected, and the reported size is the real one.
+    let schema = json!({"a": [1, true, null, "x\ny"], "b": {"c": 2.5}});
+    let exact = serde_json::to_vec(&schema).unwrap().len();
+    let fitting = OperationDescriptor {
+        input_schema: schema,
+        ..descriptor
+    };
+    assert!(fitting.validate(exact).is_ok());
+    assert!(matches!(
+        fitting.validate(exact - 1),
+        Err(DescriptorError::SchemaTooLarge { bytes }) if bytes > exact - 1
+    ));
+}
+
+#[test]
 fn descriptors_reject_remote_references_and_oversized_schemas() {
     assert!(descriptor().validate(64 * 1024).is_ok());
 
@@ -226,9 +548,43 @@ fn descriptors_reject_remote_references_and_oversized_schemas() {
 fn extension_namespaces_are_validated() {
     assert!(is_valid_namespace("acme"));
     assert!(is_valid_namespace("acme.ops-v2"));
+    assert!(is_valid_namespace("0day"));
     assert!(!is_valid_namespace(""));
     assert!(!is_valid_namespace("Acme"));
     assert!(!is_valid_namespace("-acme"));
+    // The grammar is positional: the first character is the only one without
+    // the wider set, so an operator that accepts it for a wrong reason shows up
+    // here.
+    assert!(!is_valid_namespace("a INVALID"));
+    assert!(!is_valid_namespace("a/invalid"));
+    assert!(!is_valid_namespace("a💥"));
+    assert!(!is_valid_namespace("a "));
+    assert!(!is_valid_namespace("a\u{7f}"));
+    assert!(!is_valid_namespace("a.b c"));
+    assert!(!is_valid_namespace("acme\n"));
+    // The grammar is unbounded, the accepted identifier is not.
+    assert!(!is_valid_namespace(
+        &"a".repeat(raep_types::MAX_NAMESPACE_CHARS + 1)
+    ));
+    assert!(is_valid_namespace(
+        &"a".repeat(raep_types::MAX_NAMESPACE_CHARS)
+    ));
+}
+
+#[test]
+fn a_namespace_may_not_contain_arbitrary_characters() {
+    for namespace in ["a ", "a/b", "a💥", "a\ta", "aA", "a,b", "a b"] {
+        assert!(!is_valid_namespace(namespace), "{namespace:?}");
+    }
+    // A descriptor carrying such a namespace is refused, not only the helper.
+    let descriptor = OperationDescriptor {
+        namespace: Some("a INVALID".to_owned()),
+        ..descriptor()
+    };
+    assert_eq!(
+        descriptor.validate(64 * 1024),
+        Err(DescriptorError::InvalidNamespace)
+    );
 }
 
 #[test]
