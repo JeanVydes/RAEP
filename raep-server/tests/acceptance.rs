@@ -6,6 +6,27 @@
 
 use raep_server::attachments::AttachmentId;
 use raep_server::dispatch::{Authenticated, Outcome, Request};
+
+/// Runs one frame through the session's dispatch entry, as a carrier does.
+fn dispatch(
+    server: &raep_server::ProtocolServer,
+    request: Request<'_>,
+) -> Result<Outcome, ServerError> {
+    let session_id = request.frame.session_id.clone();
+    let mut handle = server.session(&session_id).unwrap();
+    futures_lite_block_on(handle.dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(request, None))
+}
+
+fn futures_lite_block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(value) => return value,
+            std::task::Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
 use raep_server::{ProtocolServer, ServerConfig, ServerError};
 use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType};
 use serde_json::json;
@@ -38,13 +59,16 @@ fn attach(
     caller: &Authenticated,
 ) -> Result<Outcome, ServerError> {
     let frame = frame(StandardFrameType::SessionAttach, session);
-    server.dispatch(Request {
-        frame: &frame,
-        caller,
-        attachment: Some(attachment),
-        mode: Some(AttachMode::Controller),
-        now_millis: 1,
-    })
+    dispatch(
+        server,
+        Request {
+            frame: &frame,
+            caller,
+            attachment: Some(attachment),
+            mode: Some(AttachMode::Controller),
+            now_millis: 1,
+        },
+    )
 }
 
 #[test]
@@ -55,37 +79,43 @@ fn a_controller_can_submit_input_and_an_observer_cannot() {
     attach(&mut server, "session-1", &controller, &alice).unwrap();
 
     let input = frame(StandardFrameType::UserInput, "session-1");
-    let executed = server
-        .dispatch(Request {
+    let executed = dispatch(
+        &server,
+        Request {
             frame: &input,
             caller: &alice,
             attachment: Some(&controller),
             mode: Some(AttachMode::Controller),
             now_millis: 2,
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     assert!(matches!(executed, Outcome::Executed { .. }));
 
     let observer = AttachmentId::new("conn-observer").unwrap();
     let observer_frame = frame(StandardFrameType::SessionAttach, "session-1");
-    server
-        .dispatch(Request {
+    dispatch(
+        &server,
+        Request {
             frame: &observer_frame,
             caller: &alice,
             attachment: Some(&observer),
             mode: Some(AttachMode::Observer),
             now_millis: 2,
-        })
-        .unwrap();
-    let denied = server
-        .dispatch(Request {
+        },
+    )
+    .unwrap();
+    let denied = dispatch(
+        &server,
+        Request {
             frame: &input,
             caller: &alice,
             attachment: Some(&observer),
             mode: Some(AttachMode::Observer),
             now_millis: 3,
-        })
-        .unwrap_err();
+        },
+    )
+    .unwrap_err();
     assert!(matches!(denied, ServerError::NotAuthorizedAttachment));
 }
 
@@ -103,11 +133,11 @@ fn a_duplicate_operation_does_not_repeat_its_effect() {
         mode: Some(AttachMode::Controller),
         now_millis: 2,
     };
-    let first = server.dispatch(request()).unwrap();
+    let first = dispatch(&server, request()).unwrap();
     let Outcome::Executed { outcome } = first else {
         panic!("the first operation executes");
     };
-    let second = server.dispatch(request()).unwrap();
+    let second = dispatch(&server, request()).unwrap();
     assert!(matches!(
         second,
         Outcome::Replayed { .. } | Outcome::InFlight
@@ -121,37 +151,45 @@ fn a_duplicate_operation_does_not_repeat_its_effect() {
 
 #[test]
 fn an_unsupported_operation_is_never_executed() {
-    let mut server = server();
+    let server = server();
     let alice = caller("alice");
     let unsupported = frame(StandardFrameType::SessionFork, "session-1");
-    let error = server
-        .dispatch(Request {
+    let error = dispatch(
+        &server,
+        Request {
             frame: &unsupported,
             caller: &alice,
             attachment: None,
             mode: None,
             now_millis: 1,
-        })
-        .unwrap_err();
+        },
+    )
+    .unwrap_err();
     assert!(matches!(error, ServerError::UnsupportedOperation(_)));
     assert_eq!(error.wire_code(), "UNKNOWN_TYPE");
-    assert!(!server.has_session("session-1") || server.session_count() == 0);
+    // No effect: no event was published and nothing attached.
+    let handle = server.session("session-1").unwrap();
+    let session = handle.lock();
+    assert_eq!(session.delivery().high_water(), 0);
+    assert!(session.attachments().is_empty());
 }
 
 #[test]
 fn an_unattached_caller_cannot_control_a_session() {
-    let mut server = server();
+    let server = server();
     let alice = caller("alice");
     let input = frame(StandardFrameType::UserInput, "session-1");
-    let error = server
-        .dispatch(Request {
+    let error = dispatch(
+        &server,
+        Request {
             frame: &input,
             caller: &alice,
             attachment: None,
             mode: Some(AttachMode::Controller),
             now_millis: 1,
-        })
-        .unwrap_err();
+        },
+    )
+    .unwrap_err();
     assert!(matches!(error, ServerError::NotAuthorizedAttachment));
 }
 

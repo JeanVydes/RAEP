@@ -13,7 +13,7 @@
 //! whether it lost events.
 
 use crate::auth::{Authenticator, Authorizer, Decision};
-use crate::commands::identity_now;
+use crate::commands::{directory_session, identity_now};
 use crate::state::SharedState;
 use axum::{
     extract::{Path, State},
@@ -124,14 +124,23 @@ where
         frame
     };
     {
-        let mut server = state.server();
-        if let Err(error) = server.dispatch(Request {
-            frame: &attach_frame,
-            caller: &caller,
-            attachment: attachment_id.as_ref(),
-            mode: Some(AttachMode::Observer),
-            now_millis: now,
-        }) {
+        let mut handle = match directory_session(&state, &session_id) {
+            Ok(handle) => handle,
+            Err(error) => return crate::commands::server_error_response(&error),
+        };
+        if let Err(error) = handle
+            .dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(
+                Request {
+                    frame: &attach_frame,
+                    caller: &caller,
+                    attachment: attachment_id.as_ref(),
+                    mode: Some(AttachMode::Observer),
+                    now_millis: now,
+                },
+                None,
+            )
+            .await
+        {
             return crate::commands::server_error_response(&error);
         }
     }

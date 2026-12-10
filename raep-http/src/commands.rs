@@ -114,15 +114,22 @@ where
     // An HTTP command has no connection-scoped attachment: authority is
     // resolved from the controller the principal holds on the session.
     let attachment = None::<AttachmentId>;
-    let result = {
-        let mut server = state.server();
-        server.dispatch(Request {
-            frame: &frame,
-            caller: &caller,
-            attachment: attachment.as_ref(),
-            mode: Some(AttachMode::Controller),
-            now_millis,
-        })
+    let result = match directory_session(&state, &resource) {
+        Ok(mut handle) => {
+            handle
+                .dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(
+                    Request {
+                        frame: &frame,
+                        caller: &caller,
+                        attachment: attachment.as_ref(),
+                        mode: Some(AttachMode::Controller),
+                        now_millis,
+                    },
+                    None,
+                )
+                .await
+        }
+        Err(error) => Err(error),
     };
     // Bridge the session's own ordered stream into the observers' fanout. The
     // session is the ordering owner; the fanout never renumbers its events.
@@ -186,6 +193,15 @@ fn operation_name(frame: &Envelope<Value>) -> &str {
         FrameType::Standard(_) => "unsupported",
         FrameType::Extension(name) => name.as_str(),
     }
+}
+
+/// Looks a session up in the directory and releases the directory lock before
+/// returning: the guard never spans an await.
+pub fn directory_session<A, U>(
+    state: &SharedState<A, U>,
+    session_id: &str,
+) -> Result<raep_server::SessionHandle, ServerError> {
+    state.server().session(session_id)
 }
 
 /// Maps a protocol failure onto its HTTP status and wire code.

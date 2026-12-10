@@ -2,8 +2,8 @@
 
 //! The one authoritative operation path.
 //!
-//! Every carrier hands a decoded envelope to [`ProtocolServer::dispatch`] and
-//! gets one outcome back. Dispatch owns the order the RFC requires:
+//! Every carrier hands a decoded envelope to the protocol server and gets one
+//! outcome back. The path establishes, in the RFC's order:
 //!
 //! 1. decode and envelope validation (done by the carrier codec),
 //! 2. wire version,
@@ -16,13 +16,24 @@
 //! 9. runtime execution,
 //! 10. outcome settlement and publication.
 //!
-//! A carrier never decides any of these. Unsupported operations are rejected
-//! explicitly; no frame reaches a runtime without passing the same checks.
+//! A carrier never decides any of these. No frame reaches a runtime without
+//! passing the same checks, and an unsupported operation is rejected
+//! explicitly instead of being silently accepted.
+//!
+//! # Locking
+//!
+//! The session lock is held only while protocol state changes. It is released
+//! before any runtime call, so no lock is held across an await and a slow
+//! runtime on one session cannot block another.
 
 use crate::admission::Decision;
 use crate::attachments::{AttachmentError, AttachmentId};
-use crate::{ProtocolServer, ServerError};
-use raep_ports::Principal;
+use crate::runtime::RuntimeCapabilities;
+use crate::{ServerError, SessionHandle};
+use raep_ports::{
+    Configuration, ExecutionControl, ExecutionObservationPort, HistoryAccess, JobControl,
+    SessionAccess,
+};
 use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType};
 use serde_json::{json, Value};
 
@@ -30,7 +41,7 @@ use serde_json::{json, Value};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Authenticated {
     /// The verified principal.
-    pub principal: Principal,
+    pub principal: raep_ports::Principal,
     /// Credential expiry in Unix milliseconds, if known.
     pub expires_at_millis: Option<i64>,
 }
@@ -48,13 +59,12 @@ impl Authenticated {
 /// What one dispatched operation produced.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
-    /// The operation was executed and settled; the receipt is its outcome.
+    /// The operation was executed and settled; the outcome is its receipt.
     Executed {
         /// Recorded outcome returned to the caller.
         outcome: Value,
     },
-    /// The operation was admitted and the runtime accepted it; the final
-    /// outcome arrives on the session stream.
+    /// The operation was admitted; the receipt carries the sequence.
     Accepted {
         /// Admission receipt with the operation's sequence.
         last_seq: u64,
@@ -106,14 +116,56 @@ pub fn is_supported_operation(kind: &FrameType) -> bool {
     ) || matches!(kind, FrameType::Extension(_))
 }
 
-impl ProtocolServer {
-    /// Dispatches one frame through admission, authority and the runtime.
+/// The runtime capabilities a dispatch may use.
+pub struct Runtime<'a, S, E, O, H, C, J>
+where
+    S: SessionAccess,
+    E: ExecutionControl,
+    O: ExecutionObservationPort,
+    H: HistoryAccess,
+    C: Configuration,
+    J: JobControl,
+{
+    capabilities: &'a mut RuntimeCapabilities<S, E, O, H, C, J>,
+}
+
+impl<'a, S, E, O, H, C, J> Runtime<'a, S, E, O, H, C, J>
+where
+    S: SessionAccess,
+    E: ExecutionControl,
+    O: ExecutionObservationPort,
+    H: HistoryAccess,
+    C: Configuration,
+    J: JobControl,
+{
+    /// Wraps the deployment's runtime capabilities for one dispatch.
+    pub fn new(capabilities: &'a mut RuntimeCapabilities<S, E, O, H, C, J>) -> Self {
+        Self { capabilities }
+    }
+}
+
+impl SessionHandle {
+    /// Dispatches one frame for this session, running the runtime execution
+    /// when the deployment exposes it.
     ///
     /// # Errors
     ///
     /// Returns a typed [`ServerError`]; nothing is executed unless the whole
     /// path succeeds.
-    pub fn dispatch(&mut self, request: Request<'_>) -> Result<Outcome, ServerError> {
+    #[allow(clippy::too_many_arguments)]
+    pub async fn dispatch<S, E, O, H, C, J>(
+        &mut self,
+        request: Request<'_>,
+        runtime: Option<Runtime<'_, S, E, O, H, C, J>>,
+    ) -> Result<Outcome, ServerError>
+    where
+        S: SessionAccess,
+        E: ExecutionControl,
+        O: ExecutionObservationPort,
+        H: HistoryAccess,
+        C: Configuration,
+        J: JobControl,
+    {
         let Request {
             frame,
             caller,
@@ -121,9 +173,6 @@ impl ProtocolServer {
             mode,
             now_millis,
         } = request;
-        if !self.is_accepting() {
-            return Err(ServerError::NotAccepting);
-        }
         if let Some(expires) = caller.expires_at_millis {
             if now_millis >= expires {
                 return Err(ServerError::Expired);
@@ -149,7 +198,10 @@ impl ProtocolServer {
             }
             FrameType::Standard(StandardFrameType::Ack) => self.dispatch_ack(frame, &resource),
             FrameType::Standard(StandardFrameType::UserInput) => {
-                self.dispatch_controller(frame, caller, attachment, mode, &resource, now_millis)
+                self.dispatch_controller(
+                    frame, caller, attachment, mode, &resource, now_millis, runtime,
+                )
+                .await
             }
             _ => Err(ServerError::UnsupportedOperation(operation_name(
                 &frame.kind,
@@ -163,11 +215,10 @@ impl ProtocolServer {
         caller: &Authenticated,
         attachment: Option<&AttachmentId>,
         mode: Option<AttachMode>,
-        resource: &str,
+        _resource: &str,
     ) -> Result<Outcome, ServerError> {
-        let handle = self.session(resource)?;
         let subject = caller.subject_key();
-        let mut session = handle.lock();
+        let mut session = self.lock();
         let requested_mode = frame
             .payload
             .get("mode")
@@ -208,13 +259,12 @@ impl ProtocolServer {
     fn dispatch_detach(
         &mut self,
         attachment: Option<&AttachmentId>,
-        resource: &str,
+        _resource: &str,
     ) -> Result<Outcome, ServerError> {
         let Some(attachment) = attachment else {
             return Err(ServerError::NotAuthorizedAttachment);
         };
-        let handle = self.session(resource)?;
-        let mut session = handle.lock();
+        let mut session = self.lock();
         session.attachments_mut().detach(attachment);
         Ok(Outcome::Executed {
             outcome: json!({"detached": true}),
@@ -224,15 +274,14 @@ impl ProtocolServer {
     fn dispatch_ack(
         &mut self,
         frame: &Envelope<Value>,
-        resource: &str,
+        _resource: &str,
     ) -> Result<Outcome, ServerError> {
         let sequence = frame
             .payload
             .get("last_seq")
             .and_then(Value::as_u64)
             .ok_or_else(|| ServerError::InvalidFrame("ACK requires last_seq".to_owned()))?;
-        let handle = self.session(resource)?;
-        let mut session = handle.lock();
+        let mut session = self.lock();
         let consumer = frame.id.as_str().to_owned();
         session.delivery_mut().register_consumer(&consumer)?;
         session.delivery_mut().acknowledge(&consumer, sequence)?;
@@ -241,7 +290,8 @@ impl ProtocolServer {
         })
     }
 
-    fn dispatch_controller(
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_controller<S, E, O, H, C, J>(
         &mut self,
         frame: &Envelope<Value>,
         caller: &Authenticated,
@@ -249,51 +299,120 @@ impl ProtocolServer {
         mode: Option<AttachMode>,
         resource: &str,
         now_millis: i64,
-    ) -> Result<Outcome, ServerError> {
+        runtime: Option<Runtime<'_, S, E, O, H, C, J>>,
+    ) -> Result<Outcome, ServerError>
+    where
+        S: SessionAccess,
+        E: ExecutionControl,
+        O: ExecutionObservationPort,
+        H: HistoryAccess,
+        C: Configuration,
+        J: JobControl,
+    {
         if mode != Some(AttachMode::Controller) {
             return Err(ServerError::NotAuthorizedAttachment);
         }
-        let handle = self.session(resource)?;
-        let mut session = handle.lock();
         let subject = caller.subject_key();
-        let Some(attachment) = attachment
-            .cloned()
-            .or_else(|| session.attachments().controller_for(&subject).cloned())
-        else {
-            return Err(ServerError::NotAuthorizedAttachment);
+        let decision = {
+            let mut session = self.lock();
+            let Some(attachment) = attachment
+                .cloned()
+                .or_else(|| session.attachments().controller_for(&subject).cloned())
+            else {
+                return Err(ServerError::NotAuthorizedAttachment);
+            };
+            if !session.attachments().holds_control(&attachment) {
+                return Err(ServerError::NotAuthorizedAttachment);
+            }
+            session.admission_mut().admit(frame, &subject, resource)?
         };
-        if !session.attachments().holds_control(&attachment) {
-            return Err(ServerError::NotAuthorizedAttachment);
-        }
-        let decision = session.admission_mut().admit(frame, &subject, resource)?;
         match decision {
             Decision::Execute(_, reservation) => {
-                // Runtime execution is owned by the deployment adapter; the
-                // protocol records the admitted operation and its receipt.
-                // The receipt carries the sequence, so a retry replays exactly
-                // what the first call observed.
+                // The operation is admitted and reserved. The lock is gone
+                // before the runtime call: no lock survives an await.
+                let runtime_outcome = match runtime {
+                    Some(runtime) => match runtime.capabilities.execution.as_mut() {
+                        Some(execution) => Some(
+                            ExecutionControl::submit(
+                                execution,
+                                &entity_id(resource)?,
+                                user_input(frame),
+                            )
+                            .await,
+                        ),
+                        None => None,
+                    },
+                    None => None,
+                };
+                let mut session = self.lock();
+                let (accepted, payload) = match runtime_outcome {
+                    Some(Ok(execution)) => (
+                        true,
+                        json!({"accepted": true, "execution": execution.as_str()}),
+                    ),
+                    Some(Err(error)) => (
+                        false,
+                        json!({
+                            "accepted": false,
+                            "error": error.to_string(),
+                            "retryable": false,
+                        }),
+                    ),
+                    None => (true, json!({"accepted": true, "frame": frame.id.as_str()})),
+                };
                 let event = session.delivery_mut().emit(
                     resource,
                     StandardFrameType::UserInputAccepted,
-                    json!({"accepted": true, "frame": frame.id.as_str()}),
+                    payload.clone(),
                     now_millis,
                 )?;
                 let outcome = json!({
-                    "accepted": true,
+                    "accepted": accepted,
                     "frame": frame.id.as_str(),
                     "seq": event.seq,
                     "at": now_millis,
+                    "result": payload,
                 });
-                session
-                    .admission_mut()
-                    .settle(&reservation, outcome.clone(), true, now_millis)?;
-                Ok(Outcome::Executed { outcome })
+                session.admission_mut().settle(
+                    &reservation,
+                    outcome.clone(),
+                    accepted,
+                    now_millis,
+                )?;
+                if accepted {
+                    Ok(Outcome::Executed { outcome })
+                } else {
+                    Err(ServerError::Runtime(
+                        outcome["result"]["error"]
+                            .as_str()
+                            .unwrap_or("the runtime failed the execution")
+                            .to_owned(),
+                    ))
+                }
             }
             Decision::Duplicate => Ok(Outcome::InFlight),
             Decision::Replay { outcome, .. } => Ok(Outcome::Replayed { outcome }),
             Decision::Indeterminate { .. } => Ok(Outcome::Indeterminate),
         }
     }
+}
+
+/// Converts a session resource name into the runtime's identifier.
+fn entity_id(resource: &str) -> Result<raep_domain::EntityId, ServerError> {
+    raep_domain::EntityId::new(resource)
+        .map_err(|_| ServerError::InvalidFrame("invalid session identifier".to_owned()))
+}
+
+/// Projects the wire input payload onto the runtime input contract.
+fn user_input(frame: &Envelope<Value>) -> raep_types::UserInput {
+    serde_json::from_value(frame.payload.clone()).unwrap_or_else(|_| {
+        let prompt = frame
+            .payload
+            .get("prompt")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        raep_types::UserInput::prompt(prompt.to_owned()).unwrap_or_default()
+    })
 }
 
 fn operation_name(kind: &FrameType) -> String {

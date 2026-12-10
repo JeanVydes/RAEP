@@ -9,7 +9,7 @@
 //! acceptance.
 
 use crate::auth::{Authenticator, Authorizer, Decision};
-use crate::commands::{identity_now, server_error_response};
+use crate::commands::{directory_session, identity_now, server_error_response};
 use crate::router::WEBSOCKET_PROTOCOL;
 use crate::state::SharedState;
 use axum::{
@@ -149,15 +149,22 @@ async fn connection<A, U>(
                         }
                     }
                 }
-                let result = {
-                    let mut server = state.server();
-                    server.dispatch(Request {
-                        frame: &frame,
-                        caller: &caller,
-                        attachment: attachment.as_ref(),
-                        mode: mode.clone(),
-                        now_millis: now,
-                    })
+                let result = match directory_session(&state, &frame.session_id) {
+                    Ok(mut handle) => {
+                        handle
+                            .dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(
+                                Request {
+                                    frame: &frame,
+                                    caller: &caller,
+                                    attachment: attachment.as_ref(),
+                                    mode: mode.clone(),
+                                    now_millis: now,
+                                },
+                                None,
+                            )
+                            .await
+                    }
+                    Err(error) => Err(error),
                 };
                 match result {
                     Ok(Outcome::Accepted { last_seq }) => {
