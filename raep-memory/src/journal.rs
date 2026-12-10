@@ -188,9 +188,8 @@ impl JournalStore for MemoryJournal {
                 if entries.len() >= max_items {
                     break;
                 }
-                let size = serde_json::to_string(&entry.envelope)
-                    .map(|text| text.len())
-                    .unwrap_or(usize::MAX);
+                // `Value` formats itself; no extra dependency is needed.
+                let size = entry.envelope.to_string().len();
                 let Some(next_bytes) = bytes.checked_add(size) else {
                     break;
                 };
