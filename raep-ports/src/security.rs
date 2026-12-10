@@ -1,7 +1,6 @@
 #![warn(missing_docs)]
 
 use crate::{AdapterError, BoxFuture};
-use raep_domain::Scope;
 
 /// Authenticated caller identity.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,48 +83,6 @@ pub trait Authenticator {
         &'a self,
         credential: &'a str,
     ) -> BoxFuture<'a, Result<Authentication, Self::Error>>;
-}
-
-/// Exclusive ownership lease for a session or job.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Lease {
-    /// Resource being leased.
-    pub resource: String,
-    /// Lease owner.
-    pub owner: String,
-    /// Fencing token.
-    pub fencing_token: u64,
-    /// Expiry in Unix milliseconds.
-    pub expires_at_millis: i64,
-}
-
-/// Durable lease and failover boundary.
-pub trait LeaseStore {
-    /// Adapter-specific lease failure.
-    type Error: AdapterError;
-
-    /// Attempts to acquire or renew a lease.
-    fn acquire<'a>(
-        &'a mut self,
-        resource: &'a str,
-        owner: &'a str,
-        ttl_millis: i64,
-    ) -> BoxFuture<'a, Result<Lease, Self::Error>>;
-
-    /// Releases a lease only when the fencing token matches.
-    fn release<'a>(
-        &'a mut self,
-        resource: &'a str,
-        owner: &'a str,
-        fencing_token: u64,
-    ) -> BoxFuture<'a, Result<(), Self::Error>>;
-
-    /// Checks a required scope for a principal.
-    fn scope<'a>(
-        &'a self,
-        principal: &'a Principal,
-        scope: &'a Scope,
-    ) -> BoxFuture<'a, Result<Authorization, Self::Error>>;
 }
 
 /// Authorization result shared by security adapters.

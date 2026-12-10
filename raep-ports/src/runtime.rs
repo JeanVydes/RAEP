@@ -394,26 +394,6 @@ pub enum ConfigurationOutcome {
     },
 }
 
-/// Stores and serves artifacts by opaque reference.
-pub trait ArtifactAccess {
-    /// Adapter-specific failure.
-    type Error: AdapterError;
-
-    /// Stores bytes and returns an opaque reference.
-    fn put<'a>(
-        &'a mut self,
-        mime_type: &'a str,
-        bytes: &'a [u8],
-    ) -> BoxFuture<'a, Result<crate::ArtifactRef, Self::Error>>;
-
-    /// Reads a bounded range of an artifact.
-    fn get<'a>(
-        &'a self,
-        id: &'a str,
-        range: Option<std::ops::Range<u64>>,
-    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, Self::Error>>;
-}
-
 /// Controls and observes detached jobs.
 pub trait JobControl {
     /// Adapter-specific failure.

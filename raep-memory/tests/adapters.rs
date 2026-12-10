@@ -66,7 +66,7 @@ fn memory_authorizer_and_artifact_store_are_explicit_adapters() {
     let mut artifacts = MemoryArtifactStore::default();
     let reference = futures_lite::future::block_on(artifacts.put("text/plain", b"hello")).unwrap();
     assert_eq!(
-        futures_lite::future::block_on(artifacts.get(&reference.id)).unwrap(),
+        futures_lite::future::block_on(artifacts.get(&reference.id, None)).unwrap(),
         Some(b"hello".to_vec())
     );
 }
