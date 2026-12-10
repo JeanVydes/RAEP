@@ -53,29 +53,35 @@ impl ArtifactStore for MemoryArtifactStore {
         })
     }
 
-    fn get<'a>(
+    fn read<'a>(
         &'a self,
         id: &'a str,
-        range: Option<std::ops::Range<u64>>,
-    ) -> raep_ports::BoxFuture<'a, Result<Option<Vec<u8>>, Self::Error>> {
+        offset: u64,
+        max_bytes: usize,
+    ) -> raep_ports::BoxFuture<'a, Result<Option<raep_ports::ArtifactRead>, Self::Error>> {
         Box::pin(async move {
-            let Some((_, bytes)) = self.artifacts.get(id) else {
+            let Some((mime_type, bytes)) = self.artifacts.get(id) else {
                 return Ok(None);
             };
             let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-            let Some(range) = range else {
-                return Ok(Some(bytes.clone()));
-            };
-            if range.start > range.end || range.end > len {
+            if offset > len {
                 return Err(MemoryArtifactError::InvalidRange {
-                    start: range.start,
-                    end: range.end,
+                    start: offset,
+                    end: offset,
                     len,
                 });
             }
-            let start = usize::try_from(range.start).unwrap_or(usize::MAX);
-            let end = usize::try_from(range.end).unwrap_or(usize::MAX);
-            Ok(bytes.get(start..end).map(<[u8]>::to_vec))
+            let start = usize::try_from(offset).unwrap_or(usize::MAX);
+            let end = start.saturating_add(max_bytes).min(bytes.len());
+            let window = bytes.get(start..end).unwrap_or_default().to_vec();
+            Ok(Some(raep_ports::ArtifactRead {
+                id: id.to_owned(),
+                mime_type: Some(mime_type.clone()),
+                bytes: window,
+                offset,
+                total_bytes: len,
+                has_more: u64::try_from(end).unwrap_or(u64::MAX) < len,
+            }))
         })
     }
 }
