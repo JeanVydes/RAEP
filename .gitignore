@@ -1,4 +1,5 @@
 /target
+benches/target
 *.db
 *.db-*
 .env
