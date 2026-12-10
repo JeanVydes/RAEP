@@ -108,7 +108,10 @@ fn a_duplicate_operation_does_not_repeat_its_effect() {
         panic!("the first operation executes");
     };
     let second = server.dispatch(request()).unwrap();
-    assert!(matches!(second, Outcome::Replayed { .. } | Outcome::InFlight));
+    assert!(matches!(
+        second,
+        Outcome::Replayed { .. } | Outcome::InFlight
+    ));
     let handle = server.session("session-1").unwrap();
     let session = handle.lock();
     // One accepted input produced exactly one sequenced event.
@@ -170,10 +173,12 @@ fn independent_sessions_progress_independently() {
         release_rx.recv().unwrap();
     });
     locked_rx.recv().unwrap();
-    let served_b = handle_b
-        .lock()
-        .delivery_mut()
-        .emit("session-b", StandardFrameType::SessionState, json!({}), 1);
+    let served_b = handle_b.lock().delivery_mut().emit(
+        "session-b",
+        StandardFrameType::SessionState,
+        json!({}),
+        1,
+    );
     assert!(served_b.is_ok());
     release_tx.send(()).unwrap();
     holder.join().unwrap();
@@ -181,8 +186,10 @@ fn independent_sessions_progress_independently() {
 
 #[test]
 fn the_session_directory_is_bounded() {
-    let mut config = ServerConfig::default();
-    config.max_sessions = 1;
+    let config = ServerConfig {
+        max_sessions: 1,
+        ..ServerConfig::default()
+    };
     let server = ProtocolServer::without_runtime(config).unwrap();
     server.session("first").unwrap();
     let error = server.session("second").unwrap_err();
