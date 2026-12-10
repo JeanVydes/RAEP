@@ -1,95 +1,43 @@
 # Roadmap
 
 Workstreams of the protocol-generalization initiative, in dependency order.
-Status detail is in [`progress.md`](progress.md).
+Status detail is in [`progress.md`](progress.md); the table below is a
+dependency map, not a claim of completion.
 
-## P0 - Audit and baseline (done)
+## Corrective continuation after the checkpoint audit
 
-- Divergence matrix: [`divergence-matrix.md`](divergence-matrix.md).
-- Baseline verification on `main` at `462d687`: fmt, check, clippy, tests all
-  passed before any change.
+The published checkpoint `e985ca6` was audited and rejected. The corrective
+work runs in this order; a later phase does not close an earlier one.
 
-## P1 - Constitution and normative decisions (done)
+| Phase | Work | Status |
+| --- | --- | --- |
+| A | Independent baseline audit (six lanes) | done: every claim confirmed |
+| B | Shared contracts: identity, admission lifecycle, runtime boundary, delivery ownership | done |
+| C1 | Core mechanisms: idempotency, replay, journal, fencing | done |
+| C2 | Attachment authority and principal identity | done |
+| C3 | Runtime capability contracts and typed observations | done for the contracts; execution adapters remain |
+| C4 | Client and transport codecs | done |
+| D | Operational server composition: one dispatch path, real carriers | done for the core path; runtime execution adapters remain |
+| E | Standard profile handlers | in progress: most profiles have no executable handler |
+| F | Independent acceptance: black-box conformance, security, fault injection, benchmarks | black-box carriers done; benchmarks not done |
+| G | RFC reconciliation, generated contracts, verified checkpoint | in progress: RFC partially modernized |
 
-- `AGENTS.md`, `ARCHITECTURE.md`, `architecture/*.md`.
-- ADRs 0001-0025 in `architecture/decisions/`.
+## Original foundation (preserved)
 
-## P2 - RFC and wire foundation (in progress)
+The architectural work of the original initiative is retained: runtime
+capability contracts instead of a mandatory inference coordinator, independent
+identity domains, delivery separated from execution, admission as the single
+operation boundary, per-consumer acknowledgement, and the reference consumer
+study. What changed is that these mechanisms are now integrated and verified
+rather than declared.
 
-- Done: identity domains, capability registry, extension namespace validation,
-  descriptor model, execution lifecycle/activity, steering milestones, usage
-  observation, history item-pagination profile, presentation profile.
-- Remaining: rewrite the RFC sections that still describe agent-as-provider+
-  model and hierarchy policy as core; move remaining optional behavior into the
-  profile registry tables; renegotiate the wire version decision once the
-  profile split is complete.
+## Open requirements
 
-## P3 - Delivery core (done)
-
-- Fallible sequencing with durable high-water resume.
-- Contiguous replay with explicit truncation/future-cursor outcomes.
-- Per-consumer acknowledgement.
-- Durable journal and ownership ports.
-
-## P4 - Admission and authorization (done for the reference path)
-
-- Canonical admission, principal-bound idempotency with fingerprints,
-  conflict detection, atomic concurrent duplicates.
-- Attachment reservation/takeover.
-- Authentication and authorization boundary.
-- Remaining: durable idempotency adapter, full scope catalogue enforcement.
-
-## P5 - Runtime capability boundary (done)
-
-- Removed `ExecutionCoordinator` and inference/tool ports from the protocol
-  path.
-- Added small capability contracts; reference runtime in conformance.
-
-## P6 - Server infrastructure (done for the reference path)
-
-- `ProtocolServer` composes admission, attachments, delivery, draining,
-  per-session state without a global lock.
-- Remaining: wire all RFC command handlers onto the runtime capabilities.
-
-## P7 - Transport (partial)
-
-- Done: incremental bounded SSE decoder, shared carrier state, auth module,
-  per-session locks, router split.
-- Remaining: full HTTP resource catalogue, WebSocket close-code matrix,
-  browser ticket flow.
-
-## P8 - Client (done for the foundation)
-
-- Handshake, correlation, delivery tracking, deduplication, generation.
-- Remaining: high-level profile operations and reconnect policy helpers.
-
-## P9 - Standard profiles (partial)
-
-- Done: history pagination, presentation, descriptors, steering, usage,
-  execution, capabilities.
-- Remaining: relationship/delegation primitives, artifact transfer sessions,
-  configuration revision semantics on the wire, model catalogue.
-
-## P10 - Extensibility (partial)
-
-- Done: descriptors, namespace validation, admission of extension operations.
-- Remaining: discovery response payloads and an end-to-end extension scenario.
-
-## P11 - Presentation (done for the data model)
-
-- Vocabulary, bounds, validation, fallback. Remaining: event payloads.
-
-## P12 - Reference runtime and conformance (done for the current scope)
-
-- Deterministic reference runtime; executable scenarios; Rust spec validation.
-
-## P13 - Reliability and performance (partial)
-
-- Correctness under bounds is tested.
-- Benchmarks are not yet recorded (see `progress.md`); no performance claim is
-  made without them.
-
-## P14 - Documentation and integration readiness (done for this pass)
-
-- Integration study: [`nortecode-integration.md`](nortecode-integration.md).
-- `docs/` guide pages are being reconciled with the RFC.
+- Runtime execution adapter driving the capability ports end to end.
+- Executable handlers for the standard profiles (history pagination,
+  extensions, presentation, configuration, artifacts, approvals,
+  relationships, models, management, multimodal, realtime, portability,
+  scheduling, federation).
+- Complete RFC modernization.
+- Durable (persistent) deployment adapter and restart-recovery evidence.
+- Comparable benchmarks against `main`, with no performance claim before that.
