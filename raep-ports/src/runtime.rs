@@ -1,0 +1,368 @@
+#![warn(missing_docs)]
+
+//! Runtime capability contracts.
+//!
+//! RAEP does not define one universal agent runtime. A runtime exposes only
+//! the capabilities it actually has, each as its own small contract, and the
+//! protocol infrastructure composes them. There is deliberately no mandatory
+//! model/tool loop here: inference belongs to the runtime, and RAEP observes
+//! and controls it.
+
+use crate::{AdapterError, BoxFuture};
+use raep_domain::EntityId;
+use raep_types::{CancelTurn, JobState, OutputChunk, UserInput};
+use serde_json::Value;
+use std::fmt;
+
+/// Opaque identifier of one execution controlled through the protocol.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ExecutionId(String);
+
+impl ExecutionId {
+    /// Creates a bounded non-empty identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::InvalidIdentifier`] when empty or too long.
+    pub fn new(value: impl Into<String>) -> Result<Self, RuntimeError> {
+        let value = value.into();
+        if value.is_empty() || value.chars().count() > 128 {
+            return Err(RuntimeError::InvalidIdentifier);
+        }
+        Ok(Self(value))
+    }
+
+    /// Returns the identifier text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ExecutionId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// The transport-neutral result of a runtime capability call.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RuntimeError {
+    /// The runtime does not implement the requested capability.
+    Unsupported,
+    /// An identifier was empty or too long.
+    InvalidIdentifier,
+    /// The resource does not exist, or is not visible to this caller.
+    NotFound,
+    /// The runtime state does not accept the operation now.
+    Conflict {
+        /// Stable machine-readable reason.
+        reason: String,
+    },
+    /// The caller is not authorized for this operation.
+    Denied {
+        /// Safe denial reason.
+        reason: String,
+    },
+    /// The runtime failed to execute the operation.
+    Failed {
+        /// Safe diagnostic.
+        message: String,
+        /// Whether retrying may succeed.
+        retryable: bool,
+    },
+    /// The operation was admitted but its outcome is unknown.
+    OutcomeUnknown {
+        /// Safe diagnostic.
+        message: String,
+    },
+}
+
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported => formatter.write_str("the runtime does not support this operation"),
+            Self::InvalidIdentifier => formatter.write_str("the identifier is invalid"),
+            Self::NotFound => formatter.write_str("the resource was not found"),
+            Self::Conflict { reason } => write!(formatter, "the runtime is in conflict: {reason}"),
+            Self::Denied { reason } => write!(formatter, "the operation was denied: {reason}"),
+            Self::Failed { message, .. } => write!(formatter, "the runtime failed: {message}"),
+            Self::OutcomeUnknown { message } => {
+                write!(formatter, "the runtime outcome is unknown: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RuntimeError {}
+
+impl RuntimeError {
+    /// Returns whether the caller may retry the same operation.
+    pub fn is_retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::Failed {
+                retryable: true,
+                ..
+            } | Self::OutcomeUnknown { .. }
+        )
+    }
+}
+
+/// What the runtime accepts as input for a session.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct InputCapabilities {
+    /// MIME types of inline or uploaded content.
+    pub mime_types: Vec<String>,
+    /// Largest accepted content, in bytes.
+    pub max_bytes: Option<u64>,
+    /// Largest number of parts in one input.
+    pub max_parts: Option<u32>,
+}
+
+/// A runtime's public, non-secret description of one agent.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AgentDescriptor {
+    /// Stable agent identifier.
+    pub id: String,
+    /// Descriptor revision; a session pins one.
+    pub version: String,
+    /// Human-readable title.
+    pub title: Option<String>,
+    /// What the agent does.
+    pub description: Option<String>,
+    /// Input capabilities.
+    pub input: InputCapabilities,
+    /// Output MIME types the agent can produce.
+    pub output: Vec<String>,
+    /// Namespaced capabilities this agent offers.
+    pub capabilities: Vec<String>,
+    /// Opaque, non-secret effective configuration summary.
+    pub configuration: Option<Value>,
+}
+
+impl AgentDescriptor {
+    /// Creates a minimal descriptor: an agent is only an id.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Creates, reads and closes logical sessions in the runtime.
+pub trait SessionAccess {
+    /// Adapter-specific failure.
+    type Error: AdapterError;
+
+    /// Creates a session for an agent and returns its identifier.
+    fn create<'a>(&'a mut self, agent_id: &'a str) -> BoxFuture<'a, Result<EntityId, Self::Error>>;
+
+    /// Returns whether the session exists.
+    fn exists<'a>(&'a self, session: &'a EntityId) -> BoxFuture<'a, Result<bool, Self::Error>>;
+
+    /// Closes a session. Closing an unknown session is a no-op.
+    fn close<'a>(
+        &'a mut self,
+        session: &'a EntityId,
+        purge: bool,
+    ) -> BoxFuture<'a, Result<(), Self::Error>>;
+}
+
+/// Starts, steers and cancels agent work.
+pub trait ExecutionControl {
+    /// Adapter-specific failure.
+    type Error: AdapterError;
+
+    /// Submits input and returns the execution it started or joined.
+    fn submit<'a>(
+        &'a mut self,
+        session: &'a EntityId,
+        input: UserInput,
+    ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>>;
+
+    /// Applies an amendment to a running execution.
+    ///
+    /// Acceptance is not proof that the runtime consumed the content; the
+    /// stream reports the milestone.
+    fn steer<'a>(
+        &'a mut self,
+        execution: &'a ExecutionId,
+        input: UserInput,
+    ) -> BoxFuture<'a, Result<(), Self::Error>>;
+
+    /// Requests cancellation and returns the observable outcome.
+    fn cancel<'a>(
+        &'a mut self,
+        execution: &'a ExecutionId,
+        request: CancelTurn,
+    ) -> BoxFuture<'a, Result<(), Self::Error>>;
+}
+
+/// One observable execution event, already projected to the wire shape.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExecutionObservation {
+    /// A lifecycle state changed.
+    State {
+        /// Wire state name.
+        state: String,
+        /// Whether this state is terminal.
+        terminal: bool,
+    },
+    /// Incremental output.
+    Delta {
+        /// Output channel, for example `text` or `reasoning`.
+        channel: String,
+        /// Fragment.
+        delta: String,
+        /// Per-channel index.
+        index: u64,
+    },
+    /// A structured runtime notice the protocol forwards opaquely.
+    Notice {
+        /// Standard or namespaced frame type.
+        frame_type: String,
+        /// Bounded payload.
+        payload: Value,
+    },
+    /// The execution settled.
+    Settled {
+        /// Final state name.
+        state: String,
+    },
+}
+
+/// Follows an execution's event stream.
+pub trait ExecutionObservationPort {
+    /// Adapter-specific failure.
+    type Error: AdapterError;
+
+    /// Returns the next observation, or `None` once the execution settled and
+    /// its stream closed.
+    fn next<'a>(
+        &'a mut self,
+        execution: &'a ExecutionId,
+    ) -> BoxFuture<'a, Result<Option<ExecutionObservation>, Self::Error>>;
+}
+
+/// Bounded history retrieval owned by the runtime.
+pub trait HistoryAccess {
+    /// Adapter-specific failure.
+    type Error: AdapterError;
+
+    /// Reads one page. The cursor is opaque and conveys no authority.
+    fn page<'a>(
+        &'a self,
+        session: &'a EntityId,
+        cursor: Option<&'a str>,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<HistoryPage, Self::Error>>;
+}
+
+/// One bounded page of runtime history.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HistoryPage {
+    /// Items in chronological order.
+    pub items: Vec<HistoryEntry>,
+    /// Opaque continuation, absent at the end of history.
+    pub next: Option<String>,
+}
+
+/// One history item as the runtime describes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryEntry {
+    /// Stable item identifier.
+    pub id: String,
+    /// Item kind.
+    pub kind: String,
+    /// Bounded content.
+    pub content: Value,
+    /// Creation time in Unix milliseconds.
+    pub created_at: i64,
+}
+
+/// Reads and changes a session's effective configuration.
+pub trait Configuration {
+    /// Adapter-specific failure.
+    type Error: AdapterError;
+
+    /// Returns the effective, non-secret configuration.
+    fn effective<'a>(&'a self, session: &'a EntityId) -> BoxFuture<'a, Result<Value, Self::Error>>;
+
+    /// Applies a requested override.
+    ///
+    /// Unsupported or unauthorized fields are rejected, never ignored.
+    fn apply<'a>(
+        &'a mut self,
+        session: &'a EntityId,
+        override_value: Value,
+    ) -> BoxFuture<'a, Result<ConfigurationOutcome, Self::Error>>;
+}
+
+/// How a configuration request was handled.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConfigurationOutcome {
+    /// Applied now; carries the new revision.
+    Applied {
+        /// New configuration revision.
+        revision: u64,
+    },
+    /// Stored and applied at the next turn boundary.
+    Deferred {
+        /// Current revision, unchanged.
+        revision: u64,
+    },
+    /// The field is not supported by this runtime.
+    Unsupported {
+        /// Rejected field path.
+        field: String,
+    },
+    /// The caller may not change the field.
+    Unauthorized {
+        /// Rejected field path.
+        field: String,
+    },
+}
+
+/// Stores and serves artifacts by opaque reference.
+pub trait ArtifactAccess {
+    /// Adapter-specific failure.
+    type Error: AdapterError;
+
+    /// Stores bytes and returns an opaque reference.
+    fn put<'a>(
+        &'a mut self,
+        mime_type: &'a str,
+        bytes: &'a [u8],
+    ) -> BoxFuture<'a, Result<crate::ArtifactRef, Self::Error>>;
+
+    /// Reads a bounded range of an artifact.
+    fn get<'a>(
+        &'a self,
+        id: &'a str,
+        range: Option<std::ops::Range<u64>>,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, Self::Error>>;
+}
+
+/// Controls and observes detached jobs.
+pub trait JobControl {
+    /// Adapter-specific failure.
+    type Error: AdapterError;
+
+    /// Returns a job's state.
+    fn state<'a>(
+        &'a self,
+        job: &'a EntityId,
+    ) -> BoxFuture<'a, Result<Option<JobState>, Self::Error>>;
+
+    /// Reads retained output from an index.
+    fn output<'a>(
+        &'a self,
+        job: &'a EntityId,
+        from_index: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<Vec<OutputChunk>, Self::Error>>;
+
+    /// Requests cancellation.
+    fn cancel<'a>(&'a mut self, job: &'a EntityId) -> BoxFuture<'a, Result<(), Self::Error>>;
+}

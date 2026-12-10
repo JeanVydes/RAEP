@@ -5,29 +5,17 @@ on:
   pull_request:
 
 jobs:
-  rust:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions-rust-lang/rustup@v1
+      - uses: actions-rust-lang/setup-rustup@v1
         with:
           toolchain: stable
           components: rustfmt, clippy
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --workspace
-
-  spec:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install jsonschema referencing
-      - run: python validate.py
-      - run: python scripts/generate_frame_index.py --check
-      - run: python scripts/check_links.py
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv .venv && uv pip install --python .venv/bin/python jsonschema referencing
+      - run: ./scripts/verify.sh
 
   pages:
     if: github.ref == 'refs/heads/main'

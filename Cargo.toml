@@ -9,17 +9,22 @@ members = [
     "raep-transport",
     "raep-server",
     "raep-http",
+    "raep-client",
+    "benches",
 ]
 resolver = "2"
 
 [workspace.package]
 edition = "2021"
 license = "MIT OR Apache-2.0"
-rust-version = "1.82"
+# Minimum verified toolchain, set by the locked dependencies (uuid 1.29
+# requires 1.89), not by a language feature we chose.
+rust-version = "1.89"
 version = "0.1.0"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }

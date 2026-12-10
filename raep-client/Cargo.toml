@@ -1,0 +1,12 @@
+[package]
+name = "raep-client"
+description = "Reusable RAEP protocol client: handshake, correlation, replay and recovery."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+raep-types = { path = "../raep-types" }
+serde_json.workspace = true
+thiserror.workspace = true

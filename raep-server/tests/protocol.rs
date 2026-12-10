@@ -1,125 +1,199 @@
-use raep_memory::{MemoryClock, MemorySessionStore};
-use raep_server::{ProtocolServer, ServerConfig};
+use raep_server::admission::{AdmissionPipeline, Decision};
+use raep_server::attachments::{AttachmentError, AttachmentId, AttachmentSet};
+use raep_server::delivery::SessionDelivery;
+use raep_server::{ProtocolServer, ServerConfig, ServerError};
 use raep_types::{Envelope, FrameType, StandardFrameType};
 use serde_json::json;
 
-#[test]
-fn server_performs_hello_attach_and_ack_without_a_runtime() {
-    let mut server = ProtocolServer::new(
-        ServerConfig::default(),
-        MemorySessionStore::default(),
-        MemoryClock::new(1),
-    )
-    .unwrap();
-    assert_eq!(
-        server.hello().kind,
-        FrameType::Standard(StandardFrameType::Hello)
-    );
-    let attach = Envelope::new(
-        FrameType::Standard(StandardFrameType::SessionAttach),
-        json!({"agent_id":"demo"}),
-        1,
-    );
-    let attached = server.handle(attach).unwrap();
-    assert_eq!(attached.len(), 2);
-    let session_id = attached[0].session_id.clone();
-    assert_eq!(
-        attached[0].kind,
-        FrameType::Standard(StandardFrameType::SessionAttached)
-    );
-    let ack = Envelope::new(
-        FrameType::Standard(StandardFrameType::Ack),
-        json!({"last_seq": attached[1].seq.unwrap()}),
-        2,
-    );
-    let mut ack = ack;
-    ack.session_id = session_id;
-    assert!(server.handle(ack).unwrap().is_empty());
+fn envelope(kind: StandardFrameType, session: &str) -> Envelope<serde_json::Value> {
+    let mut frame = Envelope::new(FrameType::Standard(kind), json!({"agent_id": "demo"}), 1);
+    frame.session_id = session.to_owned();
+    frame
 }
 
 #[test]
-fn server_cancels_a_queued_turn_and_closes_the_session() {
-    let mut server = ProtocolServer::new(
-        ServerConfig::default(),
-        MemorySessionStore::default(),
-        MemoryClock::new(1),
-    )
-    .unwrap();
-    let attach = Envelope::new(
-        FrameType::Standard(StandardFrameType::SessionAttach),
-        json!({"agent_id":"demo"}),
-        1,
-    );
-    let attached = server.handle(attach).unwrap();
-    let session_id = attached[0].session_id.clone();
+fn hello_carries_the_negotiated_contract() {
+    let server = ProtocolServer::new(ServerConfig::default()).unwrap();
+    let hello = server.hello(1).unwrap();
+    assert_eq!(hello.kind, FrameType::Standard(StandardFrameType::Hello));
+    assert_eq!(hello.payload["wire_versions"][0], "1.0");
+    assert_eq!(hello.payload["heartbeat_s"], 20);
+    assert_eq!(hello.payload["draining"], false);
+}
 
-    let mut input = Envelope::new(
-        FrameType::Standard(StandardFrameType::UserInput),
-        json!({"prompt":"cancel me"}),
-        2,
-    );
-    input.session_id = session_id.clone();
-    let queued = server.handle(input).unwrap();
+#[test]
+fn sessions_have_independent_delivery_state() {
+    let mut server = ProtocolServer::new(ServerConfig::default()).unwrap();
+    server
+        .session("session-a")
+        .unwrap()
+        .emit("session-a", StandardFrameType::SessionState, json!({}), 1)
+        .unwrap();
+    server
+        .session("session-b")
+        .unwrap()
+        .emit("session-b", StandardFrameType::SessionState, json!({}), 1)
+        .unwrap();
+    assert_eq!(server.session("session-a").unwrap().high_water(), 1);
+    assert_eq!(server.session("session-b").unwrap().high_water(), 1);
+}
+
+#[test]
+fn delivery_is_contiguous_and_replayable() {
+    let mut delivery = SessionDelivery::new(4, 4, 0).unwrap();
+    delivery.register_consumer("c1").unwrap();
+    let first = delivery
+        .emit("s", StandardFrameType::SessionState, json!({}), 1)
+        .unwrap();
+    let second = delivery
+        .emit("s", StandardFrameType::SessionState, json!({}), 1)
+        .unwrap();
+    assert_eq!(first.seq, Some(1));
+    assert_eq!(second.seq, Some(2));
+    assert_eq!(delivery.replay_after(0).unwrap().len(), 2);
+    delivery.acknowledge("c1", 2).unwrap();
+    assert_eq!(delivery.oldest_retained(), None);
+}
+
+#[test]
+fn delivery_reports_sequence_exhaustion() {
+    let mut delivery = SessionDelivery::new(4, 4, u64::MAX - 1).unwrap();
+    assert_eq!(delivery.reserve(), Ok(u64::MAX));
+    assert!(delivery.reserve().is_err());
+    assert!(delivery.is_exhausted());
+}
+
+#[test]
+fn attachments_keep_the_controller_until_a_takeover_commits() {
+    let mut set = AttachmentSet::new(4);
+    let first = AttachmentId::new("a1").unwrap();
+    let mut reservation = set
+        .reserve_controller(first.clone(), "alice", false)
+        .unwrap();
+    set.grant(&mut reservation).unwrap();
+    assert!(set.holds_control(&first));
+
+    let second = AttachmentId::new("a2").unwrap();
+    let pending = set.reserve_controller(second.clone(), "bob", true).unwrap();
+    // The reservation alone changes nothing.
+    assert!(set.holds_control(&first));
+    assert!(!set.holds_control(&second));
+    let mut pending = pending;
+    let previous = set.grant(&mut pending).unwrap();
+    assert_eq!(previous, Some(first));
+    assert!(set.holds_control(&second));
+}
+
+#[test]
+fn a_cancelled_takeover_leaves_control_intact() {
+    let mut set = AttachmentSet::new(4);
+    let first = AttachmentId::new("a1").unwrap();
+    let mut reservation = set
+        .reserve_controller(first.clone(), "alice", false)
+        .unwrap();
+    set.grant(&mut reservation).unwrap();
+
+    let pending = set
+        .reserve_controller(AttachmentId::new("a2").unwrap(), "bob", true)
+        .unwrap();
+    set.cancel(pending);
+    assert!(set.holds_control(&first));
+}
+
+#[test]
+fn a_second_controller_without_takeover_is_refused() {
+    let mut set = AttachmentSet::new(4);
+    let first = AttachmentId::new("a1").unwrap();
+    let mut reservation = set
+        .reserve_controller(first.clone(), "alice", false)
+        .unwrap();
+    set.grant(&mut reservation).unwrap();
     assert_eq!(
-        queued[0].kind,
-        FrameType::Standard(StandardFrameType::TurnStateChanged)
+        set.reserve_controller(AttachmentId::new("a2").unwrap(), "bob", false)
+            .err(),
+        Some(AttachmentError::ControllerHeld { holder: first })
     );
-
-    let mut cancel = Envelope::new(
-        FrameType::Standard(StandardFrameType::CancelTurn),
-        json!({}),
-        3,
-    );
-    cancel.session_id = session_id.clone();
-    let cancelled = server.handle(cancel).unwrap();
-    assert_eq!(cancelled[0].payload["state"], json!("CANCELLED"));
-
-    let mut close = Envelope::new(
-        FrameType::Standard(StandardFrameType::SessionClose),
-        json!({}),
-        4,
-    );
-    close.session_id = session_id;
-    let closed = server.handle(close).unwrap();
-    assert_eq!(closed[0].payload["status"], json!("CLOSED"));
 }
 
 #[test]
-fn attach_does_not_create_when_creation_is_disabled() {
-    let mut server = ProtocolServer::new(
-        ServerConfig::default(),
-        MemorySessionStore::default(),
-        MemoryClock::new(1),
-    )
-    .unwrap();
-    let mut attach = Envelope::new(
-        FrameType::Standard(StandardFrameType::SessionAttach),
-        json!({"agent_id":"demo","create_if_missing":false}),
-        1,
+fn attachments_are_bounded() {
+    let mut set = AttachmentSet::new(1);
+    set.attach_observer(AttachmentId::new("o1").unwrap(), "alice")
+        .unwrap();
+    assert_eq!(
+        set.attach_observer(AttachmentId::new("o2").unwrap(), "bob")
+            .err(),
+        Some(AttachmentError::LimitReached { max: 1 })
     );
-    attach.session_id = "missing-session".to_owned();
-    assert!(server.handle(attach).is_err());
 }
 
 #[test]
-fn attach_rejects_an_agent_mismatch() {
-    let mut server = ProtocolServer::new(
-        ServerConfig::default(),
-        MemorySessionStore::default(),
-        MemoryClock::new(1),
-    )
-    .unwrap();
-    let first = Envelope::new(
-        FrameType::Standard(StandardFrameType::SessionAttach),
-        json!({"agent_id":"agent-a"}),
-        1,
+fn admission_binds_the_principal_and_replays_the_outcome() {
+    let mut pipeline = AdmissionPipeline::new(8).unwrap();
+    let frame = envelope(StandardFrameType::UserInput, "session-1");
+    let Decision::Execute(receipt, reservation) =
+        pipeline.admit(&frame, "principal-a", "session-1").unwrap()
+    else {
+        panic!("first admission executes");
+    };
+    assert_eq!(
+        pipeline.admit(&frame, "principal-a", "session-1").unwrap(),
+        Decision::Duplicate
     );
-    let session_id = server.handle(first).unwrap()[0].session_id.clone();
-    let mut second = Envelope::new(
-        FrameType::Standard(StandardFrameType::SessionAttach),
-        json!({"agent_id":"agent-b","create_if_missing":false}),
-        2,
+    pipeline
+        .settle(&reservation, json!({"accepted": true}), true, 10)
+        .unwrap();
+    let replay = pipeline.admit(&frame, "principal-a", "session-1").unwrap();
+    assert!(matches!(
+        replay,
+        Decision::Replay {
+            outcome: Some(_),
+            ..
+        }
+    ));
+
+    // Another principal never sees that outcome.
+    let other = pipeline.admit(&frame, "principal-b", "session-1").unwrap();
+    assert!(matches!(other, Decision::Execute(..)));
+    assert_eq!(receipt.key.principal(), "principal-a");
+}
+
+#[test]
+fn admission_rejects_conflicting_reuse_and_unsupported_versions() {
+    let mut pipeline = AdmissionPipeline::new(8).unwrap();
+    let mut frame = envelope(StandardFrameType::UserInput, "session-1");
+    let Decision::Execute(_, _) = pipeline.admit(&frame, "p", "session-1").unwrap() else {
+        panic!("executes");
+    };
+    frame.payload = json!({"prompt": "different"});
+    assert!(matches!(
+        pipeline.admit(&frame, "p", "session-1"),
+        Err(ServerError::IdempotencyConflict)
+    ));
+
+    let mut old = envelope(StandardFrameType::Ack, "session-1");
+    old.version = "0.9".to_owned();
+    assert!(matches!(
+        pipeline.admit(&old, "p", "session-1"),
+        Err(ServerError::UnsupportedVersion(_))
+    ));
+}
+
+#[test]
+fn the_fingerprint_ignores_transport_only_fields() {
+    let mut first = envelope(StandardFrameType::UserInput, "session-1");
+    let mut second = first.clone();
+    second.timestamp = 9_999;
+    second.id = raep_types::FrameId::generate();
+    first.ext = Some(json!({"trace_id": "a"}));
+    second.ext = Some(json!({"trace_id": "b"}));
+    assert_eq!(
+        raep_server::idempotency::request_fingerprint(&first).unwrap(),
+        raep_server::idempotency::request_fingerprint(&second).unwrap()
     );
-    second.session_id = session_id;
-    assert!(server.handle(second).is_err());
+    second.payload = json!({"prompt": "changed"});
+    assert_ne!(
+        raep_server::idempotency::request_fingerprint(&first).unwrap(),
+        raep_server::idempotency::request_fingerprint(&second).unwrap()
+    );
 }

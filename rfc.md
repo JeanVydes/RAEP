@@ -36,15 +36,15 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be interpreted a
 
 | Term | Meaning |
 | --- | --- |
-| Client | Stateless UI/CLI that renders events and sends commands. |
+| Client | The consumer of the protocol: a UI, CLI, service or another agent. It holds no authoritative remote state but MAY cache observations, cursors and drafts (Section 52). |
 | Server | The Remote Agent Execution Service. |
-| Session | Persistent server-side conversation bound to one `agent_id`. |
+| Session | A logical interaction resource exposed by the server: context, history, configuration, associated executions and, where the runtime supports them, participants, artifacts and relationships. A session is not required for every execution. |
 | Turn | One unit of agent work, from an input (or system trigger) to a terminal state. |
 | Tool call | One tool invocation made by the model within a turn. |
 | Job | A detached background process started by a tool; it outlives its turn. |
 | Delta | An incremental fragment of streamed output. |
 | Sandbox | The isolated environment (process, container or microVM) in which tools and jobs run. |
-| Agent | The configuration (provider, model, settings, tool set) that drives a session (Section 7). |
+| Agent | An addressable execution capability exposed by a service; it may be model-backed, deterministic, multi-agent or application-specific (Section 7). |
 | Child session | A session spawned by another session, its delegator (Section 8.2). |
 | Delegator | The parent session, and the agent running in it, that spawned a child session. |
 | Root session | A session with no parent. |
@@ -60,10 +60,10 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be interpreted a
 
 ## 3. Core Constraints and Guarantees
 
-1. **Stateless client.** The client MUST NOT persist authoritative session state, call LLM providers, or hold provider API keys.
+1. **Stateless client.** The client MUST NOT become the authoritative owner of remote session or execution state, call LLM providers, or hold provider API keys. It MAY keep local presentation state, cached observations, reconnect cursors, pending request correlation, preferences and drafts: a client projection is always recoverable from the server's observations.
 2. **Event-driven.** Every interaction is an asynchronous JSON frame inside the standard envelope (Section 5).
 3. **High-resolution streaming.** Model and tool output is streamed as deltas (`TOKEN_DELTA`, `TOOL_OUTPUT_DELTA`, `JOB_PROGRESS_DELTA`).
-4. **Asynchronous jobs.** Long-running tools MAY be detached as jobs, freeing the turn. On completion the result is injected into the agent history as a system event.
+4. **Asynchronous jobs.** Long-running tools MAY be detached as jobs, freeing the turn. Whether and how a completed result reaches a conversation is a runtime policy (Section 14.4), not a protocol requirement: a job result is observable whether or not any turn consumes it.
 5. **Control signalling.** Active turns can be cancelled (`CANCEL_TURN`) and jobs terminated (`CANCEL_JOB`).
 6. **Ordered, resumable delivery.** Server events carry a per-session sequence number so a client can detect gaps and resume after a disconnect without loss (Section 16).
 7. **Human control.** The server MAY require explicit client approval before executing sensitive tools (Section 13.3).
@@ -241,6 +241,8 @@ If a client feature that server policy makes mandatory is missing (for example a
 
 A server advertises exactly the capabilities it implements in `HELLO.capabilities`.
 
+Four facts are distinct and MUST NOT be treated as interchangeable: a capability is **advertised** by the implementation, **negotiated** with a particular client, **authorized** for a particular principal and resource, and **available** right now. A capability declaration is never a grant: a server may implement a capability and deny its use to a client, and a client may negotiate one and still lack permission to operate a particular resource. A negotiated capability never silently changes the meaning of a capability.
+
 | Capability | Meaning | Section |
 | --- | --- | --- |
 | `transport.ws` | WebSocket binding | 4.1 |
@@ -271,6 +273,11 @@ A server advertises exactly the capabilities it implements in `HELLO.capabilitie
 | `federation` | Remote delegates | 22.2 |
 | `quota` | Quota resource | 25.4 |
 | `admin` | Admin API | 28.3 |
+| `history.item_pagination` | Bounded item pagination of history | 16 |
+| `steering` | Steering milestones for a running execution | 12.1 |
+| `operations` | Discoverable runtime-defined operations | 26.2 |
+| `presentation` | Semantic views and actions | 26.2 |
+| `usage` | Portable usage observations | 28.1 |
 
 Extension capabilities use the prefix `X_<NS>_` (Section 26.2).
 
@@ -309,9 +316,13 @@ Extension capabilities use the prefix `X_<NS>_` (Section 26.2).
 
 ## 7. Agent Definition
 
-An agent is whatever the server says it is. RAEP identifies it by `agent_id` and treats it as opaque. This section defines an OPTIONAL, RECOMMENDED descriptor, `AgentSpec`, that servers MAY adopt fully, adopt in part, or replace with their own. Every field is optional, unknown fields are ignored, and provider-specific data goes under `provider.options` or `ext`. A minimal valid agent is just an id. Clients MUST NOT assume a field exists unless the server returned it.
+An agent is an addressable execution capability exposed by a service. It may involve one model, several models, no model for a particular execution, a deterministic workflow, a multiagent organization, a remote execution service or an application-specific state machine. RAEP identifies it by `agent_id` and treats it as opaque; the runtime owns what it actually is.
 
-The model behind the descriptor: **agent = provider + model + configuration + tool set.**
+This section defines an OPTIONAL, RECOMMENDED descriptor, `AgentSpec`, that servers MAY adopt fully, adopt in part, or replace with their own. Every field is optional, unknown fields are ignored, and provider-specific data goes under `provider.options` or `ext`. A minimal valid agent is just an id. Clients MUST NOT assume a field exists unless the server returned it.
+
+When a descriptor is exposed, RAEP standardizes what a client may rely on: the agent identity, the descriptor identity and version, the operations it supports, its input and output capabilities, its constraints, the effective configuration where the server exposes one, the configuration schema, which fields are overridable, the authorization requirements and the revision semantics. The runtime owns the actual configuration and MUST NOT be required to adopt one internal representation.
+
+The `AgentSpec` below is one possible typed descriptor, not a requirement. It describes agents that do involve models: **provider + model + configuration + tool set**. A runtime whose agent is a workflow, a peer network or an application state machine simply does not expose these fields.
 
 | Group | Fields | Description |
 | --- | --- | --- |
@@ -364,6 +375,8 @@ The model behind the descriptor: **agent = provider + model + configuration + to
 
 ### 7.2 Context Sources and Compaction
 
+Context observation and control are RAEP's concern; context algorithms are the runtime's. RAEP can describe a context's identity and revision, the sources it exposes, the transformations available, their parameters and preconditions, their progress and outcome, their provenance, and the visible history. The runtime owns assembly, memory retrieval, summarization, compression, truncation, relevance ranking, prompt construction, request-only contributions and persistent memory. A context implementation is not required to expose reserved model tools: runtime-defined transformation strategies are exposed as discoverable operations (Section 26.2) with typed contracts. Private inference context and opaque provider reasoning are never exposed as ordinary public history.
+
 `context.sources[]` declares where the agent gets context beyond the conversation. Each source is `{id, kind, mode, scope, limits}`:
 
 | Field | Values |
@@ -386,6 +399,19 @@ Sources with `mode: on_request` expose two reserved tools: `context_search` (`so
 Changes apply at a turn boundary. With a turn active and `apply: now`, the server answers `ERROR SESSION_BUSY`; with `apply: next_turn` it stores the change and applies it when the turn ends. The server replies `SESSION_CONFIGURED` with the new effective agent summary and `applied` (false when the change was stored for `next_turn`), and emits `AGENT_CHANGED` if the agent or its model changed.
 
 ### 8.2 Delegation (child sessions)
+
+Delegation is an optional standardized profile (`delegation`), not a universal organization model. Underneath it are general primitives, usable by trees, DAGs, peer networks, independent workers and custom orchestrators:
+
+- **Relationships** between resources (parent/child, dependency, membership), which grant nothing by themselves.
+- **Scoped grants** that authorize an operation on a resource, separately from a relationship.
+- **Execution creation and observation** through the ordinary operations of Section 12 and the capability contracts.
+- **Messaging** between participants, with the delivery modes of Section 12.1.
+- **Cancellation** and **outcome delivery**, which are independent of each other.
+- **Optional provenance** (who created what, from where).
+
+A relationship does not automatically grant visibility, mutation or cancellation authority: those come from grants. Systems organized as trees, DAGs, peer networks, independent workers or custom strategies all express their shape with these primitives, and RAEP imposes no universal child-session implementation.
+
+This section's child-session model is the hierarchical profile: it applies to servers that advertise `delegation`, and a runtime that does not implement it is a conforming core server. Within the profile, the following policies are profile semantics, not core requirements: parent wake-up policy, child result injection, budget sharing, hierarchical cancellation propagation, fixed child workspace policy and reserved model tool names.
 
 A sub-agent is a **child session** of the session that spawned it, its *delegator*. A child is a full session: it has its own `session_id`, `seq`, history, turns, jobs, approvals and sandbox. The delegator keeps three rights over it: to inspect it, to give it feedback and to stop it. Delegation is advertised as the `delegation` capability; `delegation.structured_result` additionally signals support for `output_schema` (Section 8.2.6).
 
@@ -709,7 +735,9 @@ Rules:
 
 - A session has **at most one active turn**.
 - The client generates `turn_id` on `USER_INPUT`. Reusing a `turn_id` is idempotent: the server returns the existing turn's state instead of starting a new one.
-- `USER_INPUT` during an active turn is governed by `queue_policy`: `reject` (default; `ERROR SESSION_BUSY`), `queue` (server enqueues; state `QUEUED`), or `interrupt` (equivalent to `CANCEL_TURN` followed by the new input).
+- `USER_INPUT` during an active turn is governed by `queue_policy`: `reject` (default; `ERROR SESSION_BUSY`), `queue` (server enqueues; state `QUEUED`), `interrupt` (equivalent to `CANCEL_TURN` followed by the new input) or `steer` (the input joins the running turn before its next provider request; the runtime decides at which safe boundary that is).
+
+**Steering.** Submitting a new input, queueing a future one, amending an active execution, interrupting and replacing, cancelling and resuming are distinct operations. Their observable milestones are `ACCEPTED`, `QUEUED`, `APPLIED`, `REJECTED`, `CANCELLED` and `SUPERSEDED`, reported on the session stream with the operation id and the execution id they belong to. **Acceptance is not proof that the runtime consumed the steering content**: `APPLIED` is the only milestone that says it did, and the runtime decides when a safe boundary exists. One model-call scheduling algorithm is not prescribed.
 - At most `limits.max_queued_inputs` inputs wait in the queue; one more fails with `ERROR SESSION_BUSY`.
 - Server-initiated turns (for example triggered by a finished job or a child result) use a server-generated `turn_id`.
 - The rule is per session: each child session (Section 8.2) has its own active turn, so a tree can run many turns at once.
@@ -734,6 +762,8 @@ arguments stream, `EXECUTING_TOOL` while the tool runs, `COMPACTING` while the c
 rewritten and `RETRYING` between a transient failure and its retry. A server MAY report
 only `CALLING_PROVIDER` for all of them: the finer states are optional detail, and a
 client MUST treat any provider phase as "the turn is working".
+
+**Lifecycle and activity are separate.** The state above is one *presentation* of two independent dimensions. The **lifecycle** says whether the work is admitted, queued, active, cancelling or settled, and a settled execution carries a typed outcome: `completed`, `failed`, `cancelled` (with whether the runtime acknowledged it) or `indeterminate` when the outcome cannot be known, for example after a crash. **Activities** describe observable work (preparing context, calling a provider, reasoning, producing output, executing a tool, awaiting approval, retrying, compacting, waiting on another execution, or a runtime-defined one); several can coexist, and none of them is a terminal authority. A late event never reopens a settled execution. A runtime is not required to consist of one sequential inference/tool loop, and not every execution has a session or a turn: the turn-based interaction is a conventional profile of the general model (Section 30).
 
 Any non-terminal state MAY move to `CANCELLED` on cancel, or to `FAILED` on unrecoverable error. A terminal state is emitted exactly once per turn, and no further events with that `turn_id` follow it except late job events, which carry `job_id`. A turn blocked in `wait_agent` stays in `EXECUTING_TOOL`.
 
@@ -985,6 +1015,10 @@ If a turn is already active, the event is injected at the next model-call bounda
 - **Idempotency.** The server deduplicates client frames by `id` within a window of at least 10 minutes. A repeated `id` returns the original outcome and MUST NOT repeat side effects. Tool calls issued by the model are not client frames; where they have side effects the server deduplicates them by `tool_call_id` (for delegation tools, Section 8.2.5). Every session, a child included, keeps its own `seq`, `ACK` and replay buffer.
 - **Flow control.** The server MAY coalesce deltas of the same stream under load (never reordering). If a client's unacknowledged backlog exceeds `replay_buffer_events`, the server closes with `4008`.
 - **History.** `HISTORY_GET` (`before_turn_id`, `limit`) returns `HISTORY_PAGE`. `SESSION_STATE.history_summary` is a bounded view, not the full history.
+- **Item pagination (profile `history.item_pagination`).** Turn-based pages cannot page inside a very large turn. This profile walks one bounded item at a time: opaque server-defined `cursor`, explicit `order`, item and byte limits, a revision or snapshot binding, and typed outcomes. It distinguishes a page (`next` absent only at the end of history), `stale_cursor` (rewind, compaction or a cursor from another snapshot), `foreign_cursor` (another resource), `item_too_large` (one item exceeds the byte limit; retrieve it through legacy history or export), `archived_history_unsupported` (retained rewind archive rows have no durable nodes) and `unavailable` (retryable backend failure). An invalid cursor is never an instruction to restart silently from the beginning.
+- **Separate concepts.** Logical history, rewound history, archived history, model context, the public transcript and protocol replay are six different things and are never conflated: a page of history is not a replay window, and a compaction changes context, not stored history.
+- **Cursor authority.** A cursor is opaque data that conveys no authority. It is validated against the requested resource, the caller's authorization and its revision before it selects anything.
+- **Acknowledgement.** `ACK` is per consumer delivery progress. It is monotonic and validated: a value beyond the stream's newest sequence is rejected, never clamped. One client's acknowledgement MUST NOT destroy events another authorized consumer still needs; retention may evict acknowledged events only when the retention contract permits it and replay can recover. Client delivery progress, retention policy, durable journal deletion and replay availability are separate. Disconnected consumers are unregistered, so they cannot retain data forever.
 
 ## 17. Durability and Recovery
 
@@ -993,7 +1027,7 @@ A session outlives connections, and a server can fail at any point of a turn. Th
 ### 17.1 Event Log and Ordering Invariants
 
 - Each session has a durable, append-only event log with one writer at a time (Section 17.2).
-- The writer assigns `seq`. Values are strictly increasing, never reused, and the durable log has no gaps.
+- The writer assigns `seq`, and one session has exactly one authorized sequencing owner at a time. Values are strictly increasing and never reused. Allocation is fallible: at the end of the `u64` space the writer ends the stream with an explicit protocol error instead of saturating or wrapping. A value reserved for an event whose durable write failed is burned and declared as a recovery gap, never reissued; a declared recovery gap is distinct from silent delivery loss, and the durable log has no gap other than those declared.
 - **Durable before delivery.** Every event that changes session state, or is needed to rebuild it, MUST be durable before it is delivered. Only deltas (`TOKEN_DELTA`, `TOOL_OUTPUT_DELTA`, `JOB_PROGRESS_DELTA`, `OUTPUT_PART_DELTA`) MAY be delivered before they are durable.
 - **Reserved blocks.** The writer reserves `seq` ranges durably (blocks of at least 1000) and assigns from them, so a value delivered but not durable is never reissued after a crash.
 - **History is the source of truth.** Before a turn's terminal event, the server persists the aggregated output as history items. A delta that was lost never changes the stored history.
@@ -1429,6 +1463,12 @@ Extension event types MUST be prefixed `X_<NS>_`, where NS is a namespace the im
 
 Receivers MUST treat an unknown value of an enumeration in a server event as an opaque, non-fatal value: a client shows an unknown `state` as received and never fails on it.
 
+An extension namespace is a short identifier matching `[a-z0-9][a-z0-9._-]*` and owned by its registrant. Every extension has an identity and a version, declares the operations it supports, the schema of each payload, the capabilities it requires, its compatibility rules and its resource bounds. Payload schemas use local `$ref` only and have a maximum size.
+
+**Discoverable operations.** A runtime operation is described by a descriptor: stable id, namespace, version, title, description, input and output schema, applicable resources, required capabilities, side-effect classification, invocation mode (immediate, asynchronous or streamed), cancellation and progress support, and idempotency semantics. The descriptor is metadata, not authority: invoking the operation passes through the ordinary envelope, admission, authorization and idempotency path (Section 16). No separate RPC subsystem is implied, and defining a new operation never requires patching the RAEP core registry.
+
+**Extension rules.** An extension cannot override a core invariant or bypass authentication, authorization, idempotency, admission, sequencing, resource limits or lifecycle guarantees. An unknown *observational* extension event may be ignored or represented opaquely; an unknown *mutation request* receives an explicit unsupported outcome. An unknown operation is not a malformed frame: `INVALID_FRAME` means the frame did not decode.
+
 ### 26.3 Deprecation
 
 A field, event, capability, error code or enumeration value is deprecated in three steps. First, the server lists it in `HELLO.deprecations` (`[{name, kind, replacement, sunset_at}]`, and `X-RAEP-Deprecated` on HTTP resources). Second, it keeps working for at least six months while the document version is below 1.0.0 and at least twelve months afterwards. Third, it is removed only with a new wire version.
@@ -1450,6 +1490,9 @@ Required fields are marked with an asterisk. Normative schemas are in Appendix B
 | `SESSION_CLOSE` | `reason`, `purge` |
 | `SESSION_CONFIGURE` | `agent_id`, `agent_override`, `options`, `apply` |
 | `SESSION_EXPORT` | `include`, `quiesce`, `wait_timeout_s`, `encrypt` |
+| `SESSION_IMPORT` | bundle source, `agent_map`, `decryption_jwk` (Section 11.2) |
+| `IMPORT_COMMIT_REQUEST` | `import_id*`, `agent_map`, `carry_usage`, `decryption_jwk` (Section 11.2) |
+| `HANDOFF` | `agent_id*`, `reason`, `carry_context` (Section 8.3) |
 | `SESSION_FORK` | `from_turn_id`, `inclusive`, `title`, `agent_id`, `carry_usage`, `include` |
 | `SESSION_REWIND` | `to_turn_id*`, `inclusive`, `cancel_pending`, `workspace` |
 | `SESSION_COMPACT` | `strategy`, `keep_last_turns`, `instructions` |
@@ -1482,6 +1525,7 @@ Required fields are marked with an asterisk. Normative schemas are in Appendix B
 | `SESSION_UPDATED` | `title`, `labels`, `pinned`, `archived`, `updated_at*` |
 | `SESSION_FORKED` | `session_id*`, `from_session_id*`, `from_turn_id*`, `title` |
 | `SESSION_EXPORT_READY` | `export_id*`, `download_url*`, `bytes*`, `sha256*`, `expires_at*`, `sessions`, `encrypted`, `signed` |
+| `IMPORT_RESULT` | `session_id*`, `id_map*`, `warnings` (Section 11.2) |
 | `AGENT_CHANGED` | `from_agent*`, `to_agent*` (each `{id, version}`), `reason`, `effective` |
 | `USER_INPUT_ACCEPTED` | `turn_id*`, `origin*`, `content*`, `position`, `replaces_turn_id` |
 | `TURN_STATE_CHANGED` | `state*`, `stop_reason`, `usage`, `usage_rollup`, `output`, `output_schema_valid`, `error` |
@@ -1716,6 +1760,8 @@ Client                       Node A (owner)         Store            Node B
 
 A server declares what it implements through `HELLO.capabilities` (Section 6.1). Conformance has four levels, a set of profiles and a production profile that combines them.
 
+The levels below are conveniences for describing the *core* interaction. Profiles are the extensible dimension: a capability can be optional and still standardized, a server advertises exactly the profiles it implements, and no runtime is required to implement every profile. A profile declares the capabilities it needs and the profiles it depends on. Authority always comes from the capability name, never from the level a server claims.
+
 **Levels**
 
 | Level | Requirements |
@@ -1748,6 +1794,11 @@ A server declares what it implements through `HELLO.capabilities` (Section 6.1).
 | **Collaboration** | Section 21, advertised as `collaboration`. Requires Resilient. |
 | **Quotas** | Sections 25.4 to 25.6, advertised as `quota`. |
 | **Operations** | Sections 28.2 to 28.4, with `admin` for Section 28.3. |
+| **Item pagination** | Section 16 item pagination, advertised as `history.item_pagination`. Requires Resilient. |
+| **Steering** | Section 12.1 steering milestones, advertised as `steering`. Requires Core. |
+| **Discoverable operations** | Section 26.2 operation descriptors, advertised as `operations`. Requires Core. |
+| **Presentation** | Semantic views with actions bound to discoverable operations, advertised as `presentation`. Requires `operations`. |
+| **Usage observation** | Portable usage observations with their source, advertised as `usage`. Requires Core. |
 
 **Production.** A server claims the Production profile when it conforms to Core, Tools, Jobs and Resilient, and to the profiles Operations and Quotas, and implements Sections 24 (all items), 25.1 to 25.3 and 28.5.
 

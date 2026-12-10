@@ -1,9 +1,9 @@
 use raep_domain::{DomainEvent, DomainEventKind, EntityId, Session};
 use raep_ports::{
-    BoxFuture, Clock, ModelEvent, ModelProvider, ModelRequest, ModelStream, SessionStore,
-    ToolExecutorPort, ToolRequest, ToolResult,
+    AgentDescriptor, BoxFuture, Clock, Configuration, ConfigurationOutcome, ExecutionControl,
+    ExecutionId, HistoryAccess, HistoryEntry, HistoryPage, SessionAccess, SessionStore,
 };
-use raep_types::ToolDescriptor;
+use raep_types::{CancelTurn, UserInput};
 use std::convert::Infallible;
 
 struct TestStore(Option<Session>);
@@ -52,7 +52,7 @@ impl Clock for TestClock {
 }
 
 #[test]
-fn ports_are_implementable_without_framework_types() {
+fn the_core_storage_and_clock_contracts_need_no_framework_types() {
     let id = EntityId::new("session").unwrap();
     let mut store = TestStore(None);
     let clock = TestClock;
@@ -66,94 +66,157 @@ fn ports_are_implementable_without_framework_types() {
     assert!(store.load(&id).unwrap().is_some());
 }
 
-struct EmptyModelStream;
-
-impl ModelStream for EmptyModelStream {
-    type Error = Infallible;
-
-    fn next<'a>(&'a mut self) -> BoxFuture<'a, Result<Option<ModelEvent>, Self::Error>> {
-        Box::pin(async { Ok(None) })
-    }
+/// A runtime that exposes sessions, execution and history but no jobs,
+/// approvals, delegation or model loop of its own.
+struct WorkflowRuntime {
+    sessions: Vec<EntityId>,
 }
 
-struct TestModel;
-
-impl ModelProvider for TestModel {
-    type Error = Infallible;
-    type Stream = EmptyModelStream;
-
-    fn generate<'a>(
-        &'a mut self,
-        _request: ModelRequest,
-    ) -> BoxFuture<'a, Result<Self::Stream, Self::Error>> {
-        Box::pin(async { Ok(EmptyModelStream) })
-    }
-}
-
-struct TestTools;
-
-impl ToolExecutorPort for TestTools {
+impl SessionAccess for WorkflowRuntime {
     type Error = Infallible;
 
-    fn execute<'a>(
+    fn create<'a>(
         &'a mut self,
-        request: ToolRequest,
-    ) -> BoxFuture<'a, Result<ToolResult, Self::Error>> {
+        _agent_id: &'a str,
+    ) -> BoxFuture<'a, Result<EntityId, Self::Error>> {
         Box::pin(async move {
-            Ok(ToolResult {
-                tool_call_id: request.tool_call_id,
-                succeeded: true,
-                content: serde_json::json!({}),
-                usage: None,
+            let id = EntityId::new(format!("session-{}", self.sessions.len())).unwrap();
+            self.sessions.push(id.clone());
+            Ok(id)
+        })
+    }
+
+    fn exists<'a>(&'a self, session: &'a EntityId) -> BoxFuture<'a, Result<bool, Self::Error>> {
+        Box::pin(async move { Ok(self.sessions.contains(session)) })
+    }
+
+    fn close<'a>(
+        &'a mut self,
+        _session: &'a EntityId,
+        _purge: bool,
+    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+impl ExecutionControl for WorkflowRuntime {
+    type Error = Infallible;
+
+    fn submit<'a>(
+        &'a mut self,
+        _session: &'a EntityId,
+        _input: UserInput,
+    ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
+        Box::pin(async { Ok(ExecutionId::new("execution-1").unwrap()) })
+    }
+
+    fn steer<'a>(
+        &'a mut self,
+        _execution: &'a ExecutionId,
+        _input: UserInput,
+    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn cancel<'a>(
+        &'a mut self,
+        _execution: &'a ExecutionId,
+        _request: CancelTurn,
+    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+impl HistoryAccess for WorkflowRuntime {
+    type Error = Infallible;
+
+    fn page<'a>(
+        &'a self,
+        _session: &'a EntityId,
+        _cursor: Option<&'a str>,
+        _limit: usize,
+    ) -> BoxFuture<'a, Result<HistoryPage, Self::Error>> {
+        Box::pin(async {
+            Ok(HistoryPage {
+                items: vec![HistoryEntry {
+                    id: "item-1".to_owned(),
+                    kind: "message".to_owned(),
+                    content: serde_json::json!({"text": "hello"}),
+                    created_at: 1,
+                }],
+                next: None,
+            })
+        })
+    }
+}
+
+impl Configuration for WorkflowRuntime {
+    type Error = Infallible;
+
+    fn effective<'a>(
+        &'a self,
+        _session: &'a EntityId,
+    ) -> BoxFuture<'a, Result<serde_json::Value, Self::Error>> {
+        Box::pin(async { Ok(serde_json::json!({"profile": "workflow"})) })
+    }
+
+    fn apply<'a>(
+        &'a mut self,
+        _session: &'a EntityId,
+        _override_value: serde_json::Value,
+    ) -> BoxFuture<'a, Result<ConfigurationOutcome, Self::Error>> {
+        Box::pin(async {
+            Ok(ConfigurationOutcome::Unsupported {
+                field: "sampling.temperature".to_owned(),
             })
         })
     }
 }
 
 #[test]
-fn execution_ports_are_runtime_agnostic() {
-    let mut model = TestModel;
-    let mut tools = TestTools;
-    let request = ModelRequest {
-        model: "example".to_owned(),
-        messages: Vec::new(),
-        tools: vec![ToolDescriptor {
-            name: "echo".to_owned(),
-            description: None,
-            input_schema: serde_json::json!({"type": "object"}),
-            output_schema: None,
-            executor: None,
-            risk: None,
-            side_effects: None,
-            idempotent: Some(true),
-            timeout_s: None,
-            scopes: Vec::new(),
-            detachable: None,
-        }],
+fn a_runtime_implements_only_the_capabilities_it_has() {
+    let mut runtime = WorkflowRuntime {
+        sessions: Vec::new(),
     };
-    let mut stream = futures_lite_block_on(model.generate(request)).unwrap();
-    assert!(futures_lite_block_on(stream.next()).unwrap().is_none());
-    let result = futures_lite_block_on(tools.execute(ToolRequest {
-        descriptor: ToolDescriptor {
-            name: "echo".to_owned(),
-            description: None,
-            input_schema: serde_json::json!({"type": "object"}),
-            output_schema: None,
-            executor: None,
-            risk: None,
-            side_effects: None,
-            idempotent: Some(true),
-            timeout_s: None,
-            scopes: Vec::new(),
-            detachable: None,
-        },
-        tool_call_id: raep_domain::EntityId::new("call").unwrap(),
-        arguments: serde_json::json!({}),
-    }))
+    let session = futures_lite::future::block_on(runtime.create("deterministic-workflow")).unwrap();
+    assert!(futures_lite::future::block_on(runtime.exists(&session)).unwrap());
+    let execution = futures_lite::future::block_on(
+        runtime.submit(&session, UserInput::prompt("run the workflow").unwrap()),
+    )
     .unwrap();
-    assert!(result.succeeded);
+    assert_eq!(execution.as_str(), "execution-1");
+    let page = futures_lite::future::block_on(runtime.page(&session, None, 10)).unwrap();
+    assert_eq!(page.items.len(), 1);
+    let outcome = futures_lite::future::block_on(runtime.apply(
+        &session,
+        serde_json::json!({"sampling": {"temperature": 0.2}}),
+    ))
+    .unwrap();
+    assert_eq!(
+        outcome,
+        ConfigurationOutcome::Unsupported {
+            field: "sampling.temperature".to_owned()
+        }
+    );
 }
 
-fn futures_lite_block_on<T>(future: BoxFuture<'_, T>) -> T {
-    futures_lite::future::block_on(future)
+#[test]
+fn an_agent_descriptor_is_optional_beyond_its_identity() {
+    let minimal = AgentDescriptor::new("workflow");
+    assert_eq!(minimal.id, "workflow");
+    assert!(minimal.title.is_none());
+    assert!(minimal.capabilities.is_empty());
+}
+
+#[test]
+fn runtime_errors_distinguish_retryable_failures_from_unknown_outcomes() {
+    assert!(!raep_ports::RuntimeError::Unsupported.is_retryable());
+    assert!(raep_ports::RuntimeError::OutcomeUnknown {
+        message: "connection lost".to_owned()
+    }
+    .is_retryable());
+    assert!(!raep_ports::RuntimeError::Conflict {
+        reason: "turn active".to_owned()
+    }
+    .is_retryable());
 }

@@ -72,3 +72,39 @@ id_type!(
     /// A tool-call identifier.
     ToolCallId
 );
+id_type!(
+    /// An agent descriptor identifier.
+    AgentId
+);
+id_type!(
+    /// An authenticated principal identifier.
+    PrincipalId
+);
+id_type!(
+    /// A logical client instance identifier.
+    ClientId
+);
+id_type!(
+    /// A physical transport connection identifier.
+    ConnectionId
+);
+id_type!(
+    /// A client attachment to one session.
+    AttachmentId
+);
+id_type!(
+    /// One execution of agent work.
+    ExecutionId
+);
+id_type!(
+    /// The caller-supplied identity of one admitted operation.
+    OperationId
+);
+id_type!(
+    /// A capability registry name.
+    CapabilityId
+);
+id_type!(
+    /// A presentation view identifier.
+    ViewId
+);

@@ -13,6 +13,7 @@ raep-ports = { path = "../raep-ports" }
 raep-types = { path = "../raep-types" }
 serde_json.workspace = true
 thiserror.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 raep-memory = { path = "../raep-memory" }

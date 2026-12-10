@@ -12,11 +12,6 @@ use serde_json::Value;
 #[serde(transparent)]
 pub struct JsonPayload(pub Value);
 
-/// A server capability name from the RFC registry.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Capability(pub String);
-
 /// A server limit name and value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Limit {

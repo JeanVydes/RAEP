@@ -9,6 +9,12 @@ version.workspace = true
 [dependencies]
 serde_json.workspace = true
 raep-types = { path = "../raep-types" }
+raep-domain = { path = "../raep-domain" }
+raep-ports = { path = "../raep-ports" }
+thiserror.workspace = true
+raep-server = { path = "../raep-server" }
+raep-core = { path = "../raep-core" }
+futures-lite = "2"
 jsonschema = { version = "0.18", features = ["draft202012"] }
 url = "2"
 anyhow = "1"

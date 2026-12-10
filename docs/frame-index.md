@@ -15,6 +15,9 @@ with `*` are required. Schema: `https://raep.vyde.dev/v1/payloads/<TYPE>.json`.
 | `SESSION_CLOSE` | `reason`, `purge` | [schema](https://raep.vyde.dev/v1/payloads/SESSION_CLOSE.json) |
 | `SESSION_CONFIGURE` | `agent_id`, `agent_override`, `options`, `apply` | [schema](https://raep.vyde.dev/v1/payloads/SESSION_CONFIGURE.json) |
 | `SESSION_EXPORT` | `include`, `quiesce`, `wait_timeout_s`, `encrypt` | [schema](https://raep.vyde.dev/v1/payloads/SESSION_EXPORT.json) |
+| `SESSION_IMPORT` | bundle source, `agent_map`, `decryption_jwk` (Section 11.2) | [schema](https://raep.vyde.dev/v1/payloads/SESSION_IMPORT.json) |
+| `IMPORT_COMMIT_REQUEST` | `import_id*`, `agent_map`, `carry_usage`, `decryption_jwk` (Section 11.2) | [schema](https://raep.vyde.dev/v1/payloads/IMPORT_COMMIT_REQUEST.json) |
+| `HANDOFF` | `agent_id*`, `reason`, `carry_context` (Section 8.3) | [schema](https://raep.vyde.dev/v1/payloads/HANDOFF.json) |
 | `SESSION_FORK` | `from_turn_id`, `inclusive`, `title`, `agent_id`, `carry_usage`, `include` | [schema](https://raep.vyde.dev/v1/payloads/SESSION_FORK.json) |
 | `SESSION_REWIND` | `to_turn_id*`, `inclusive`, `cancel_pending`, `workspace` | [schema](https://raep.vyde.dev/v1/payloads/SESSION_REWIND.json) |
 | `SESSION_COMPACT` | `strategy`, `keep_last_turns`, `instructions` | [schema](https://raep.vyde.dev/v1/payloads/SESSION_COMPACT.json) |
@@ -47,6 +50,7 @@ with `*` are required. Schema: `https://raep.vyde.dev/v1/payloads/<TYPE>.json`.
 | `SESSION_UPDATED` | `title`, `labels`, `pinned`, `archived`, `updated_at*` | [schema](https://raep.vyde.dev/v1/payloads/SESSION_UPDATED.json) |
 | `SESSION_FORKED` | `session_id*`, `from_session_id*`, `from_turn_id*`, `title` | [schema](https://raep.vyde.dev/v1/payloads/SESSION_FORKED.json) |
 | `SESSION_EXPORT_READY` | `export_id*`, `download_url*`, `bytes*`, `sha256*`, `expires_at*`, `sessions`, `encrypted`, `signed` | [schema](https://raep.vyde.dev/v1/payloads/SESSION_EXPORT_READY.json) |
+| `IMPORT_RESULT` | `session_id*`, `id_map*`, `warnings` (Section 11.2) | [schema](https://raep.vyde.dev/v1/payloads/IMPORT_RESULT.json) |
 | `AGENT_CHANGED` | `from_agent*`, `to_agent*` (each `{id, version}`), `reason`, `effective` | [schema](https://raep.vyde.dev/v1/payloads/AGENT_CHANGED.json) |
 | `USER_INPUT_ACCEPTED` | `turn_id*`, `origin*`, `content*`, `position`, `replaces_turn_id` | [schema](https://raep.vyde.dev/v1/payloads/USER_INPUT_ACCEPTED.json) |
 | `TURN_STATE_CHANGED` | `state*`, `stop_reason`, `usage`, `usage_rollup`, `output`, `output_schema_valid`, `error` | [schema](https://raep.vyde.dev/v1/payloads/TURN_STATE_CHANGED.json) |

@@ -3,12 +3,27 @@
 use thiserror::Error;
 
 /// Errors raised by delivery primitives.
+///
+/// The variants are deliberately distinct: a truncated replay, a cursor from
+/// the future and a broken sequence are different client outcomes, and the
+/// protocol must not collapse them into one.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum DeliveryError {
     /// A replay window cannot have zero capacity.
     #[error("replay capacity must be greater than zero")]
     InvalidCapacity,
-    /// A sequence was not strictly greater than the last appended sequence.
+    /// A retrieval limit cannot be zero.
+    #[error("retrieval limit must be greater than zero")]
+    InvalidLimit,
+    /// The sequence stream has a hole.
+    #[error("sequence {sequence} is not contiguous, expected {expected}")]
+    NonContiguous {
+        /// Sequence supplied by the caller.
+        sequence: u64,
+        /// Sequence the stream required next.
+        expected: u64,
+    },
+    /// A sequence was not strictly greater than the last retained one.
     #[error("sequence {sequence} is not greater than {last}")]
     NonMonotonic {
         /// Sequence supplied by the caller.
@@ -23,5 +38,32 @@ pub enum DeliveryError {
         requested: u64,
         /// First sequence still retained.
         first: u64,
+    },
+    /// The requested sequence is beyond the newest retained sequence.
+    #[error("cursor {requested} is beyond the newest sequence {newest}")]
+    CursorInFuture {
+        /// Sequence requested by the client.
+        requested: u64,
+        /// Newest sequence the stream knows.
+        newest: u64,
+    },
+    /// One item is larger than the negotiated byte budget.
+    #[error("item at sequence {sequence} is {bytes} bytes, limit is {limit}")]
+    ItemTooLarge {
+        /// Sequence of the oversized item.
+        sequence: u64,
+        /// Size in bytes.
+        bytes: usize,
+        /// Negotiated byte limit.
+        limit: usize,
+    },
+    /// The admission generation counter is exhausted.
+    #[error("the admission generation counter is exhausted")]
+    GenerationExhausted,
+    /// More consumers than the configured bound tried to track the stream.
+    #[error("at most {max} consumers can track one replay window")]
+    ConsumerLimit {
+        /// Configured maximum.
+        max: usize,
     },
 }

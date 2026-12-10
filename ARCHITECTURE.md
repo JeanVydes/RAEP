@@ -1,67 +1,102 @@
 # RAEP architecture
 
-RAEP is split into stable layers. Dependencies point inward; adapters never
-leak into the protocol or domain.
+**Status:** implementation architecture for this repository.
+**Normative companion:** [`rfc.md`](rfc.md) defines interoperable wire
+behavior; this document and [`architecture/`](architecture/) define how the
+reference implementation is organized. When they disagree about the wire, the
+RFC wins. When they disagree about ownership, this document wins.
+
+## Purpose
+
+RAEP provides interoperable remote interaction with agentic runtimes, and
+reusable infrastructure for implementing that interaction: typed protocol
+representations, delivery, admission, authorization, replay, transports,
+server and client composition, extension discovery and executable
+conformance.
+
+It is not an agent harness. It does not own inference, tool execution,
+context assembly, orchestration policy or presentation rendering.
+
+## Fundamental ownership
+
+| Concept | Authoritative owner |
+| --- | --- |
+| Execution and application state | The concrete runtime, behind `raep-ports` capability contracts |
+| Protocol semantics, observation, admission, delivery, connection authority | RAEP (`raep-types`, `raep-core`, `raep-server`) |
+| Physical storage representation | The storage adapter implementing a RAEP port |
+| Carrier mechanics (HTTP, WebSocket, SSE) | `raep-http`, `raep-transport` |
+| Local projections, caches, cursors | The client (`raep-client`) |
+
+A runtime adapter never hands its whole service object to RAEP, and RAEP never
+becomes a second mutable copy of runtime state.
+
+## Runtime boundary
+
+`raep-ports` defines small, independent capability contracts
+(`SessionAccess`, `ExecutionControl`, `ExecutionObservationPort`,
+`HistoryAccess`, `Configuration`, `ArtifactAccess`, `JobControl`, ...). A
+runtime implements only what it has. There is no universal `AgentRuntime`
+trait and no mandatory model/tool loop: the removed `ExecutionCoordinator`
+was inference orchestration, not protocol infrastructure.
+
+## Delivery boundary
+
+Event delivery is owned independently from runtime execution:
+`raep-server::delivery::SessionDelivery` owns one session's sequence, retention
+and per-consumer acknowledgement. Sequence allocation is fallible; a value is
+never reused after exhaustion. Replay distinguishes truncation, future
+cursors, holes and stream replacement.
+
+## Authorization boundary
+
+Authenticated identity, capability negotiation, resource visibility and
+permission to execute are four independent facts. A capability is not a grant,
+a resource id is not a grant, and a relationship is not a grant. The admission
+pipeline (`raep-server::admission`) is the single place where a request becomes
+an operation.
+
+## Extension boundary
+
+Extensions contribute discoverable operations and observational semantics
+through namespaced identifiers. They cannot bypass authentication,
+authorization, idempotency, admission, sequencing, resource limits or
+lifecycle guarantees.
+
+## Crate map
 
 ```text
-raep-server
-  -> transport adapter
-  -> application services
-      -> domain
-      -> ports
-          <- memory, database, provider, tool, job, auth and artifact adapters
-  -> raep-types
+raep-types      wire contract: envelopes, ids, standard payloads, profiles, descriptors
+raep-domain     portable domain invariants (session/turn/job aggregates)
+raep-ports      substitution contracts: runtime capabilities, storage, auth, clock
+raep-core       portable delivery primitives: sequencing, replay, admission identity
+raep-application reusable protocol use cases over the domain
+raep-memory     deterministic in-memory adapters
+raep-transport  carrier codecs (WebSocket text, SSE framing)
+raep-server     protocol composition: admission, attachments, delivery
+raep-http       Axum carriers: WebSocket, SSE, HTTP commands, auth
+raep-client     reusable client: correlation, ordering, dedup, recovery
+raep-conformance executable black-box verification and the reference runtime
 ```
 
-## Boundaries
+The dependency graph is checked mechanically
+(`scripts/check_dependencies.py`): wire types depend on no runtime, core on no
+application, the reference runtime is isolated, and nothing depends on Norte
+Code or Norte.
 
-- `raep-types` is the public wire contract. It owns versioned envelopes,
-  payloads and identifiers, but no execution policy.
-- `raep-core` owns delivery invariants such as sequencing, replay windows,
-  acknowledgements and bounded idempotency. It does not own sessions.
-- `raep-domain` owns entities, state transitions and invariants. It has no
-  serialization, network, clock, database or provider dependency.
-- `raep-ports` defines inbound and outbound application contracts. Ports use
-  domain values and explicit errors.
-- `raep-application` orchestrates commands and domain transitions through
-  ports. It does not choose an adapter.
-- `raep-memory` is a deterministic adapter for tests and local development,
-  not part of the domain contract.
-- `raep-conformance` loads the repository's official vectors and checks
-  envelope structure and Draft 2020-12 schemas.
-- `raep-transport` implements WebSocket text framing and SSE event framing
-  without choosing a socket, HTTP, TLS, or async runtime.
-- `raep-server` will compose the application with transport and deployment
-  adapters. It is intentionally not imported by the libraries.
+## Independence
 
-## Execution boundaries
+RAEP does not depend on Norte Code, Norte, Faceta, TerminalUI or any
+inference SDK. Norte Code is a reference consumer studied read-only; see
+[`docs/implementation/nortecode-integration.md`](docs/implementation/nortecode-integration.md).
 
-Provider generation, tool execution, detached jobs, authorization, and
-artifacts are all ports. Their contracts intentionally use owned values and
-boxed standard-library futures, so an implementation may use Tokio, another
-runtime, synchronous workers, a remote service, or a test double without
-changing the public core.
+## Conformance
 
-`JobStore` owns durable job state and retained output. `JobRunnerPort` owns
-process or remote execution. Keeping them separate makes crash recovery,
-leases, output retention, and sandboxing adapter policies instead of hidden
-domain assumptions. `ArtifactStore` returns opaque references; the protocol
-never needs to know whether bytes live in a database, filesystem, or object
-store. `Authorizer` receives a principal and an explicit scope, leaving
-identity verification and policy evaluation to the composition root.
+Protocol behavior is verified through public black-box scenarios
+(`raep-conformance`), and conformance reports distinguish supported-and-passed,
+supported-and-failed, unsupported, skipped-with-reason and not-executed.
 
-Transport connections, authentication, leases, notifications, management
-queries, and headless scheduling are also ports. This means WebSocket/SSE,
-token validation, failover ownership, webhooks, admin APIs, and cron/queue
-systems can be selected independently by a server composition.
+## Performance
 
-Storage is represented by ports, not by a storage abstraction with a presumed
-shape. An adapter may use one database, several stores, an event log, or an
-external service as long as it preserves the port invariants.
-
-## Compatibility policy
-
-The wire contract is versioned independently from crate versions. New wire
-fields must be optional or introduced through `ext`; existing meanings and
-state transitions are not silently changed. Public Rust types are documented
-and tested from outside their defining crate.
+Performance is measured at real execution boundaries with reproducible
+benchmarks; claims require recorded evidence. See
+[`architecture/performance.md`](architecture/performance.md).

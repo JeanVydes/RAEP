@@ -6,6 +6,9 @@
 
 #![warn(missing_docs)]
 
+pub mod reference_runtime;
+pub mod scenarios;
+
 use jsonschema::{Draft, JSONSchema, SchemaResolver};
 use raep_types::{Envelope, FrameType};
 use serde_json::Value;
@@ -234,6 +237,15 @@ impl SchemaRegistry {
         } else {
             Err(failures)
         }
+    }
+
+    /// Validates a value against one registered schema by its `$id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the validation messages, or that the schema is missing.
+    pub fn validate_by_id_public(&self, id: &str, value: &Value) -> Result<(), Vec<String>> {
+        self.validate_by_id(id, value)
     }
 
     fn validate_by_id(&self, id: &str, value: &Value) -> Result<(), Vec<String>> {

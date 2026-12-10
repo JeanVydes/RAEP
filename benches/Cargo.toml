@@ -1,0 +1,22 @@
+[package]
+name = "raep-benches"
+description = "Reproducible measurements of RAEP's delivery and admission boundaries."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+raep-core = { path = "../raep-core" }
+raep-server = { path = "../raep-server" }
+raep-types = { path = "../raep-types" }
+raep-client = { path = "../raep-client" }
+serde_json.workspace = true
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "delivery"
+harness = false
