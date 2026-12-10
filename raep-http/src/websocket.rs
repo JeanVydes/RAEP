@@ -46,7 +46,7 @@ where
         )
             .into_response();
     }
-    let identity = match state.authenticate(
+    let identity = match state.authenticate_header(
         headers
             .get("authorization")
             .and_then(|value| value.to_str().ok()),

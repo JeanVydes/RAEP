@@ -78,17 +78,42 @@ impl<A, U> SharedState<A, U> {
         &self.authorizer
     }
 
-    /// Verifies a credential and returns its identity.
+    /// Verifies an `Authorization` header and returns its identity.
+    ///
+    /// The bearer scheme is parsed here, once, by the owner of the
+    /// authentication composition: a carrier never decides what a credential
+    /// is.
     ///
     /// # Errors
     ///
-    /// Returns the authenticator's error for a missing, malformed, invalid or
-    /// expired credential.
-    pub fn authenticate(&self, credential: Option<&str>) -> Result<Identity, U::Error>
+    /// Returns [`CredentialError::Missing`] or [`CredentialError::Malformed`]
+    /// for an absent or non-bearer header, and [`CredentialError::Adapter`]
+    /// when the authenticator rejects the credential or fails.
+    pub fn authenticate_header(
+        &self,
+        header: Option<&str>,
+    ) -> Result<Identity, CredentialError<U::Error>>
     where
         U: Authenticator,
     {
-        let credential = credential.unwrap_or_default();
+        let credential = crate::auth::bearer_credential(header).map_err(|error| match error {
+            crate::auth::AuthError::Missing => CredentialError::Missing,
+            _ => CredentialError::Malformed,
+        })?;
+        self.authenticator
+            .authenticate(credential)
+            .map_err(CredentialError::Adapter)
+    }
+
+    /// Verifies a raw credential and returns its identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns the authenticator's error for an invalid or expired credential.
+    pub fn authenticate(&self, credential: &str) -> Result<Identity, U::Error>
+    where
+        U: Authenticator,
+    {
         self.authenticator.authenticate(credential)
     }
 
@@ -147,4 +172,15 @@ impl SessionLocks {
 pub struct Caller {
     /// Verified identity.
     pub identity: Identity,
+}
+
+/// A credential that could not be turned into an identity.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CredentialError<E> {
+    /// No `Authorization` header was presented.
+    Missing,
+    /// The header is not a bearer credential.
+    Malformed,
+    /// The authenticator rejected the credential or failed.
+    Adapter(E),
 }

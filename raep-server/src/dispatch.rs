@@ -253,37 +253,41 @@ impl ProtocolServer {
         if mode != Some(AttachMode::Controller) {
             return Err(ServerError::NotAuthorizedAttachment);
         }
-        let Some(attachment) = attachment else {
-            return Err(ServerError::NotAuthorizedAttachment);
-        };
         let handle = self.session(resource)?;
         let mut session = handle.lock();
-        if !session.attachments().holds_control(attachment) {
+        let subject = caller.subject_key();
+        let Some(attachment) = attachment
+            .cloned()
+            .or_else(|| session.attachments().controller_for(&subject).cloned())
+        else {
+            return Err(ServerError::NotAuthorizedAttachment);
+        };
+        if !session.attachments().holds_control(&attachment) {
             return Err(ServerError::NotAuthorizedAttachment);
         }
-        let subject = caller.subject_key();
         let decision = session.admission_mut().admit(frame, &subject, resource)?;
         match decision {
             Decision::Execute(_, reservation) => {
                 // Runtime execution is owned by the deployment adapter; the
                 // protocol records the admitted operation and its receipt.
+                // The receipt carries the sequence, so a retry replays exactly
+                // what the first call observed.
+                let event = session.delivery_mut().emit(
+                    resource,
+                    StandardFrameType::UserInputAccepted,
+                    json!({"accepted": true, "frame": frame.id.as_str()}),
+                    now_millis,
+                )?;
                 let outcome = json!({
                     "accepted": true,
                     "frame": frame.id.as_str(),
+                    "seq": event.seq,
                     "at": now_millis,
                 });
                 session
                     .admission_mut()
                     .settle(&reservation, outcome.clone(), true, now_millis)?;
-                let event = session.delivery_mut().emit(
-                    resource,
-                    StandardFrameType::UserInputAccepted,
-                    outcome.clone(),
-                    now_millis,
-                )?;
-                Ok(Outcome::Executed {
-                    outcome: json!({"seq": event.seq, "result": outcome}),
-                })
+                Ok(Outcome::Executed { outcome })
             }
             Decision::Duplicate => Ok(Outcome::InFlight),
             Decision::Replay { outcome, .. } => Ok(Outcome::Replayed { outcome }),

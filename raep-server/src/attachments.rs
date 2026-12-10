@@ -290,6 +290,19 @@ impl AttachmentSet {
         self.attachments.remove(id)
     }
 
+    /// Returns the attachment holding control for a principal, if any.
+    ///
+    /// A stateless carrier (an HTTP command) has no connection-scoped
+    /// attachment of its own, so authority is resolved from the controller the
+    /// principal actually holds on this session.
+    pub fn controller_for(&self, principal: &str) -> Option<&AttachmentId> {
+        self.controller.as_ref().filter(|id| {
+            self.attachments
+                .get(*id)
+                .is_some_and(|attachment| attachment.principal() == principal)
+        })
+    }
+
     /// Returns whether the attachment holds control right now.
     pub fn holds_control(&self, id: &AttachmentId) -> bool {
         self.controller.as_ref() == Some(id)

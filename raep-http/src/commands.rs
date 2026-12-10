@@ -44,7 +44,7 @@ where
             "the command exceeds the frame limit",
         );
     }
-    let identity = match state.authenticate(
+    let identity = match state.authenticate_header(
         headers
             .get("authorization")
             .and_then(|value| value.to_str().ok()),
@@ -111,7 +111,9 @@ where
         principal: identity.principal().clone(),
         expires_at_millis: identity.expires_at_millis(),
     };
-    let attachment = AttachmentId::new(frame.id.as_str()).ok();
+    // An HTTP command has no connection-scoped attachment: authority is
+    // resolved from the controller the principal holds on the session.
+    let attachment = None::<AttachmentId>;
     let result = {
         let mut server = state.server();
         server.dispatch(Request {
@@ -122,6 +124,23 @@ where
             now_millis,
         })
     };
+    // Bridge the session's own ordered stream into the observers' fanout. The
+    // session is the ordering owner; the fanout never renumbers its events.
+    if let Ok(Outcome::Executed { outcome }) = &result {
+        if let Some(sequence) = outcome.get("seq").and_then(Value::as_u64) {
+            if let Ok(handle) = state.server().session(&resource) {
+                let session = handle.lock();
+                if let Ok(events) = session.delivery().replay_after(sequence.saturating_sub(1)) {
+                    for event in events
+                        .into_iter()
+                        .filter(|event| event.seq == Some(sequence))
+                    {
+                        state.publish(event);
+                    }
+                }
+            }
+        }
+    }
     match result {
         Ok(Outcome::Accepted { last_seq }) => (
             StatusCode::ACCEPTED,
