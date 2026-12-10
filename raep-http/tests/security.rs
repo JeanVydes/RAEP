@@ -21,7 +21,7 @@ fn identity(subject: &str) -> Identity {
 struct HeaderAuthenticator;
 
 impl Authenticator for HeaderAuthenticator {
-    type Error = std::convert::Infallible;
+    type Error = AuthError;
 
     fn authenticate(&self, credential: &str) -> Result<Identity, AuthError> {
         // The token is the subject in this fixture; a real adapter would
@@ -206,6 +206,7 @@ fn a_poisoned_protocol_lock_does_not_take_down_every_session() {
         SharedState::new(
             ProtocolServer::new(ServerConfig::default()).unwrap(),
             StaticAuthorizer::new(),
+            HeaderAuthenticator,
             8,
         )
         .unwrap(),

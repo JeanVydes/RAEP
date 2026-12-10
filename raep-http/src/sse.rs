@@ -2,11 +2,18 @@
 
 //! Server-Sent Events carrier.
 //!
-//! The stream carries the same envelopes, in the same order, as the
-//! WebSocket binding. It owns SSE framing (`id`, `event`, `data`, keepalive)
-//! and nothing else: a stream disconnect does not cancel runtime work.
+//! The stream carries the same envelopes, in the same order, as the WebSocket
+//! binding. It owns SSE framing (`id`, `event`, `data`, keepalive) and nothing
+//! else: a stream disconnect does not cancel runtime work.
+//!
+//! Opening the stream authenticates the caller and attaches an observer (or a
+//! controller) to the session. `Last-Event-ID` resumes from replay. A gap is
+//! never papered over: the stream emits one explicit `REPLAY_UNAVAILABLE`
+//! event and then continues from the live tail, so a client always knows
+//! whether it lost events.
 
-use crate::auth::{Authorizer, Decision, Identity};
+use crate::auth::{Authenticator, Authorizer, Decision};
+use crate::commands::identity_now;
 use crate::state::SharedState;
 use axum::{
     extract::{Path, State},
@@ -17,7 +24,9 @@ use axum::{
     },
 };
 use futures_util::StreamExt;
-use raep_types::{Envelope, FrameType, StandardFrameType};
+use raep_server::attachments::AttachmentId;
+use raep_server::dispatch::{Authenticated, Request};
+use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType};
 use serde_json::Value;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -27,31 +36,60 @@ use tokio::sync::broadcast;
 pub const STREAM_BACKLOG: usize = 1024;
 
 /// Opens the event stream for a session and resumes from `Last-Event-ID`.
-pub async fn events<A>(
-    State(state): State<Arc<SharedState<A>>>,
+pub async fn events<A, U>(
+    State(state): State<Arc<SharedState<A, U>>>,
     Path(session_id): Path<String>,
     headers: HeaderMap,
 ) -> Response
 where
     A: Authorizer + Clone + Send + Sync + 'static,
+    U: Authenticator + Clone + Send + Sync + 'static,
 {
-    let last_seen = headers
-        .get("last-event-id")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(0);
-
-    let identity = Identity::new(
-        raep_ports::Principal {
-            subject: "anonymous".to_owned(),
-            tenant: None,
-            claims: Value::Null,
+    let last_seen = match headers.get("last-event-id").map(|value| value.to_str()) {
+        None => 0,
+        Some(Ok(value)) => match value.parse::<u64>() {
+            Ok(sequence) => sequence,
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(serde_json::json!({"error": {"code": "INVALID_FRAME", "message": "Last-Event-ID must be a sequence number"}})),
+                )
+                    .into_response()
+            }
         },
-        None,
-    );
+        Some(Err(_)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(serde_json::json!({"error": {"code": "INVALID_FRAME", "message": "Last-Event-ID is not valid UTF-8"}})),
+            )
+                .into_response()
+        }
+    };
+    let identity = match state.authenticate(
+        headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok()),
+    ) {
+        Ok(identity) => identity,
+        Err(_) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(serde_json::json!({"error": {"code": "UNAUTHENTICATED", "message": "authentication is required"}})),
+            )
+                .into_response()
+        }
+    };
+    let now = identity_now();
+    if identity.is_expired(now) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(serde_json::json!({"error": {"code": "UNAUTHENTICATED", "message": "the credential expired"}})),
+        )
+            .into_response();
+    }
     match state
         .authorizer()
-        .authorize(&identity, "observe", &session_id)
+        .authorize(&identity, "session.observe", &session_id)
     {
         Ok(Decision::Allow) => {}
         Ok(Decision::Deny { reason }) => {
@@ -64,26 +102,64 @@ where
         Err(_) => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
-                axum::Json(serde_json::json!({"error": {"code": "UNAVAILABLE", "message": "policy could not be evaluated"}})),
+                axum::Json(serde_json::json!({"error": {"code": "UNAVAILABLE", "message": "the policy could not be evaluated"}})),
             )
                 .into_response();
         }
     }
 
-    let receiver = state.subscribe();
-    let initial = {
-        let mut server = state.server();
-        let hello = server.hello(0).ok();
-        let replay = server
-            .session(&session_id)
-            .ok()
-            .and_then(|delivery| delivery.replay_after(last_seen).ok());
-        (hello, replay)
+    // Attach this stream as a consumer so its acknowledgements are tracked.
+    let attachment_id = AttachmentId::new(format!("sse-{}", raep_types::FrameId::generate())).ok();
+    let caller = Authenticated {
+        principal: identity.principal().clone(),
+        expires_at_millis: identity.expires_at_millis(),
     };
-    let (hello, replay) = initial;
+    let attach_frame = {
+        let mut frame = Envelope::new(
+            FrameType::Standard(StandardFrameType::SessionAttach),
+            serde_json::json!({"agent_id": "stream", "mode": "observer"}),
+            now,
+        );
+        frame.session_id = session_id.clone();
+        frame
+    };
+    {
+        let mut server = state.server();
+        if let Err(error) = server.dispatch(Request {
+            frame: &attach_frame,
+            caller: &caller,
+            attachment: attachment_id.as_ref(),
+            mode: Some(AttachMode::Observer),
+            now_millis: now,
+        }) {
+            return crate::commands::server_error_response(&error);
+        }
+    }
+
+    let receiver = state.subscribe();
+    // Capture the high-water mark and the replay together under one session
+    // lock, so no event can fall between replay and live.
+    let (hello, replay, high_water) = {
+        let server = state.server();
+        let handle = server.session(&session_id).ok();
+        let hello = server.hello(now).ok();
+        match handle {
+            Some(handle) => {
+                let session = handle.lock();
+                let high_water = session.delivery().high_water();
+                let replay = session.delivery().replay_after(last_seen).ok();
+                (hello, replay, high_water)
+            }
+            None => (hello, None, 0),
+        }
+    };
     let mut frames: Vec<Envelope<Value>> = hello.into_iter().collect();
     match replay {
-        Some(events) => frames.extend(events),
+        Some(events) => frames.extend(
+            events
+                .into_iter()
+                .filter(|event| event.seq.unwrap_or(0) > last_seen),
+        ),
         None => frames.push(truncated_frame()),
     }
     let initial = futures_util::stream::iter(
@@ -92,19 +168,28 @@ where
             .map(|frame| Ok::<_, Infallible>(sse_event(frame))),
     );
     let live = futures_util::stream::unfold(
-        (receiver, session_id),
-        |(mut receiver, session_id)| async move {
+        (receiver, session_id.clone(), high_water, attachment_id),
+        |(mut receiver, session, mut seen, attachment)| async move {
             loop {
                 match receiver.recv().await {
-                    Ok(frame) if frame.session_id == session_id => {
+                    Ok(frame) if frame.session_id == session => {
+                        if let Some(sequence) = frame.seq {
+                            if sequence <= seen {
+                                continue;
+                            }
+                            seen = sequence;
+                        }
                         return Some((
                             Ok::<_, Infallible>(sse_event(frame)),
-                            (receiver, session_id),
+                            (receiver, session, seen, attachment),
                         ));
                     }
                     Ok(_) => continue,
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        return Some((Ok(sse_event(truncated_frame())), (receiver, session_id)));
+                        return Some((
+                            Ok(sse_event(truncated_frame())),
+                            (receiver, session, seen, attachment),
+                        ));
                     }
                     Err(broadcast::error::RecvError::Closed) => return None,
                 }

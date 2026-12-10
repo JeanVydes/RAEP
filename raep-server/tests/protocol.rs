@@ -1,8 +1,9 @@
 use raep_server::admission::{AdmissionPipeline, Decision};
 use raep_server::attachments::{AttachmentError, AttachmentId, AttachmentSet};
 use raep_server::delivery::SessionDelivery;
+use raep_server::dispatch::{Authenticated, Outcome, Request};
 use raep_server::{ProtocolServer, ServerConfig, ServerError};
-use raep_types::{Envelope, FrameType, StandardFrameType};
+use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType};
 use serde_json::json;
 
 fn envelope(kind: StandardFrameType, session: &str) -> Envelope<serde_json::Value> {
@@ -11,9 +12,16 @@ fn envelope(kind: StandardFrameType, session: &str) -> Envelope<serde_json::Valu
     frame
 }
 
+fn caller(subject: &str) -> Authenticated {
+    Authenticated {
+        principal: raep_ports::Principal::new(subject, None, json!({})),
+        expires_at_millis: None,
+    }
+}
+
 #[test]
 fn hello_carries_the_negotiated_contract() {
-    let server = ProtocolServer::new(ServerConfig::default()).unwrap();
+    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
     let hello = server.hello(1).unwrap();
     assert_eq!(hello.kind, FrameType::Standard(StandardFrameType::Hello));
     assert_eq!(hello.payload["wire_versions"][0], "1.0");
@@ -23,19 +31,113 @@ fn hello_carries_the_negotiated_contract() {
 
 #[test]
 fn sessions_have_independent_delivery_state() {
-    let mut server = ProtocolServer::new(ServerConfig::default()).unwrap();
-    server
-        .session("session-a")
-        .unwrap()
-        .emit("session-a", StandardFrameType::SessionState, json!({}), 1)
+    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
+    {
+        let handle = server.session("session-a").unwrap();
+        let mut session = handle.lock();
+        session
+            .delivery_mut()
+            .emit("session-a", StandardFrameType::SessionState, json!({}), 1)
+            .unwrap();
+    }
+    {
+        let handle = server.session("session-b").unwrap();
+        let mut session = handle.lock();
+        session
+            .delivery_mut()
+            .emit("session-b", StandardFrameType::SessionState, json!({}), 1)
+            .unwrap();
+    }
+    assert_eq!(
+        server
+            .session("session-a")
+            .unwrap()
+            .lock()
+            .delivery()
+            .high_water(),
+        1
+    );
+    assert_eq!(
+        server
+            .session("session-b")
+            .unwrap()
+            .lock()
+            .delivery()
+            .high_water(),
+        1
+    );
+}
+
+#[test]
+fn a_dispatch_attach_establishes_controller_authority() {
+    let mut server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
+    let frame = envelope(StandardFrameType::SessionAttach, "session-1");
+    let outcome = server
+        .dispatch(Request {
+            frame: &frame,
+            caller: &caller("alice"),
+            attachment: None,
+            mode: Some(AttachMode::Controller),
+            now_millis: 1,
+        })
         .unwrap();
-    server
-        .session("session-b")
-        .unwrap()
-        .emit("session-b", StandardFrameType::SessionState, json!({}), 1)
-        .unwrap();
-    assert_eq!(server.session("session-a").unwrap().high_water(), 1);
-    assert_eq!(server.session("session-b").unwrap().high_water(), 1);
+    assert!(matches!(outcome, Outcome::Accepted { .. }));
+    let handle = server.session("session-1").unwrap();
+    let session = handle.lock();
+    assert!(session.attachments().controller().is_some());
+}
+
+#[test]
+fn an_unsupported_operation_is_rejected_explicitly() {
+    let mut server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
+    let frame = envelope(StandardFrameType::TurnStateChanged, "session-1");
+    let error = server
+        .dispatch(Request {
+            frame: &frame,
+            caller: &caller("alice"),
+            attachment: None,
+            mode: None,
+            now_millis: 1,
+        })
+        .unwrap_err();
+    assert!(matches!(error, ServerError::UnsupportedOperation(_)));
+    assert_eq!(error.wire_code(), "UNKNOWN_TYPE");
+}
+
+#[test]
+fn an_expired_credential_is_refused_before_dispatch() {
+    let mut server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
+    let frame = envelope(StandardFrameType::SessionAttach, "session-1");
+    let expired = Authenticated {
+        principal: raep_ports::Principal::new("alice", None, json!({})),
+        expires_at_millis: Some(10),
+    };
+    let error = server
+        .dispatch(Request {
+            frame: &frame,
+            caller: &expired,
+            attachment: None,
+            mode: None,
+            now_millis: 10,
+        })
+        .unwrap_err();
+    assert!(matches!(error, ServerError::Expired));
+}
+
+#[test]
+fn observer_input_is_not_controller_input() {
+    let mut server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
+    let frame = envelope(StandardFrameType::UserInput, "session-1");
+    let error = server
+        .dispatch(Request {
+            frame: &frame,
+            caller: &caller("alice"),
+            attachment: None,
+            mode: Some(AttachMode::Observer),
+            now_millis: 1,
+        })
+        .unwrap_err();
+    assert!(matches!(error, ServerError::NotAuthorizedAttachment));
 }
 
 #[test]

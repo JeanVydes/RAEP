@@ -12,6 +12,37 @@ use raep_ports::{
     HistoryAccess, JobControl, SessionAccess,
 };
 
+/// The session capability as the server composes it: lifecycle plus agent
+/// discovery of the sessions a runtime exposes.
+pub trait SessionAccessSlot: SessionAccess {}
+
+impl<T: SessionAccess> SessionAccessSlot for T {}
+
+/// The execution capability as the server composes it.
+pub trait ExecutionControlSlot: ExecutionControl {}
+
+impl<T: ExecutionControl> ExecutionControlSlot for T {}
+
+/// The observation capability as the server composes it.
+pub trait ObservationSlot: ExecutionObservationPort {}
+
+impl<T: ExecutionObservationPort> ObservationSlot for T {}
+
+/// The history capability as the server composes it.
+pub trait HistorySlot: HistoryAccess {}
+
+impl<T: HistoryAccess> HistorySlot for T {}
+
+/// The configuration capability as the server composes it.
+pub trait ConfigurationSlot: Configuration {}
+
+impl<T: Configuration> ConfigurationSlot for T {}
+
+/// The job capability as the server composes it.
+pub trait JobSlot: JobControl {}
+
+impl<T: JobControl> JobSlot for T {}
+
 /// A runtime assembled from independently optional capabilities.
 ///
 /// Each field is a separate contract instance. `None` means "this runtime
@@ -116,4 +147,141 @@ impl<T> FullRuntime for T where
         + Configuration
         + JobControl
 {
+}
+
+/// A capability a deployment does not expose.
+///
+/// Every method reports [`raep_ports::RuntimeError::Unsupported`]; it never
+/// fabricates an empty success.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Absent;
+
+impl Absent {
+    fn unsupported<T>() -> BoxFuture<'static, Result<T, raep_ports::RuntimeError>> {
+        Box::pin(async { Err(raep_ports::RuntimeError::Unsupported) })
+    }
+}
+
+impl SessionAccess for Absent {
+    type Error = raep_ports::RuntimeError;
+
+    fn create<'a>(
+        &'a mut self,
+        _agent_id: &'a str,
+    ) -> BoxFuture<'a, Result<raep_domain::EntityId, Self::Error>> {
+        Self::unsupported()
+    }
+
+    fn exists<'a>(
+        &'a self,
+        _session: &'a raep_domain::EntityId,
+    ) -> BoxFuture<'a, Result<bool, Self::Error>> {
+        Self::unsupported()
+    }
+
+    fn close<'a>(
+        &'a mut self,
+        _session: &'a raep_domain::EntityId,
+        _purge: bool,
+    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        Self::unsupported()
+    }
+}
+
+impl ExecutionControl for Absent {
+    type Error = raep_ports::RuntimeError;
+
+    fn submit<'a>(
+        &'a mut self,
+        _session: &'a raep_domain::EntityId,
+        _input: raep_types::UserInput,
+    ) -> BoxFuture<'a, Result<raep_ports::ExecutionId, Self::Error>> {
+        Self::unsupported()
+    }
+
+    fn steer<'a>(
+        &'a mut self,
+        _execution: &'a raep_ports::ExecutionId,
+        _input: raep_types::UserInput,
+    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        Self::unsupported()
+    }
+
+    fn cancel<'a>(
+        &'a mut self,
+        _execution: &'a raep_ports::ExecutionId,
+        _request: raep_types::CancelTurn,
+    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        Self::unsupported()
+    }
+}
+
+impl ExecutionObservationPort for Absent {
+    type Error = raep_ports::RuntimeError;
+
+    fn next<'a>(
+        &'a mut self,
+        _execution: &'a raep_ports::ExecutionId,
+    ) -> BoxFuture<'a, Result<Option<raep_ports::ExecutionObservation>, Self::Error>> {
+        Self::unsupported()
+    }
+}
+
+impl HistoryAccess for Absent {
+    type Error = raep_ports::RuntimeError;
+
+    fn page<'a>(
+        &'a self,
+        _session: &'a raep_domain::EntityId,
+        _cursor: Option<&'a str>,
+        _limit: usize,
+    ) -> BoxFuture<'a, Result<raep_ports::HistoryPage, Self::Error>> {
+        Self::unsupported()
+    }
+}
+
+impl Configuration for Absent {
+    type Error = raep_ports::RuntimeError;
+
+    fn effective<'a>(
+        &'a self,
+        _session: &'a raep_domain::EntityId,
+    ) -> BoxFuture<'a, Result<serde_json::Value, Self::Error>> {
+        Self::unsupported()
+    }
+
+    fn apply<'a>(
+        &'a mut self,
+        _session: &'a raep_domain::EntityId,
+        _override_value: serde_json::Value,
+    ) -> BoxFuture<'a, Result<raep_ports::ConfigurationOutcome, Self::Error>> {
+        Self::unsupported()
+    }
+}
+
+impl JobControl for Absent {
+    type Error = raep_ports::RuntimeError;
+
+    fn state<'a>(
+        &'a self,
+        _job: &'a raep_domain::EntityId,
+    ) -> BoxFuture<'a, Result<Option<raep_types::JobState>, Self::Error>> {
+        Self::unsupported()
+    }
+
+    fn output<'a>(
+        &'a self,
+        _job: &'a raep_domain::EntityId,
+        _from_index: u64,
+        _limit: usize,
+    ) -> BoxFuture<'a, Result<Vec<raep_types::OutputChunk>, Self::Error>> {
+        Self::unsupported()
+    }
+
+    fn cancel<'a>(
+        &'a mut self,
+        _job: &'a raep_domain::EntityId,
+    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        Self::unsupported()
+    }
 }

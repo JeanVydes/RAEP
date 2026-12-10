@@ -7,6 +7,10 @@
 //! whether that principal may perform one operation on one resource. A
 //! capability, a resource id or a client-supplied identifier is never proof of
 //! either.
+//!
+//! The default HTTP composition uses [`AllowAll`] for authorization so a local
+//! reference server is usable, and requires an explicit [`Authenticator`]:
+//! there is no anonymous fallback.
 
 use raep_ports::Principal;
 use std::collections::BTreeMap;
@@ -20,7 +24,11 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// Creates a verified identity.
+    /// Wraps an already verified principal.
+    ///
+    /// This constructor does not verify anything: only an [`Authenticator`]
+    /// may produce an identity from a credential. It is public so adapters
+    /// outside this crate can return their verified result.
     pub fn new(principal: Principal, expires_at_millis: Option<i64>) -> Self {
         Self {
             principal,
@@ -33,12 +41,17 @@ impl Identity {
         &self.principal
     }
 
+    /// Returns the credential expiry in Unix milliseconds.
+    pub fn expires_at_millis(&self) -> Option<i64> {
+        self.expires_at_millis
+    }
+
     /// Returns the principal's stable subject key, used for admission.
+    ///
+    /// The encoding is owned by [`Principal::subject_key`]; this method never
+    /// re-derives it.
     pub fn subject(&self) -> String {
-        match &self.principal.tenant {
-            Some(tenant) => format!("{tenant}/{}", self.principal.subject),
-            None => self.principal.subject.clone(),
-        }
+        self.principal.subject_key()
     }
 
     /// Returns whether the identity has expired at a timestamp.
@@ -81,14 +94,14 @@ pub trait Authenticator {
     /// # Errors
     ///
     /// Returns [`AuthError`] for a missing, malformed or invalid credential.
-    fn authenticate(&self, credential: &str) -> Result<Identity, AuthError>;
+    fn authenticate(&self, credential: &str) -> Result<Identity, Self::Error>;
 }
 
 /// Extracts a bearer credential from an `Authorization` header value.
 ///
 /// # Errors
 ///
-/// Returns [`AuthError::Missing`] for an empty value and
+/// Returns [`AuthError::Missing`] for an absent value and
 /// [`AuthError::Malformed`] when the scheme is not bearer.
 pub fn bearer_credential(header: Option<&str>) -> Result<&str, AuthError> {
     let value = header.ok_or(AuthError::Missing)?;
@@ -130,11 +143,30 @@ pub trait Authorizer {
     ) -> Result<Decision, Self::Error>;
 }
 
+/// An authorization policy that allows every authenticated principal.
+///
+/// It is the reference deployment's policy, not a production default: a
+/// deployment that needs restrictions supplies its own [`Authorizer`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AllowAll;
+
+impl Authorizer for AllowAll {
+    type Error = std::convert::Infallible;
+
+    fn authorize(
+        &self,
+        _identity: &Identity,
+        _operation: &str,
+        _resource: &str,
+    ) -> Result<Decision, Self::Error> {
+        Ok(Decision::Allow)
+    }
+}
+
 /// A minimal in-memory policy for the reference deployment.
 ///
-/// Grants are exact `(principal subject, operation, resource)` triples, or
-/// `*` for a wildcard component. It exists so the reference server is usable
-/// without an identity provider; production deployments supply their own
+/// Grants are exact `(principal subject, operation, resource)` triples, or `*`
+/// for a wildcard component. Production deployments supply their own
 /// [`Authorizer`].
 #[derive(Clone, Debug, Default)]
 pub struct StaticAuthorizer {
@@ -196,9 +228,7 @@ pub struct AttachmentBudget {
 impl AttachmentBudget {
     /// Records one attachment, failing past the per-principal bound.
     ///
-    /// # Errors
-    ///
-    /// Returns `false` when the principal is at the limit.
+    /// Returns `false` when the principal is at the limit; no count changes.
     pub fn acquire(&mut self, subject: &str, max: usize) -> bool {
         let count = self.counts.entry(subject.to_owned()).or_default();
         if *count >= max {

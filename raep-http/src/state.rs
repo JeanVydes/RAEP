@@ -2,34 +2,36 @@
 
 //! Shared HTTP state.
 //!
-//! The protocol server is shared behind one mutex per *session*, not one
-//! global mutex around everything: two clients on different sessions never
-//! wait for each other, and a slow runtime operation on one session cannot
-//! block another session's attach, replay or acknowledgement.
+//! The protocol server is a bounded session directory: every carrier obtains a
+//! [`raep_server::SessionHandle`] and locks that one session, so two clients on
+//! different sessions never wait for each other, and a slow runtime operation
+//! on one session cannot block another session's attach, replay or
+//! acknowledgement.
 //!
-//! The state also owns the live event fanout. Fanout is bounded and lossy by
-//! design: a slow consumer is told it lagged and resumes from replay, instead
-//! of growing memory without limit.
+//! Authentication is composed here: a carrier that has no
+//! [`Authenticator`] configured has no anonymous fallback. The fanout is
+//! bounded and lossy by design: a slow consumer is told it lagged and resumes
+//! from replay instead of growing memory without limit.
 
-use crate::auth::Identity;
+use crate::auth::{Authenticator, Identity};
 use raep_server::ProtocolServer;
 use raep_types::Envelope;
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::broadcast;
 
 /// A reference-counted protocol server.
-pub type Shared<A> = Arc<SharedState<A>>;
+pub type Shared<A, U> = Arc<SharedState<A, U>>;
 
 /// The HTTP composition root shared by every carrier.
-pub struct SharedState<A> {
+pub struct SharedState<A, U> {
     server: Mutex<ProtocolServer>,
     authorizer: A,
+    authenticator: U,
     events: broadcast::Sender<Envelope<Value>>,
 }
 
-impl<A> std::fmt::Debug for SharedState<A> {
+impl<A, U> std::fmt::Debug for SharedState<A, U> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("SharedState")
@@ -38,8 +40,9 @@ impl<A> std::fmt::Debug for SharedState<A> {
     }
 }
 
-impl<A> SharedState<A> {
-    /// Creates the shared state with a bounded fanout.
+impl<A, U> SharedState<A, U> {
+    /// Creates the shared state with a bounded fanout and a mandatory
+    /// authenticator.
     ///
     /// # Errors
     ///
@@ -47,6 +50,7 @@ impl<A> SharedState<A> {
     pub fn new(
         server: ProtocolServer,
         authorizer: A,
+        authenticator: U,
         event_capacity: usize,
     ) -> Result<Self, &'static str> {
         if event_capacity == 0 {
@@ -56,21 +60,36 @@ impl<A> SharedState<A> {
         Ok(Self {
             server: Mutex::new(server),
             authorizer,
+            authenticator,
             events,
         })
     }
 
-    /// Locks the protocol server for one short critical section.
+    /// Locks the protocol server only for a bounded directory operation.
     ///
     /// Poisoning is recovered instead of panicking: a panic in another handler
     /// must not take down every session.
-    pub fn server(&self) -> MutexGuard<'_, ProtocolServer> {
+    pub fn server(&self) -> std::sync::MutexGuard<'_, ProtocolServer> {
         self.server.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Returns the authorizer.
     pub fn authorizer(&self) -> &A {
         &self.authorizer
+    }
+
+    /// Verifies a credential and returns its identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns the authenticator's error for a missing, malformed, invalid or
+    /// expired credential.
+    pub fn authenticate(&self, credential: Option<&str>) -> Result<Identity, U::Error>
+    where
+        U: Authenticator,
+    {
+        let credential = credential.unwrap_or_default();
+        self.authenticator.authenticate(credential)
     }
 
     /// Subscribes to live events.
@@ -86,18 +105,27 @@ impl<A> SharedState<A> {
 
 /// Session-scoped synchronization handles.
 ///
-/// Each session gets its own mutex; entries are removed when their last user
-/// goes away, so the map is bounded by live sessions rather than history.
+/// Retained for deployments that need an extra per-session gate outside the
+/// protocol server. Entries are dropped when their last user goes away.
 #[derive(Debug, Default)]
 pub struct SessionLocks {
-    locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    locks: Mutex<std::collections::BTreeMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 }
 
 impl SessionLocks {
     /// Returns the lock for a session, creating it on first use.
+    ///
+    /// The map holds a weak reference, so an entry disappears when its last
+    /// user drops the handle instead of retaining every session forever.
     pub fn for_session(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
-        locks.entry(session_id.to_owned()).or_default().clone()
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = locks.get(session_id).and_then(std::sync::Weak::upgrade) {
+            return existing;
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(session_id.to_owned(), Arc::downgrade(&lock));
+        lock
     }
 
     /// Returns the number of tracked sessions.
