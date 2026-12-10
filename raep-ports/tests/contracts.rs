@@ -1,7 +1,7 @@
 use raep_domain::{DomainEvent, DomainEventKind, EntityId, Session};
 use raep_ports::{
     AgentDescriptor, BoxFuture, Clock, Configuration, ConfigurationOutcome, ExecutionControl,
-    ExecutionId, HistoryAccess, HistoryEntry, HistoryPage, SessionAccess, SessionStore,
+    ExecutionId, HistoryAccess, SessionAccess, SessionStore,
 };
 use raep_types::{CancelTurn, UserInput};
 use std::convert::Infallible;
@@ -133,18 +133,19 @@ impl HistoryAccess for WorkflowRuntime {
     fn page<'a>(
         &'a self,
         _session: &'a EntityId,
-        _cursor: Option<&'a str>,
-        _limit: usize,
-    ) -> BoxFuture<'a, Result<HistoryPage, Self::Error>> {
+        _request: &'a raep_types::HistoryPageRequest,
+    ) -> BoxFuture<'a, Result<raep_types::HistoryPageOutcome, Self::Error>> {
         Box::pin(async {
-            Ok(HistoryPage {
-                items: vec![HistoryEntry {
+            Ok(raep_types::HistoryPageOutcome::Page {
+                items: vec![raep_types::PageItem {
                     id: "item-1".to_owned(),
                     kind: "message".to_owned(),
                     content: serde_json::json!({"text": "hello"}),
                     created_at: 1,
+                    truncated: false,
                 }],
                 next: None,
+                revision: None,
             })
         })
     }
@@ -185,8 +186,18 @@ fn a_runtime_implements_only_the_capabilities_it_has() {
     )
     .unwrap();
     assert_eq!(execution.as_str(), "execution-1");
-    let page = futures_lite::future::block_on(runtime.page(&session, None, 10)).unwrap();
-    assert_eq!(page.items.len(), 1);
+    let request = raep_types::HistoryPageRequest {
+        cursor: None,
+        limit: 10,
+        max_bytes: None,
+        order: None,
+        include_rewound: false,
+    };
+    let page = futures_lite::future::block_on(runtime.page(&session, &request)).unwrap();
+    assert!(matches!(
+        page,
+        raep_types::HistoryPageOutcome::Page { items, .. } if items.len() == 1
+    ));
     let outcome = futures_lite::future::block_on(runtime.apply(
         &session,
         serde_json::json!({"sampling": {"temperature": 0.2}}),

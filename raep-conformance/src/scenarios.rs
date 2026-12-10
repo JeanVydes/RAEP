@@ -288,11 +288,20 @@ pub fn run(scenario: &Scenario) -> Result<ScenarioResult, String> {
             }
             Step::HistoryPage => {
                 let session = raep_domain::EntityId::new("session-1").map_err(|e| e.to_string())?;
-                fixture.history_items =
-                    futures_lite_block_on(fixture.runtime.inner.page(&session, None, 10))
-                        .map_err(|error| error.to_string())?
-                        .items
-                        .len();
+                fixture.history_items = match futures_lite_block_on(fixture.runtime.inner.page(
+                    &session,
+                    &raep_types::HistoryPageRequest {
+                        cursor: None,
+                        limit: 10,
+                        max_bytes: None,
+                        order: None,
+                        include_rewound: false,
+                    },
+                )) {
+                    Ok(raep_types::HistoryPageOutcome::Page { items, .. }) => items.len(),
+                    Ok(_) => 0,
+                    Err(error) => return Err(error.to_string()),
+                };
             }
             Step::Expect(id, expectation) => {
                 let holds = match expectation {

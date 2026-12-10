@@ -99,10 +99,24 @@ fn an_exposed_runtime_executes_the_admitted_input() {
             .execution
             .as_ref()
             .expect("the execution capability ran the work")
-            .page(&session, None, 10),
+            .page(
+                &session,
+                &raep_types::HistoryPageRequest {
+                    cursor: None,
+                    limit: 10,
+                    max_bytes: None,
+                    order: None,
+                    include_rewound: false,
+                },
+            ),
     )
     .unwrap();
-    assert!(!page.items.is_empty(), "the runtime recorded the input");
+    match page {
+        raep_types::HistoryPageOutcome::Page { items, .. } => {
+            assert!(!items.is_empty(), "the runtime recorded the input");
+        }
+        other => panic!("expected a page, got {other:?}"),
+    }
 }
 
 #[test]

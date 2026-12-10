@@ -233,9 +233,8 @@ impl HistoryAccess for Absent {
     fn page<'a>(
         &'a self,
         _session: &'a raep_domain::EntityId,
-        _cursor: Option<&'a str>,
-        _limit: usize,
-    ) -> BoxFuture<'a, Result<raep_ports::HistoryPage, Self::Error>> {
+        _request: &'a raep_types::HistoryPageRequest,
+    ) -> BoxFuture<'a, Result<raep_types::HistoryPageOutcome, Self::Error>> {
         Self::unsupported()
     }
 }

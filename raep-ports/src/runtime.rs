@@ -316,39 +316,22 @@ pub trait ExecutionObservationPort {
 }
 
 /// Bounded history retrieval owned by the runtime.
+///
+/// The request and the outcome are the wire profile's own types
+/// ([`raep_types::HistoryPageRequest`], [`raep_types::HistoryPageOutcome`]), so
+/// the runtime cannot silently drop the byte budget, the ordering, the rewound
+/// policy or the typed failure outcomes that a client relies on.
 pub trait HistoryAccess {
     /// Adapter-specific failure.
     type Error: AdapterError;
 
-    /// Reads one page. The cursor is opaque and conveys no authority.
+    /// Reads one page. The cursor is opaque and conveys no authority; the
+    /// adapter binds it to the resource and revision it was issued for.
     fn page<'a>(
         &'a self,
         session: &'a EntityId,
-        cursor: Option<&'a str>,
-        limit: usize,
-    ) -> BoxFuture<'a, Result<HistoryPage, Self::Error>>;
-}
-
-/// One bounded page of runtime history.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct HistoryPage {
-    /// Items in chronological order.
-    pub items: Vec<HistoryEntry>,
-    /// Opaque continuation, absent at the end of history.
-    pub next: Option<String>,
-}
-
-/// One history item as the runtime describes it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct HistoryEntry {
-    /// Stable item identifier.
-    pub id: String,
-    /// Item kind.
-    pub kind: String,
-    /// Bounded content.
-    pub content: Value,
-    /// Creation time in Unix milliseconds.
-    pub created_at: i64,
+        request: &'a raep_types::HistoryPageRequest,
+    ) -> BoxFuture<'a, Result<raep_types::HistoryPageOutcome, Self::Error>>;
 }
 
 /// Reads and changes a session's effective configuration.

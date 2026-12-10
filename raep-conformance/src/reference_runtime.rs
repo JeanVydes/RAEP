@@ -12,8 +12,7 @@
 use raep_domain::{DomainError, EntityId};
 use raep_ports::{
     AdapterError, BoxFuture, Configuration, ConfigurationOutcome, ExecutionControl, ExecutionId,
-    ExecutionObservation, ExecutionObservationPort, HistoryAccess, HistoryEntry, HistoryPage,
-    OutputChannel, SessionAccess,
+    ExecutionObservation, ExecutionObservationPort, HistoryAccess, OutputChannel, SessionAccess,
 };
 use raep_types::{ExecutionLifecycle, ExecutionOutcome, UserInput};
 use serde_json::{json, Value};
@@ -54,7 +53,7 @@ pub enum ScriptedStep {
 /// Deterministic scripted runtime state.
 #[derive(Clone, Debug, Default)]
 pub struct ReferenceRuntime {
-    sessions: BTreeMap<String, Vec<HistoryEntry>>,
+    sessions: BTreeMap<String, Vec<raep_types::PageItem>>,
     executions: BTreeMap<String, Vec<ScriptedStep>>,
     positions: BTreeMap<String, usize>,
     configuration: BTreeMap<String, Value>,
@@ -140,7 +139,7 @@ impl ReferenceRuntime {
     }
 
     /// Returns retained history of a session.
-    pub fn history(&self, session: &EntityId) -> &[HistoryEntry] {
+    pub fn history(&self, session: &EntityId) -> &[raep_types::PageItem] {
         self.sessions
             .get(session.as_str())
             .map_or(&[], Vec::as_slice)
@@ -193,11 +192,12 @@ impl ExecutionControl for ReferenceRuntime {
             self.executions.insert(id.clone(), default_script());
             self.positions.insert(id.clone(), 0);
             let prompt = input.prompt.unwrap_or_default();
-            let item = HistoryEntry {
+            let item = raep_types::PageItem {
                 id: self.allocate("item")?,
                 kind: "message".to_owned(),
                 content: json!({"role": "user", "text": prompt}),
                 created_at: 0,
+                truncated: false,
             };
             self.sessions
                 .entry(session.as_str().to_owned())
@@ -259,26 +259,67 @@ impl HistoryAccess for ReferenceRuntime {
     fn page<'a>(
         &'a self,
         session: &'a EntityId,
-        cursor: Option<&'a str>,
-        limit: usize,
-    ) -> BoxFuture<'a, Result<HistoryPage, Self::Error>> {
+        request: &'a raep_types::HistoryPageRequest,
+    ) -> BoxFuture<'a, Result<raep_types::HistoryPageOutcome, Self::Error>> {
         Box::pin(async move {
+            use raep_types::{Cursor, HistoryPageOutcome};
             let items = self
                 .sessions
                 .get(session.as_str())
                 .cloned()
                 .unwrap_or_default();
-            let start = cursor
-                .and_then(|cursor| cursor.parse::<usize>().ok())
-                .unwrap_or(0)
-                .min(items.len());
-            let end = start
-                .checked_add(limit)
-                .unwrap_or(items.len())
-                .min(items.len());
-            Ok(HistoryPage {
-                items: items[start..end].to_vec(),
-                next: (end < items.len()).then(|| end.to_string()),
+            // A cursor is bound to this resource: the offset is prefixed by the
+            // session it was issued for, so a foreign cursor is never a page.
+            let (bound_session, offset) = match request.cursor.as_ref() {
+                Some(cursor) => match cursor.as_str().rsplit_once(':') {
+                    Some((bound, offset)) => match offset.parse::<usize>() {
+                        Ok(offset) => (Some(bound.to_owned()), offset),
+                        Err(_) => return Ok(HistoryPageOutcome::StaleCursor),
+                    },
+                    None => return Ok(HistoryPageOutcome::StaleCursor),
+                },
+                None => (None, 0),
+            };
+            if let Some(bound) = bound_session {
+                if bound != session.as_str() {
+                    return Ok(HistoryPageOutcome::ForeignCursor);
+                }
+            }
+            let start = offset.min(items.len());
+            let limit = usize::try_from(request.limit).unwrap_or(usize::MAX);
+            let max_bytes = request
+                .max_bytes
+                .and_then(|bytes| usize::try_from(bytes).ok())
+                .unwrap_or(usize::MAX);
+            let end = start.saturating_add(limit).min(items.len());
+            let mut page = Vec::new();
+            let mut bytes = 0usize;
+            for item in items.get(start..end).unwrap_or_default() {
+                let size = serde_json::to_string(item)
+                    .map(|text| text.len())
+                    .unwrap_or(0);
+                let Some(next) = bytes.checked_add(size) else {
+                    break;
+                };
+                if next > max_bytes {
+                    if page.is_empty() {
+                        return Ok(HistoryPageOutcome::ItemTooLarge {
+                            item_id: item.id.clone(),
+                            bytes: size as u64,
+                        });
+                    }
+                    break;
+                }
+                bytes = next;
+                page.push(item.clone());
+            }
+            let next = (start + page.len() < items.len())
+                .then(|| format!("{}:{}", session.as_str(), start + page.len()))
+                .and_then(|cursor| Cursor::new(cursor).ok());
+            Ok(HistoryPageOutcome::Page {
+                items: page,
+                next,
+                revision: None,
             })
         })
     }
