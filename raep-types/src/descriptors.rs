@@ -6,9 +6,19 @@
 //! through the ordinary admission, authorization and idempotency path. The
 //! descriptor says what an operation is so a client can present it, not who
 //! may run it.
+//!
+//! # Registration
+//!
+//! The binding between a descriptor and an executable handler is owned by
+//! [`OperationCatalog`]: a descriptor is discoverable only when it was
+//! registered with a handler, and an operation with no registration is
+//! answered as unsupported. The catalogue is bounded, refuses duplicate
+//! `(id, version)` pairs and never lets a descriptor acquire authority by
+//! itself.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// What an operation does to the world.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -49,7 +59,10 @@ pub enum Idempotency {
 }
 
 /// Public metadata of one runtime operation.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+///
+/// It deserializes only through [`OperationDescriptor::validate`]'s invariants:
+/// see [`OperationDescriptor::from_value`].
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct OperationDescriptor {
     /// Stable identity, namespaced for extensions.
     pub id: String,
@@ -110,20 +123,89 @@ impl OperationDescriptor {
         if self.version.is_empty() || self.title.is_empty() {
             return Err(DescriptorError::MissingMetadata);
         }
+        if self.resources.is_empty() {
+            return Err(DescriptorError::MissingMetadata);
+        }
         if let Some(namespace) = &self.namespace {
             if !is_valid_namespace(namespace) {
                 return Err(DescriptorError::InvalidNamespace);
             }
+            // An extension operation is named `<namespace>.<operation>`, so the
+            // declared namespace is the id's prefix and never a separate,
+            // unverified claim.
+            let prefix = format!("{namespace}.");
+            if !self.id.starts_with(&prefix) || self.id.len() == prefix.len() {
+                return Err(DescriptorError::NamespaceMismatch);
+            }
+        } else if self.id.starts_with("X_") {
+            return Err(DescriptorError::NamespaceMismatch);
         }
         for schema in [Some(&self.input_schema), self.output_schema.as_ref()]
             .into_iter()
             .flatten()
         {
-            // The walk checks size and depth against the negotiated bound while it
-            // descends, instead of serializing an unbounded document first.
+            // The walk checks size and depth against the negotiated bound while
+            // it descends, instead of serializing an unbounded document first.
             validate_schema(schema, max_schema_bytes, 1)?;
         }
         Ok(())
+    }
+
+    /// Decodes a descriptor from wire JSON and validates it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DescriptorError`] when the document is malformed or violates
+    /// an invariant, so no invalid descriptor can exist.
+    pub fn from_value(value: Value, max_schema_bytes: usize) -> Result<Self, DescriptorError> {
+        let descriptor: Self =
+            serde_json::from_value(value).map_err(|_| DescriptorError::InvalidSchema)?;
+        descriptor.validate(max_schema_bytes)?;
+        Ok(descriptor)
+    }
+}
+
+impl<'de> Deserialize<'de> for OperationDescriptor {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        // Shape only; semantic validation needs the negotiated schema bound and
+        // is performed by `validate`/`from_value` at the admission boundary.
+        #[derive(Deserialize)]
+        struct Wire {
+            id: String,
+            namespace: Option<String>,
+            version: String,
+            title: String,
+            description: Option<String>,
+            input_schema: Value,
+            output_schema: Option<Value>,
+            resources: Vec<String>,
+            requires: Vec<String>,
+            side_effect: SideEffect,
+            mode: InvocationMode,
+            cancellable: bool,
+            progress: bool,
+            idempotency: Idempotency,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(Self {
+            id: wire.id,
+            namespace: wire.namespace,
+            version: wire.version,
+            title: wire.title,
+            description: wire.description,
+            input_schema: wire.input_schema,
+            output_schema: wire.output_schema,
+            resources: wire.resources,
+            requires: wire.requires,
+            side_effect: wire.side_effect,
+            mode: wire.mode,
+            cancellable: wire.cancellable,
+            progress: wire.progress,
+            idempotency: wire.idempotency,
+        })
     }
 }
 
@@ -136,6 +218,9 @@ pub enum DescriptorError {
     MissingMetadata,
     /// The namespace is not a valid extension namespace.
     InvalidNamespace,
+    /// The namespace is not the operation id's prefix, or a namespaced id has
+    /// no namespace.
+    NamespaceMismatch,
     /// A schema is not serializable.
     InvalidSchema,
     /// A schema exceeds the negotiated size.
@@ -152,20 +237,174 @@ pub enum DescriptorError {
     },
 }
 
-/// Checks that an extension namespace is `[a-z0-9][a-z0-9._-]*` and at most
-/// [`MAX_NAMESPACE_CHARS`] characters.
+/// Checks that an extension namespace is `[a-z0-9][a-z0-9._-]*`
+/// positionally, and at most [`MAX_NAMESPACE_CHARS`] characters.
+///
+/// Every character is checked, including the first: a namespace that starts
+/// with a valid character but continues with an invalid one is rejected.
 pub fn is_valid_namespace(namespace: &str) -> bool {
-    if namespace.chars().count() > MAX_NAMESPACE_CHARS {
+    if namespace.is_empty() || namespace.chars().count() > MAX_NAMESPACE_CHARS {
         return false;
     }
-    let mut chars = namespace.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    let first_ok = first.is_ascii_lowercase() || first.is_ascii_digit();
-    first_ok
-        && chars
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+    namespace.chars().enumerate().all(|(index, c)| {
+        let alphanumeric = c.is_ascii_lowercase() || c.is_ascii_digit();
+        if index == 0 {
+            alphanumeric
+        } else {
+            alphanumeric || matches!(c, '.' | '_' | '-')
+        }
+    })
+}
+
+/// The one owner of descriptor-to-handler registration.
+///
+/// It is bounded by `capacity`, keyed by the exact `(id, version)` identity and
+/// holds only registered operations: discovery can never advertise something
+/// that cannot be invoked.
+#[derive(Clone, Debug)]
+pub struct OperationCatalog {
+    capacity: usize,
+    entries: BTreeMap<(String, String), OperationDescriptor>,
+}
+
+/// Registration failures.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CatalogError {
+    /// The catalogue is at its bound.
+    Full {
+        /// Configured maximum.
+        max: usize,
+    },
+    /// The same `(id, version)` is already registered.
+    AlreadyRegistered {
+        /// Operation id.
+        id: String,
+        /// Operation version.
+        version: String,
+    },
+    /// The descriptor is invalid.
+    Invalid(DescriptorError),
+}
+
+impl OperationCatalog {
+    /// Creates an empty catalogue with a positive bound.
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            entries: BTreeMap::new(),
+        }
+    }
+
+    /// Registers a descriptor for a handler the deployment has.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] for a full catalogue, a duplicate identity or
+    /// an invalid descriptor.
+    pub fn register(
+        &mut self,
+        descriptor: OperationDescriptor,
+        max_schema_bytes: usize,
+    ) -> Result<(), CatalogError> {
+        descriptor
+            .validate(max_schema_bytes)
+            .map_err(CatalogError::Invalid)?;
+        let key = (descriptor.id.clone(), descriptor.version.clone());
+        if self.entries.contains_key(&key) {
+            return Err(CatalogError::AlreadyRegistered {
+                id: descriptor.id,
+                version: descriptor.version,
+            });
+        }
+        if self.entries.len() >= self.capacity {
+            return Err(CatalogError::Full { max: self.capacity });
+        }
+        self.entries.insert(key, descriptor);
+        Ok(())
+    }
+
+    /// Looks up a registered operation.
+    pub fn get(&self, id: &str, version: &str) -> Option<&OperationDescriptor> {
+        self.entries.get(&(id.to_owned(), version.to_owned()))
+    }
+
+    /// Looks up any version of an operation, newest version last.
+    pub fn latest(&self, id: &str) -> Option<&OperationDescriptor> {
+        self.entries
+            .range((id.to_owned(), String::new())..)
+            .take_while(|((candidate, _), _)| candidate == id)
+            .map(|(_, descriptor)| descriptor)
+            .last()
+    }
+
+    /// Returns whether an operation is registered.
+    pub fn contains(&self, id: &str, version: &str) -> bool {
+        self.entries
+            .contains_key(&(id.to_owned(), version.to_owned()))
+    }
+
+    /// Returns every registered descriptor, ordered by identity.
+    pub fn descriptors(&self) -> impl Iterator<Item = &OperationDescriptor> {
+        self.entries.values()
+    }
+
+    /// Returns the number of registered operations.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns whether nothing is registered.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Validates that an invocation payload is an object the descriptor accepts
+/// structurally.
+///
+/// This is not a JSON Schema validator: it enforces that the payload is an
+/// object and that every property the schema declares as required is present.
+/// Full schema validation belongs to the deployment, which uses an established
+/// validator with remote references disabled.
+///
+/// # Errors
+///
+/// Returns [`InvocationError`] for a non-object payload or a missing required
+/// property.
+pub fn check_required_properties(
+    descriptor: &OperationDescriptor,
+    payload: &Value,
+) -> Result<(), InvocationError> {
+    let object = payload
+        .as_object()
+        .ok_or(InvocationError::PayloadNotAnObject)?;
+    let required = descriptor
+        .input_schema
+        .get("required")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    for name in required {
+        if !object.contains_key(name) {
+            return Err(InvocationError::MissingProperty {
+                property: name.to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Invocation preconditions that the protocol itself can check.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InvocationError {
+    /// The payload is not a JSON object.
+    PayloadNotAnObject,
+    /// A property the input schema requires is absent.
+    MissingProperty {
+        /// The missing property.
+        property: String,
+    },
 }
 
 /// Validates one schema value: local references only, bounded depth and

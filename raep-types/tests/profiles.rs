@@ -651,3 +651,114 @@ fn usage_never_represents_missing_values_as_zero() {
     assert_eq!(encoded["input_tokens"]["value"], 0);
     assert_eq!(encoded["input_tokens"]["source"], "provider");
 }
+
+#[test]
+fn an_extension_namespace_must_prefix_its_operation_id() {
+    use raep_types::{DescriptorError, Idempotency, InvocationMode, SideEffect};
+    use raep_types::{OperationDescriptor, MAX_SCHEMA_BYTES};
+    let descriptor = OperationDescriptor {
+        id: "acme.echo".to_owned(),
+        namespace: Some("acme".to_owned()),
+        version: "1".to_owned(),
+        title: "Echo".to_owned(),
+        description: None,
+        input_schema: serde_json::json!({"type": "object"}),
+        output_schema: None,
+        resources: vec!["session".to_owned()],
+        requires: Vec::new(),
+        side_effect: SideEffect::ReadOnly,
+        mode: InvocationMode::Immediate,
+        cancellable: false,
+        progress: false,
+        idempotency: Idempotency::Natural,
+    };
+    descriptor.validate(MAX_SCHEMA_BYTES).unwrap();
+
+    // A namespace that is not the id's prefix is a lie about ownership.
+    let mut mismatched = descriptor.clone();
+    mismatched.namespace = Some("other".to_owned());
+    assert_eq!(
+        mismatched.validate(MAX_SCHEMA_BYTES),
+        Err(DescriptorError::NamespaceMismatch)
+    );
+
+    // A namespaced id with no declared namespace is equally inconsistent.
+    let mut unnamed = descriptor.clone();
+    unnamed.namespace = None;
+    unnamed.id = "X_acme_echo".to_owned();
+    assert_eq!(
+        unnamed.validate(MAX_SCHEMA_BYTES),
+        Err(DescriptorError::NamespaceMismatch)
+    );
+}
+
+#[test]
+fn a_descriptor_is_discoverable_only_when_it_is_registered() {
+    use raep_types::{CatalogError, OperationCatalog, OperationDescriptor, MAX_SCHEMA_BYTES};
+    use raep_types::{Idempotency, InvocationMode, SideEffect};
+    let descriptor = OperationDescriptor {
+        id: "acme.echo".to_owned(),
+        namespace: Some("acme".to_owned()),
+        version: "1".to_owned(),
+        title: "Echo".to_owned(),
+        description: None,
+        input_schema: serde_json::json!({"type": "object", "required": ["text"]}),
+        output_schema: None,
+        resources: vec!["session".to_owned()],
+        requires: Vec::new(),
+        side_effect: SideEffect::ReadOnly,
+        mode: InvocationMode::Immediate,
+        cancellable: false,
+        progress: false,
+        idempotency: Idempotency::Natural,
+    };
+    let mut catalog = OperationCatalog::new(1);
+    assert!(catalog.latest("acme.echo").is_none());
+    catalog
+        .register(descriptor.clone(), MAX_SCHEMA_BYTES)
+        .unwrap();
+    assert!(catalog.contains("acme.echo", "1"));
+    assert_eq!(
+        catalog.register(descriptor, MAX_SCHEMA_BYTES),
+        Err(CatalogError::AlreadyRegistered {
+            id: "acme.echo".to_owned(),
+            version: "1".to_owned()
+        })
+    );
+}
+
+#[test]
+fn an_invocation_payload_must_carry_the_required_properties() {
+    use raep_types::{
+        check_required_properties, InvocationError, OperationDescriptor, MAX_SCHEMA_BYTES,
+    };
+    use raep_types::{Idempotency, InvocationMode, SideEffect};
+    let descriptor = OperationDescriptor {
+        id: "acme.echo".to_owned(),
+        namespace: Some("acme".to_owned()),
+        version: "1".to_owned(),
+        title: "Echo".to_owned(),
+        description: None,
+        input_schema: serde_json::json!({"type": "object", "required": ["text"]}),
+        output_schema: None,
+        resources: vec!["session".to_owned()],
+        requires: Vec::new(),
+        side_effect: SideEffect::ReadOnly,
+        mode: InvocationMode::Immediate,
+        cancellable: false,
+        progress: false,
+        idempotency: Idempotency::Natural,
+    };
+    descriptor.validate(MAX_SCHEMA_BYTES).unwrap();
+    check_required_properties(&descriptor, &serde_json::json!({"text": "hi"})).unwrap();
+    assert_eq!(
+        check_required_properties(&descriptor, &serde_json::json!({})),
+        Err(InvocationError::MissingProperty {
+            property: "text".to_owned()
+        })
+    );
+    assert_eq!(
+        check_required_properties(&descriptor, &serde_json::json!("not an object")),
+        Err(InvocationError::PayloadNotAnObject)
+    );
+}
