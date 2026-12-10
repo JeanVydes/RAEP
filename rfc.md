@@ -1,10 +1,16 @@
 # RFC: Remote Agent Execution Protocol (RAEP)
 
-**Status:** Draft\
+**Status:** Draft, provisional\
 **Document version:** 0.1.0\
-**Wire version:** `1.0`\
+**Wire version:** `1.0` (provisional)\
 **Date:** October 2026\
 **Schema dialect:** `https://json-schema.org/draft/2020-12/schema`
+
+> **Stability.** Wire version `1.0` is **provisional**. Section 26.1 defines when it
+> becomes stable: the conformance suite must pass in at least two independent
+> server implementations and two independent client implementations. That
+> criterion is **not met**; this repository contains one Rust reference
+> implementation. Nothing in this document should be read as claiming otherwise.
 
 ---
 
@@ -12,10 +18,10 @@
 
 The **Remote Agent Execution Protocol (RAEP)** is a Layer 7, event-driven protocol. It runs over WebSockets (`wss://`) and, as an alternative binding, over HTTP Server-Sent Events (Section 4.5). It defines the interface between a stateless client (UI or CLI) and a **Remote Agent Execution Service** (the *server*).
 
-The server owns session state, context and history storage, authentication to and consumption of LLM providers, and isolated execution of tools and background jobs.
+The server exposes a runtime's sessions, executions, history and capabilities for remote observation and control, and enforces the protocol's authentication, authorization, admission, ordering and delivery semantics. **How an agent thinks, selects tools, delegates work, compacts context or chooses a model is runtime policy, not protocol:** RAEP standardizes how those capabilities are exposed, negotiated and observed, never which ones a runtime must have. A runtime may be model-backed, deterministic, a workflow engine, a multi-agent organization or an application-specific state machine.
 
-**In scope:** message formats, ordering and delivery semantics, lifecycles, errors, security requirements.\
-**Out of scope:** the provider API, tool implementations, sandbox technology, agent prompt design, UI behaviour.
+**In scope:** message formats, ordering and delivery semantics, lifecycles, errors, security requirements, capability negotiation, and the mechanisms through which runtime-defined operations are discovered and invoked.\
+**Out of scope:** the provider API, tool implementations, sandbox technology, agent prompt design, context-compaction algorithms, orchestration policy, UI behaviour.
 
 ### 1.1 Vendor Neutrality
 
@@ -39,8 +45,9 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be interpreted a
 | Client | The consumer of the protocol: a UI, CLI, service or another agent. It holds no authoritative remote state but MAY cache observations, cursors and drafts (Section 52). |
 | Server | The Remote Agent Execution Service. |
 | Session | A logical interaction resource exposed by the server: context, history, configuration, associated executions and, where the runtime supports them, participants, artifacts and relationships. A session is not required for every execution. |
-| Turn | One unit of agent work, from an input (or system trigger) to a terminal state. |
+| Turn | One conventional input-to-terminal interaction of a model-backed runtime. It is a profile concept (Sections 12 and 30), not the universal execution primitive: an execution may be a workflow, a job, a tool call, a remote task or a long computation. |
 | Tool call | One tool invocation made by the model within a turn. |
+| Execution | One unit of work controlled and observed through the protocol, whatever its nature: a turn, a workflow, a job, a tool call, a remote task or a computation. The runtime owns its lifecycle; RAEP observes and controls it. |
 | Job | A detached background process started by a tool; it outlives its turn. |
 | Delta | An incremental fragment of streamed output. |
 | Sandbox | The isolated environment (process, container or microVM) in which tools and jobs run. |
