@@ -11,7 +11,9 @@
 
 use raep_types::Envelope;
 use serde_json::Value;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, VecDeque};
+use std::hash::{Hash, Hasher};
 
 /// Errors raised by client-side delivery handling.
 #[derive(Debug, thiserror::Error, Eq, PartialEq)]
@@ -43,6 +45,12 @@ pub enum ClientError {
     /// from a snapshot instead of reusing a generation.
     #[error("the stream generation counter is exhausted")]
     GenerationExhausted,
+    /// Every correlation slot is occupied by an unanswered request.
+    #[error("all {capacity} pending request slots are in use")]
+    CorrelationFull {
+        /// The configured bound.
+        capacity: usize,
+    },
 }
 
 /// What a client should do with one inbound frame.
@@ -58,11 +66,20 @@ pub enum Delivery {
         /// Its sequence.
         sequence: u64,
     },
+    /// Its sequence is older than the deduplication window, so the client
+    /// cannot tell whether it was seen. It is not delivered.
+    Expired {
+        /// Its sequence.
+        sequence: u64,
+    },
     /// It belongs to a replaced stream generation; ignore it.
     StaleGeneration {
         /// The frame's generation.
         generation: u64,
     },
+    /// It carries no sequence (connection-level frames such as `HELLO` or
+    /// `ERROR`). It is not part of the ordered stream and is never a gap.
+    Unsequenced,
     /// The stream has a hole; resume from the returned cursor.
     Gap {
         /// Last coherently held sequence.
@@ -77,7 +94,7 @@ pub enum Delivery {
 pub struct StreamTracker {
     generation: u64,
     last: u64,
-    seen: BTreeSet<u64>,
+    seen: BTreeMap<u64, u64>,
     order: VecDeque<u64>,
     capacity: usize,
 }
@@ -96,28 +113,41 @@ impl StreamTracker {
         Ok(Self {
             generation: 0,
             last,
-            seen: BTreeSet::new(),
+            seen: BTreeMap::new(),
             order: VecDeque::new(),
             capacity,
         })
     }
 
-    /// Accepts a frame into the projection.
+    /// Accepts a frame that belongs to `generation` into the projection.
+    ///
+    /// A frame from a superseded generation is rejected as
+    /// [`Delivery::StaleGeneration`] and never advances the cursor or the
+    /// deduplication state. A frame without a sequence is
+    /// [`Delivery::Unsequenced`].
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::ConflictingDuplicate`] when a sequence is
-    /// redelivered with different content.
-    pub fn accept(&mut self, frame: &Envelope<Value>) -> Result<Delivery, ClientError> {
+    /// Returns [`ClientError::ConflictingDuplicate`] when a sequence inside
+    /// the deduplication window is redelivered with different content.
+    pub fn accept(
+        &mut self,
+        frame: &Envelope<Value>,
+        generation: u64,
+    ) -> Result<Delivery, ClientError> {
+        if generation != self.generation {
+            return Ok(Delivery::StaleGeneration { generation });
+        }
         let Some(sequence) = frame.seq else {
-            return Ok(Delivery::Gap {
-                resume_from: self.last,
-                next: self.last,
-            });
+            return Ok(Delivery::Unsequenced);
         };
+        let digest = content_digest(frame);
         if sequence <= self.last {
-            self.remember(sequence);
-            return Ok(Delivery::Duplicate { sequence });
+            return match self.seen.get(&sequence) {
+                Some(seen) if *seen == digest => Ok(Delivery::Duplicate { sequence }),
+                Some(_) => Err(ClientError::ConflictingDuplicate { sequence }),
+                None => Ok(Delivery::Expired { sequence }),
+            };
         }
         let expected = self.last.checked_add(1);
         if expected != Some(sequence) {
@@ -127,12 +157,12 @@ impl StreamTracker {
             });
         }
         self.last = sequence;
-        self.remember(sequence);
+        self.remember(sequence, digest);
         Ok(Delivery::Deliver { sequence })
     }
 
-    fn remember(&mut self, sequence: u64) {
-        if self.seen.insert(sequence) {
+    fn remember(&mut self, sequence: u64, digest: u64) {
+        if self.seen.insert(sequence, digest).is_none() {
             self.order.push_back(sequence);
         }
         while self.order.len() > self.capacity {
@@ -156,6 +186,10 @@ impl StreamTracker {
     ///
     /// The cursor is kept: the next frame must continue the sequence or the
     /// client detects a gap and reloads.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError::GenerationExhausted`] when the counter overflows.
     pub fn replace_stream(&mut self) -> Result<(), ClientError> {
         self.generation = self
             .generation
@@ -170,6 +204,27 @@ impl StreamTracker {
     pub fn retained(&self) -> usize {
         self.seen.len()
     }
+}
+
+/// Stable content digest of one envelope.
+///
+/// The digest covers the serialized envelope, sequence and payload included,
+/// so two frames with the same sequence but different content never collapse
+/// into an ordinary duplicate, while an exact redelivery always does. It is
+/// compared only inside one client's deduplication window, never persisted or
+/// shared across builds.
+fn content_digest(frame: &Envelope<Value>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    match serde_json::to_string(frame) {
+        Ok(serialized) => serialized.hash(&mut hasher),
+        // An unrepresentable envelope still gets a stable digest from its
+        // identifying fields, so it can never be mistaken for another frame.
+        Err(_) => {
+            frame.id.as_str().hash(&mut hasher);
+            frame.seq.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 /// What a reconnect needs from the server.

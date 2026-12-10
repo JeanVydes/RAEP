@@ -3,11 +3,15 @@
 //! Request correlation.
 //!
 //! Every request the client sends has an envelope id; a server answer refers
-//! to it with `ref`. Correlation is bounded: a client that never receives an
-//! answer forgets the oldest pending request instead of growing forever.
+//! to it with `ref`. Correlation is bounded: when every slot is occupied, a
+//! new request is refused with [`ClientError::CorrelationFull`] instead of
+//! silently forgetting an outstanding one. A caller that abandons a request
+//! (cancellation, timeout, failed send) releases its slot with
+//! [`Correlation::forget`].
 
+use crate::ClientError;
 use raep_types::FrameId;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeSet;
 
 /// The outcome of matching one inbound frame.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -32,8 +36,7 @@ pub enum Correlated {
 #[derive(Clone, Debug)]
 pub struct Correlation {
     capacity: usize,
-    pending: BTreeMap<FrameId, ()>,
-    order: VecDeque<FrameId>,
+    pending: BTreeSet<FrameId>,
 }
 
 impl Correlation {
@@ -41,33 +44,50 @@ impl Correlation {
     ///
     /// # Errors
     ///
-    /// Returns an error for zero capacity.
-    pub fn new(capacity: usize) -> Result<Self, crate::ClientError> {
+    /// Returns [`ClientError::InvalidCapacity`] for zero capacity.
+    pub fn new(capacity: usize) -> Result<Self, ClientError> {
         if capacity == 0 {
-            return Err(crate::ClientError::InvalidCapacity);
+            return Err(ClientError::InvalidCapacity);
         }
         Ok(Self {
             capacity,
-            pending: BTreeMap::new(),
-            order: VecDeque::new(),
+            pending: BTreeSet::new(),
         })
     }
 
     /// Records a request the client just sent.
     ///
-    /// When full, the oldest pending request is forgotten.
-    pub fn track(&mut self, id: FrameId) {
-        if self.pending.insert(id.clone(), ()).is_none() {
-            self.order.push_back(id);
+    /// Tracking an already pending id is a no-op: one request occupies one
+    /// slot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError::CorrelationFull`] when every slot is occupied.
+    /// The caller must first resolve or [`Correlation::forget`] a request; no
+    /// pending request is evicted to make room.
+    pub fn track(&mut self, id: FrameId) -> Result<(), ClientError> {
+        if self.pending.contains(&id) {
+            return Ok(());
         }
-        while self.pending.len() > self.capacity {
-            if let Some(oldest) = self.order.pop_front() {
-                self.pending.remove(&oldest);
-            }
+        if self.pending.len() >= self.capacity {
+            return Err(ClientError::CorrelationFull {
+                capacity: self.capacity,
+            });
         }
+        self.pending.insert(id);
+        Ok(())
     }
 
-    /// Matches an inbound frame against the pending requests.
+    /// Releases one pending request without an answer.
+    ///
+    /// Returns whether it was pending. Used when a request is abandoned, or
+    /// when the carrier refused the frame after it was tracked.
+    pub fn forget(&mut self, id: &FrameId) -> bool {
+        self.pending.remove(id)
+    }
+
+    /// Matches an inbound frame against the pending requests, resolving the
+    /// request it answers.
     pub fn observe<F: FnOnce() -> FrameId>(
         &mut self,
         reference: Option<&FrameId>,
@@ -76,8 +96,7 @@ impl Correlation {
         match reference {
             None => Correlated::Event,
             Some(reference) => {
-                if self.pending.remove(reference).is_some() {
-                    self.order.retain(|id| id != reference);
+                if self.pending.remove(reference) {
                     Correlated::Answer {
                         request: reference.clone(),
                         answer: own_id(),

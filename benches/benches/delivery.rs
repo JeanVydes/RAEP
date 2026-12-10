@@ -95,7 +95,12 @@ fn client_delivery(criterion: &mut Criterion) {
     criterion.bench_function("client/deliver", |bencher| {
         bencher.iter(|| {
             sequence += 1;
-            black_box(tracker.accept(&frame(Some(sequence))).expect("contiguous"));
+            let generation = tracker.generation();
+            black_box(
+                tracker
+                    .accept(&frame(Some(sequence)), generation)
+                    .expect("contiguous"),
+            );
         });
     });
 }
