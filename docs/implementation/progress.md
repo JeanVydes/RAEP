@@ -49,6 +49,19 @@ registry names changed additively.
 - `raep_core::IdempotencyCache` (replaced by `IdempotencyRegistry`).
 - The connection-scoped `ProtocolServer` with the global `Arc<Mutex<_>>`.
 
+### Checkpoint 2 - runtime composition, extension admission, MSRV evidence
+
+- Added `raep-server::runtime::RuntimeCapabilities` (optional capabilities,
+  explicit unsupported outcome) with an integration test.
+- Added relationship/grant primitives and an extension-admission scenario.
+- MSRV: declared `rust-version` corrected from the untruthful `1.82` to the
+  verified `1.89` (locked `uuid` 1.29 requires it); `cargo +1.89.0 check`
+  passes. A borrow pattern in `IdempotencyRegistry` that only newer compilers
+  accepted was rewritten to be valid on both.
+- Environment note: `/tmp` is a full 7.7 GiB tmpfs shared with other projects,
+  so builds run with `TMPDIR=~/.cache/raep-tmp`; `cargo clean` was run on
+  request.
+
 ### Verification
 
 - `cargo fmt --all -- --check`: pass.
