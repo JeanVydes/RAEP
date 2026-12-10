@@ -99,15 +99,49 @@ impl std::error::Error for RuntimeError {}
 
 impl RuntimeError {
     /// Returns whether the caller may retry the same operation.
+    ///
+    /// This is deliberately narrower than "something failed": an unknown
+    /// outcome is *not* retryable, because repeating a call whose effects may
+    /// already have happened can duplicate them. Use [`Self::recovery`] to see
+    /// the distinct action instead.
     pub fn is_retryable(&self) -> bool {
         matches!(
             self,
             Self::Failed {
                 retryable: true,
                 ..
-            } | Self::OutcomeUnknown { .. }
+            }
         )
     }
+
+    /// Returns the action a caller may safely take next.
+    pub fn recovery(&self) -> Recovery {
+        match self {
+            Self::Failed {
+                retryable: true, ..
+            } => Recovery::Retry,
+            Self::Failed {
+                retryable: false, ..
+            } => Recovery::DoNotRetry,
+            Self::OutcomeUnknown { .. } => Recovery::Reconcile,
+            Self::Unsupported
+            | Self::InvalidIdentifier
+            | Self::NotFound
+            | Self::Conflict { .. }
+            | Self::Denied { .. } => Recovery::DoNotRetry,
+        }
+    }
+}
+
+/// What a caller may do after a runtime error.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Recovery {
+    /// The same call may be retried (transport or transient backend).
+    Retry,
+    /// The outcome is unknown: look it up before deciding anything.
+    Reconcile,
+    /// Retrying cannot help and the call must not be repeated.
+    DoNotRetry,
 }
 
 /// What the runtime accepts as input for a session.

@@ -210,12 +210,23 @@ fn an_agent_descriptor_is_optional_beyond_its_identity() {
 
 #[test]
 fn runtime_errors_distinguish_retryable_failures_from_unknown_outcomes() {
-    assert!(!raep_ports::RuntimeError::Unsupported.is_retryable());
-    assert!(raep_ports::RuntimeError::OutcomeUnknown {
-        message: "connection lost".to_owned()
-    }
-    .is_retryable());
-    assert!(!raep_ports::RuntimeError::Conflict {
+    use raep_ports::{Recovery, RuntimeError};
+    assert!(!RuntimeError::Unsupported.is_retryable());
+    assert_eq!(RuntimeError::Unsupported.recovery(), Recovery::DoNotRetry);
+    // An unknown outcome is never retried blindly: its effects may already
+    // have happened. The caller reconciles first.
+    let unknown = RuntimeError::OutcomeUnknown {
+        message: "connection lost".to_owned(),
+    };
+    assert!(!unknown.is_retryable());
+    assert_eq!(unknown.recovery(), Recovery::Reconcile);
+    let transient = RuntimeError::Failed {
+        message: "backend hiccup".to_owned(),
+        retryable: true,
+    };
+    assert!(transient.is_retryable());
+    assert_eq!(transient.recovery(), Recovery::Retry);
+    assert!(!RuntimeError::Conflict {
         reason: "turn active".to_owned()
     }
     .is_retryable());
