@@ -306,7 +306,7 @@ pub fn run(scenario: &Scenario) -> Result<ScenarioResult, String> {
                     Expectation::Replayed => fixture.last_decision == Some(DecisionMarker::Replay),
                     Expectation::Observed(shape) => matches!(
                         (&fixture.observed, shape),
-                        (Some(ExecutionObservation::State { .. }), &"state")
+                        (Some(ExecutionObservation::Lifecycle(_)), &"state")
                             | (Some(ExecutionObservation::Notice { .. }), &"tool")
                             | (Some(ExecutionObservation::Delta { .. }), &"delta")
                             | (Some(ExecutionObservation::Settled { .. }), &"settled")

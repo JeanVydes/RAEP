@@ -10,7 +10,9 @@
 
 use crate::{AdapterError, BoxFuture};
 use raep_domain::EntityId;
-use raep_types::{CancelTurn, JobState, OutputChunk, UserInput};
+use raep_types::{
+    ActivitySet, CancelTurn, ExecutionLifecycle, ExecutionOutcome, JobState, OutputChunk, UserInput,
+};
 use serde_json::Value;
 use std::fmt;
 
@@ -200,19 +202,28 @@ pub trait ExecutionControl {
 }
 
 /// One observable execution event, already projected to the wire shape.
+///
+/// Known protocol semantics stay typed: the lifecycle is the authoritative
+/// [`ExecutionLifecycle`], and terminality is derived from it, never supplied
+/// by the runtime as an independent flag. Open extension boundaries keep an
+/// unknown state as an explicit opaque value that can never acquire
+/// authority.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExecutionObservation {
-    /// A lifecycle state changed.
-    State {
-        /// Wire state name.
+    /// The authoritative lifecycle changed.
+    Lifecycle(ExecutionLifecycle),
+    /// A lifecycle state the protocol does not classify, forwarded opaquely.
+    /// It never settles or reopens an execution.
+    UnknownState {
+        /// Runtime-supplied state name.
         state: String,
-        /// Whether this state is terminal.
-        terminal: bool,
     },
-    /// Incremental output.
+    /// The set of activities in progress changed.
+    Activities(ActivitySet),
+    /// Incremental output on a known channel.
     Delta {
-        /// Output channel, for example `text` or `reasoning`.
-        channel: String,
+        /// Output channel.
+        channel: OutputChannel,
         /// Fragment.
         delta: String,
         /// Per-channel index.
@@ -222,14 +233,39 @@ pub enum ExecutionObservation {
     Notice {
         /// Standard or namespaced frame type.
         frame_type: String,
-        /// Bounded payload.
+        /// Bounded payload; the transport frame limit bounds it.
         payload: Value,
     },
-    /// The execution settled.
-    Settled {
-        /// Final state name.
-        state: String,
-    },
+    /// The execution settled with a typed outcome.
+    Settled(ExecutionOutcome),
+}
+
+/// A known output channel.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OutputChannel {
+    /// Answer text.
+    Text,
+    /// Reasoning text.
+    Reasoning,
+    /// A runtime-defined channel.
+    Custom(String),
+}
+
+impl ExecutionObservation {
+    /// Returns whether this observation is terminal.
+    ///
+    /// Only the authoritative lifecycle and a typed settlement are terminal:
+    /// an opaque unknown state never is.
+    pub fn is_terminal(&self) -> bool {
+        match self {
+            Self::Lifecycle(lifecycle) => lifecycle.is_settled(),
+            Self::Settled(_) => true,
+            Self::UnknownState { .. }
+            | Self::Activities(_)
+            | Self::Delta { .. }
+            | Self::Notice { .. } => false,
+        }
+    }
 }
 
 /// Follows an execution's event stream.

@@ -13,9 +13,9 @@ use raep_domain::{DomainError, EntityId};
 use raep_ports::{
     AdapterError, BoxFuture, Configuration, ConfigurationOutcome, ExecutionControl, ExecutionId,
     ExecutionObservation, ExecutionObservationPort, HistoryAccess, HistoryEntry, HistoryPage,
-    SessionAccess,
+    OutputChannel, SessionAccess,
 };
-use raep_types::UserInput;
+use raep_types::{ExecutionLifecycle, ExecutionOutcome, UserInput};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -64,17 +64,24 @@ pub struct ReferenceRuntime {
 /// Projects one scripted step onto the wire-shaped observation.
 fn project(step: ScriptedStep, index: u64) -> ExecutionObservation {
     match step {
-        ScriptedStep::State(state) => ExecutionObservation::State {
-            state,
-            terminal: false,
+        ScriptedStep::State(state) => match state.as_str() {
+            "ACTIVE" => ExecutionObservation::Lifecycle(ExecutionLifecycle::Active),
+            "QUEUED" => {
+                ExecutionObservation::Lifecycle(ExecutionLifecycle::Queued { position: None })
+            }
+            "ADMITTED" => ExecutionObservation::Lifecycle(ExecutionLifecycle::Admitted),
+            "CANCELLING" => ExecutionObservation::Lifecycle(ExecutionLifecycle::Cancelling),
+            other => ExecutionObservation::UnknownState {
+                state: other.to_owned(),
+            },
         },
         ScriptedStep::Text(delta) => ExecutionObservation::Delta {
-            channel: "text".to_owned(),
+            channel: OutputChannel::Text,
             delta,
             index,
         },
         ScriptedStep::Reasoning(delta) => ExecutionObservation::Delta {
-            channel: "reasoning".to_owned(),
+            channel: OutputChannel::Reasoning,
             delta,
             index,
         },
@@ -82,7 +89,20 @@ fn project(step: ScriptedStep, index: u64) -> ExecutionObservation {
             frame_type: "TOOL_CALL_STARTED".to_owned(),
             payload: json!({"tool_name": name, "arguments": arguments}),
         },
-        ScriptedStep::Settled(state) => ExecutionObservation::Settled { state },
+        ScriptedStep::Settled(state) => ExecutionObservation::Settled(match state.as_str() {
+            "cancelled" => ExecutionOutcome::Cancelled { acknowledged: true },
+            "failed" => ExecutionOutcome::Failed {
+                code: "REFERENCE_FAILED".to_owned(),
+                message: "the reference runtime failed the execution".to_owned(),
+                retryable: false,
+            },
+            "indeterminate" => ExecutionOutcome::Indeterminate {
+                reason: "the reference runtime cannot classify the end".to_owned(),
+            },
+            other => ExecutionOutcome::Completed {
+                stop_reason: Some(other.to_owned()),
+            },
+        }),
     }
 }
 

@@ -220,3 +220,35 @@ fn runtime_errors_distinguish_retryable_failures_from_unknown_outcomes() {
     }
     .is_retryable());
 }
+
+#[test]
+fn only_authoritative_lifecycle_observations_are_terminal() {
+    use raep_ports::{ExecutionObservation, OutputChannel};
+    use raep_types::{ExecutionLifecycle, ExecutionOutcome};
+
+    let active = ExecutionObservation::Lifecycle(ExecutionLifecycle::Active);
+    assert!(!active.is_terminal());
+
+    let settled = ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {
+        outcome: ExecutionOutcome::Completed { stop_reason: None },
+    });
+    assert!(settled.is_terminal());
+
+    // An opaque runtime state never acquires terminal authority.
+    let unknown = ExecutionObservation::UnknownState {
+        state: "COMPLETED".to_owned(),
+    };
+    assert!(!unknown.is_terminal());
+
+    let typed = ExecutionObservation::Settled(ExecutionOutcome::Indeterminate {
+        reason: "crash".to_owned(),
+    });
+    assert!(typed.is_terminal());
+
+    let delta = ExecutionObservation::Delta {
+        channel: OutputChannel::Text,
+        delta: "x".to_owned(),
+        index: 0,
+    };
+    assert!(!delta.is_terminal());
+}
