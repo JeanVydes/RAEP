@@ -60,6 +60,21 @@ pub enum DeliveryError {
     /// The admission generation counter is exhausted.
     #[error("the admission generation counter is exhausted")]
     GenerationExhausted,
+    /// The sequence space has no value left to allocate.
+    ///
+    /// It is distinct from [`Self::NonContiguous`]: exhaustion is the end of
+    /// the `u64` sequence space, not a hole in the stream.
+    #[error("the sequence space is exhausted")]
+    SequenceExhausted,
+    /// The idempotency registry is full of unsettled operations.
+    ///
+    /// Admission never exceeds the configured capacity: when no retained
+    /// operation can be evicted safely, the new operation is refused.
+    #[error("admission is saturated: all {capacity} retained operations are unsettled")]
+    AdmissionSaturated {
+        /// Configured registry capacity.
+        capacity: usize,
+    },
     /// More consumers than the configured bound tried to track the stream.
     #[error("at most {max} consumers can track one replay window")]
     ConsumerLimit {

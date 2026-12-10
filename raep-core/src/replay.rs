@@ -3,6 +3,9 @@
 use crate::DeliveryError;
 use std::collections::{BTreeMap, VecDeque};
 
+/// Default bound on tracked consumers when a caller does not state one.
+const DEFAULT_MAX_CONSUMERS: usize = 64;
+
 /// A bounded, ordered window of sequenced items with per-consumer retention.
 ///
 /// The window owns three separate facts and never conflates them:
@@ -40,10 +43,13 @@ impl<T> ReplayWindow<T> {
     ///
     /// Returns [`DeliveryError::InvalidCapacity`] for a zero capacity.
     pub fn new(capacity: usize) -> Result<Self, DeliveryError> {
-        Self::with_consumer_limit(capacity, 64)
+        Self::with_consumer_limit(capacity, DEFAULT_MAX_CONSUMERS)
     }
 
     /// Creates a window with an explicit bound on tracked consumers.
+    ///
+    /// A bound of zero is raised to one: a window that can track no consumer
+    /// would make every registration fail.
     ///
     /// # Errors
     ///
@@ -67,13 +73,31 @@ impl<T> ReplayWindow<T> {
     /// Creates a window for a stream that already reached a high-water mark.
     ///
     /// The first appended item must be `high_water + 1`, so a restarted
-    /// process neither reissues nor skips sequences.
+    /// process neither reissues nor skips sequences. The consumer bound is
+    /// the default of [`Self::new`].
     ///
     /// # Errors
     ///
     /// Returns [`DeliveryError::InvalidCapacity`] for a zero capacity.
     pub fn resume_at(capacity: usize, high_water: u64) -> Result<Self, DeliveryError> {
-        let mut window = Self::new(capacity)?;
+        Self::resume_at_with_consumer_limit(capacity, DEFAULT_MAX_CONSUMERS, high_water)
+    }
+
+    /// Creates a window for a stream that already reached a high-water mark,
+    /// with an explicit bound on tracked consumers.
+    ///
+    /// Use this when a restarted process must keep the consumer bound it was
+    /// configured with instead of the default.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeliveryError::InvalidCapacity`] for a zero capacity.
+    pub fn resume_at_with_consumer_limit(
+        capacity: usize,
+        max_consumers: usize,
+        high_water: u64,
+    ) -> Result<Self, DeliveryError> {
+        let mut window = Self::with_consumer_limit(capacity, max_consumers)?;
         window.newest = high_water;
         Ok(window)
     }
@@ -101,7 +125,9 @@ impl<T> ReplayWindow<T> {
     /// Removes a consumer that disconnected.
     ///
     /// Its acknowledgement is dropped and items it alone held are evicted once
-    /// the remaining consumers have acknowledged them.
+    /// the remaining consumers have acknowledged them. When it was the last
+    /// consumer, nothing is evicted: no consumer is left to need the items, but
+    /// a later consumer may still replay them until the retention bound.
     pub fn unregister_consumer(&mut self, consumer: &str) {
         self.consumers.remove(consumer);
         self.evict_acknowledged();
@@ -114,16 +140,14 @@ impl<T> ReplayWindow<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`DeliveryError::NonContiguous`] for a skipped or repeated
-    /// sequence.
+    /// Returns [`DeliveryError::SequenceExhausted`] when the stream already
+    /// reached [`u64::MAX`] and no sequence is left, and
+    /// [`DeliveryError::NonContiguous`] for a skipped or repeated sequence.
     pub fn append(&mut self, sequence: u64, item: T) -> Result<(), DeliveryError> {
         let expected = self
             .newest
             .checked_add(1)
-            .ok_or(DeliveryError::NonContiguous {
-                sequence,
-                expected: self.newest,
-            })?;
+            .ok_or(DeliveryError::SequenceExhausted)?;
         if sequence != expected {
             return Err(DeliveryError::NonContiguous { sequence, expected });
         }
@@ -137,6 +161,9 @@ impl<T> ReplayWindow<T> {
 
     /// Returns items after a consumer's cursor, in order.
     ///
+    /// A cursor equal to the newest sequence returns an empty vector: the
+    /// client is fully caught up, including at [`u64::MAX`].
+    ///
     /// # Errors
     ///
     /// - [`DeliveryError::ReplayTruncated`] when the cursor is older than the
@@ -147,19 +174,103 @@ impl<T> ReplayWindow<T> {
     where
         T: Clone,
     {
+        self.validate_cursor(last_seen)?;
+        Ok(self
+            .items
+            .iter()
+            .filter(|(sequence, _)| *sequence > last_seen)
+            .cloned()
+            .collect())
+    }
+
+    /// Returns at most a bounded batch of items after a cursor.
+    ///
+    /// The batch stops at the first bound it would exceed: `max_items` items,
+    /// or `max_bytes` total bytes as measured by `size`. Bounds are enforced
+    /// while iterating, so no unbounded collection of the window is built. A
+    /// single item larger than `max_bytes` is reported as
+    /// [`DeliveryError::ItemTooLarge`] instead of being silently skipped.
+    ///
+    /// The returned cursor is the last sequence of the batch, or `last_seen`
+    /// when the batch is empty; [`ReplayBatch::has_more`] tells whether the
+    /// window holds more after it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same outcomes as [`Self::replay_after`], plus
+    /// [`DeliveryError::InvalidLimit`] for a zero bound and
+    /// [`DeliveryError::ItemTooLarge`] for an item beyond the byte budget.
+    pub fn replay_batch_after<S>(
+        &self,
+        last_seen: u64,
+        max_items: usize,
+        max_bytes: usize,
+        size: S,
+    ) -> Result<ReplayBatch<T>, DeliveryError>
+    where
+        T: Clone,
+        S: Fn(&T) -> usize,
+    {
+        self.validate_cursor(last_seen)?;
+        self.collect_batch(last_seen, max_items, max_bytes, &size)
+    }
+
+    /// Returns at most a bounded batch of items after a registered consumer's
+    /// acknowledged position.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same outcomes as [`Self::replay_batch_after`], and
+    /// [`DeliveryError::NonContiguous`] when the consumer is unknown.
+    pub fn replay_batch_for<S>(
+        &self,
+        consumer: &str,
+        last_seen: u64,
+        max_items: usize,
+        max_bytes: usize,
+        size: S,
+    ) -> Result<ReplayBatch<T>, DeliveryError>
+    where
+        T: Clone,
+        S: Fn(&T) -> usize,
+    {
+        self.require_consumer(consumer, last_seen)?;
+        self.replay_batch_after(last_seen, max_items, max_bytes, size)
+    }
+
+    /// Returns items after a registered consumer's acknowledged position.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same outcomes as [`Self::replay_after`], and
+    /// [`DeliveryError::NonContiguous`] when the consumer is unknown.
+    pub fn replay_for(&self, consumer: &str, last_seen: u64) -> Result<Vec<(u64, T)>, DeliveryError>
+    where
+        T: Clone,
+    {
+        self.require_consumer(consumer, last_seen)?;
+        self.replay_after(last_seen)
+    }
+
+    /// Validates a replay cursor against the retained window and the stream.
+    fn validate_cursor(&self, last_seen: u64) -> Result<(), DeliveryError> {
         if last_seen > self.newest {
             return Err(DeliveryError::CursorInFuture {
                 requested: last_seen,
                 newest: self.newest,
             });
         }
+        // A client already at the newest event has nothing to resume, whether
+        // or not the window still retains anything.
+        if last_seen == self.newest {
+            return Ok(());
+        }
         match self.items.front() {
             // The window retains nothing: only the newest cursor is resumable.
-            None if last_seen < self.newest => Err(DeliveryError::ReplayTruncated {
+            None => Err(DeliveryError::ReplayTruncated {
                 requested: last_seen.checked_add(1).unwrap_or(last_seen),
                 first: self.newest,
             }),
-            None => Ok(Vec::new()),
             Some((first, _)) => {
                 let requested = last_seen
                     .checked_add(1)
@@ -173,33 +284,78 @@ impl<T> ReplayWindow<T> {
                         first: *first,
                     });
                 }
-                Ok(self
-                    .items
-                    .iter()
-                    .filter(|(sequence, _)| *sequence > last_seen)
-                    .cloned()
-                    .collect())
+                Ok(())
             }
         }
     }
 
-    /// Returns items after a registered consumer's acknowledged position.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same outcomes as [`Self::replay_after`], and
-    /// [`DeliveryError::NonContiguous`] when the consumer is unknown.
-    pub fn replay_for(&self, consumer: &str, last_seen: u64) -> Result<Vec<(u64, T)>, DeliveryError>
+    /// Builds one bounded batch without collecting the rest of the window.
+    fn collect_batch<S>(
+        &self,
+        last_seen: u64,
+        max_items: usize,
+        max_bytes: usize,
+        size: &S,
+    ) -> Result<ReplayBatch<T>, DeliveryError>
     where
         T: Clone,
+        S: Fn(&T) -> usize,
     {
-        if !self.consumers.contains_key(consumer) {
-            return Err(DeliveryError::NonContiguous {
-                sequence: last_seen,
-                expected: last_seen,
-            });
+        if max_items == 0 || max_bytes == 0 {
+            return Err(DeliveryError::InvalidLimit);
         }
-        self.replay_after(last_seen)
+        let mut items = Vec::new();
+        let mut bytes = 0usize;
+        let mut cursor = last_seen;
+        let mut has_more = false;
+        for (sequence, item) in self
+            .items
+            .iter()
+            .filter(|(sequence, _)| *sequence > last_seen)
+        {
+            if items.len() >= max_items {
+                has_more = true;
+                break;
+            }
+            let item_bytes = size(item);
+            if item_bytes > max_bytes {
+                return Err(DeliveryError::ItemTooLarge {
+                    sequence: *sequence,
+                    bytes: item_bytes,
+                    limit: max_bytes,
+                });
+            }
+            // A sum that overflows `usize` necessarily exceeds `max_bytes`, so
+            // an overflow ends the batch exactly like exceeding the budget.
+            let Some(total) = bytes.checked_add(item_bytes) else {
+                has_more = true;
+                break;
+            };
+            if total > max_bytes {
+                has_more = true;
+                break;
+            }
+            bytes = total;
+            cursor = *sequence;
+            items.push((*sequence, item.clone()));
+        }
+        Ok(ReplayBatch {
+            items,
+            cursor,
+            has_more,
+        })
+    }
+
+    /// Returns the acknowledged position of a consumer, or a typed error.
+    fn require_consumer(&self, consumer: &str, sequence: u64) -> Result<(), DeliveryError> {
+        if self.consumers.contains_key(consumer) {
+            Ok(())
+        } else {
+            Err(DeliveryError::NonContiguous {
+                sequence,
+                expected: sequence,
+            })
+        }
     }
 
     /// Records a consumer's delivery progress.
@@ -276,5 +432,51 @@ impl<T> ReplayWindow<T> {
     /// Returns the acknowledged position of a consumer.
     pub fn consumer_position(&self, consumer: &str) -> Option<u64> {
         self.consumers.get(consumer).copied()
+    }
+
+    /// Returns the bound on tracked consumers.
+    pub fn consumer_limit(&self) -> usize {
+        self.max_consumers
+    }
+}
+
+/// One bounded replay batch and where it ended.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReplayBatch<T> {
+    items: Vec<(u64, T)>,
+    cursor: u64,
+    has_more: bool,
+}
+
+impl<T> ReplayBatch<T> {
+    /// Returns the replayed items, in sequence order.
+    pub fn items(&self) -> &[(u64, T)] {
+        &self.items
+    }
+
+    /// Takes ownership of the replayed items.
+    pub fn into_items(self) -> Vec<(u64, T)> {
+        self.items
+    }
+
+    /// Returns the cursor to resume from: the last replayed sequence, or the
+    /// requested cursor when nothing was replayed.
+    pub fn cursor(&self) -> u64 {
+        self.cursor
+    }
+
+    /// Returns whether the window holds items after [`Self::cursor`].
+    pub fn has_more(&self) -> bool {
+        self.has_more
+    }
+
+    /// Returns the number of replayed items.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Returns whether the batch is empty.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
     }
 }

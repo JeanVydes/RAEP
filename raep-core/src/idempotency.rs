@@ -1,9 +1,19 @@
 #![warn(missing_docs)]
 
+//! Idempotent admission: one authoritative lifecycle per operation identity.
+//!
+//! The module is deliberately cohesive rather than split by line count: the
+//! registry, the admission vocabulary and the reservation lifecycle are one
+//! state machine. The registry owns the retained outcomes; a [`Reservation`]
+//! is the caller's token into the same lifecycle, and its [`Drop`] is the only
+//! transition that runs without a registry reference.
+
 use crate::DeliveryError;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::hash::Hash;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 /// The identity of one admitted operation.
 ///
@@ -118,7 +128,13 @@ pub enum AdmissionState {
     Completed,
     /// The operation settled with a rejection; the outcome is replayable.
     Rejected,
-    /// The operation was admitted but its outcome was never recorded.
+    /// The operation was admitted but its outcome is indeterminate: its
+    /// reservation was abandoned or dropped, so its effects may or may not
+    /// have happened. It is never executed again under the same identity.
+    Indeterminate,
+    /// The operation was admitted but no outcome was recorded, for example an
+    /// entry restored from durable storage without one. In-memory
+    /// abandonment is [`Self::Indeterminate`].
     Unknown,
 }
 
@@ -137,21 +153,68 @@ pub enum Admission<'a, V> {
         /// Replayable outcome.
         outcome: &'a V,
     },
+    /// The same key was admitted earlier and its outcome is indeterminate:
+    /// the reservation was abandoned or dropped. The caller must not execute
+    /// it again, and must not report a settled outcome for it.
+    Indeterminate,
     /// The same key was reused with different semantic content.
     Conflict,
+}
+
+/// Shared state of the reservation tokens of one admitted operation.
+///
+/// Every token of an operation holds the same state, and the registry entry
+/// holds it too, so a transition made by one token is visible to all of them.
+/// `tokens` counts the live reservation tokens: the operation is abandoned
+/// only when the last token is dropped without a settlement.
+///
+/// Settlement exclusivity does not rely on this state alone: a settlement is
+/// recorded on the registry entry, which is only reachable through `&mut`
+/// access to the registry, so the entry's terminal state rejects a second
+/// settlement from any token.
+#[derive(Debug)]
+struct ReservationState {
+    abandoned: AtomicBool,
+    tokens: AtomicUsize,
+}
+
+impl ReservationState {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            abandoned: AtomicBool::new(false),
+            tokens: AtomicUsize::new(1),
+        })
+    }
+
+    /// Marks the operation abandoned unless it already was.
+    ///
+    /// Returns whether this call made the transition.
+    fn abandon(&self) -> bool {
+        !self.abandoned.swap(true, Ordering::AcqRel)
+    }
+
+    /// Returns whether the operation was abandoned.
+    fn is_abandoned(&self) -> bool {
+        self.abandoned.load(Ordering::Acquire)
+    }
 }
 
 /// Permission to settle one reserved operation.
 ///
 /// A reservation that is dropped without [`IdempotencyRegistry::settle`]
-/// records an unknown outcome: a dropped request future does not prove that
-/// its effects did not occur, so a retry never executes it again.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// records an indeterminate outcome: a dropped request future does not prove
+/// that its effects did not occur, so a retry never executes it again.
+///
+/// Cloning a reservation clones the token, not the authority: all tokens of
+/// one operation share its state, exactly one settlement is recorded, and the
+/// operation is abandoned only when the last token is dropped. Equality is
+/// identity equality: two tokens of the same operation are equal.
+#[derive(Debug)]
 pub struct Reservation {
     key: OperationKey,
     fingerprint: Fingerprint,
     generation: u64,
-    settled: bool,
+    state: Arc<ReservationState>,
 }
 
 impl Reservation {
@@ -161,12 +224,66 @@ impl Reservation {
     }
 }
 
+impl Clone for Reservation {
+    fn clone(&self) -> Self {
+        self.state.tokens.fetch_add(1, Ordering::Relaxed);
+        Self {
+            key: self.key.clone(),
+            fingerprint: self.fingerprint.clone(),
+            generation: self.generation,
+            state: Arc::clone(&self.state),
+        }
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if self.state.tokens.fetch_sub(1, Ordering::AcqRel) == 1 {
+            // The last token is gone without a settlement: the outcome is
+            // indeterminate, never a fresh execution on retry.
+            self.state.abandon();
+        }
+    }
+}
+
+impl PartialEq for Reservation {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.fingerprint == other.fingerprint
+            && self.generation == other.generation
+    }
+}
+
+impl Eq for Reservation {}
+
+/// The recorded state of one retained operation.
+#[derive(Clone, Debug)]
+enum EntryState<V> {
+    /// Admitted, not settled.
+    Reserved,
+    /// Settled successfully.
+    Completed(V),
+    /// Settled with a rejection.
+    Rejected(V),
+    /// Abandoned: the outcome is indeterminate.
+    Indeterminate,
+}
+
 #[derive(Clone, Debug)]
 struct Entry<V> {
     fingerprint: Fingerprint,
     generation: u64,
-    state: Option<(AdmissionState, V)>,
+    reservation: Arc<ReservationState>,
+    state: EntryState<V>,
     recorded_at: i64,
+}
+
+impl<V> Entry<V> {
+    /// Returns whether the entry can be evicted without losing a running
+    /// operation.
+    fn is_terminal(&self) -> bool {
+        !matches!(self.state, EntryState::Reserved) || self.reservation.is_abandoned()
+    }
 }
 
 /// A bounded registry of admitted operations with request identity binding.
@@ -175,6 +292,11 @@ struct Entry<V> {
 /// exact duplicates are admitted once, conflicting reuse is rejected, and a
 /// settled outcome is replayable until its retention ends. It is not a cache
 /// of arbitrary values and it never replaces an outcome silently.
+///
+/// The registry never retains more than its capacity: admission of a new
+/// operation first evicts the oldest terminal outcome, and when every retained
+/// operation is still unsettled it fails with
+/// [`DeliveryError::AdmissionSaturated`] instead of exceeding the bound.
 ///
 /// ```
 /// use raep_core::{Admission, Fingerprint, IdempotencyRegistry, OperationKey};
@@ -195,7 +317,10 @@ struct Entry<V> {
 pub struct IdempotencyRegistry<V> {
     capacity: usize,
     entries: HashMap<OperationKey, Entry<V>>,
-    order: VecDeque<OperationKey>,
+    /// Terminal entries in the order their outcome became terminal, tagged
+    /// with the admission generation they belong to. Eviction is FIFO over
+    /// settled outcomes; the tag makes a stale entry recognizable.
+    evictable: VecDeque<(OperationKey, u64)>,
     generation: u64,
 }
 
@@ -212,7 +337,7 @@ impl<V> IdempotencyRegistry<V> {
         Ok(Self {
             capacity,
             entries: HashMap::new(),
-            order: VecDeque::new(),
+            evictable: VecDeque::new(),
             generation: 0,
         })
     }
@@ -221,48 +346,32 @@ impl<V> IdempotencyRegistry<V> {
     ///
     /// # Errors
     ///
-    /// Never fails in this implementation, but the signature is fallible so a
-    /// backend can report storage exhaustion without changing the contract.
+    /// Returns [`DeliveryError::AdmissionSaturated`] when the registry is at
+    /// capacity and every retained operation is still unsettled, and
+    /// [`DeliveryError::GenerationExhausted`] when the admission generation
+    /// counter is exhausted. Neither case inserts an entry.
     pub fn admit(
         &mut self,
         key: &OperationKey,
         fingerprint: &Fingerprint,
     ) -> Result<Admission<'_, V>, DeliveryError> {
-        if let Some(entry) = self.entries.get(key) {
-            if entry.fingerprint != *fingerprint {
-                return Ok(Admission::Conflict);
-            }
-            // Split the lookup so the shared borrow of the outcome does not
-            // have to coexist with the mutable borrow below on every
-            // supported compiler (NLL acceptance differs across versions).
-            let recorded = entry.state.as_ref().map(|(state, _)| *state);
-            return Ok(match recorded {
-                None => Admission::InFlight,
-                Some(state) => {
-                    let outcome = self
-                        .entries
-                        .get(key)
-                        .and_then(|entry| entry.state.as_ref())
-                        .map(|(_, outcome)| outcome)
-                        .ok_or(DeliveryError::NonMonotonic {
-                            sequence: self.generation,
-                            last: self.generation,
-                        })?;
-                    Admission::Recorded { state, outcome }
-                }
-            });
+        if self.entries.contains_key(key) {
+            return self.lookup(key, fingerprint);
         }
-        self.generation = self
+        let generation = self
             .generation
             .checked_add(1)
             .ok_or(DeliveryError::GenerationExhausted)?;
-        let generation = self.generation;
-        self.insert(
+        self.reserve_slot()?;
+        self.generation = generation;
+        let reservation = ReservationState::new();
+        self.entries.insert(
             key.clone(),
             Entry {
                 fingerprint: fingerprint.clone(),
                 generation,
-                state: None,
+                reservation: Arc::clone(&reservation),
+                state: EntryState::Reserved,
                 recorded_at: 0,
             },
         );
@@ -270,47 +379,94 @@ impl<V> IdempotencyRegistry<V> {
             key: key.clone(),
             fingerprint: fingerprint.clone(),
             generation,
-            settled: false,
+            state: reservation,
         }))
     }
 
-    fn insert(&mut self, key: OperationKey, entry: Entry<V>) {
-        if self.entries.len() >= self.capacity && !self.entries.contains_key(&key) {
-            self.evict_one();
+    /// Classifies an admission for an already retained operation.
+    fn lookup(
+        &self,
+        key: &OperationKey,
+        fingerprint: &Fingerprint,
+    ) -> Result<Admission<'_, V>, DeliveryError> {
+        let entry = self.entries.get(key).ok_or(DeliveryError::NonMonotonic {
+            sequence: self.generation,
+            last: self.generation,
+        })?;
+        if entry.fingerprint != *fingerprint {
+            return Ok(Admission::Conflict);
         }
-        self.order.retain(|current| current != &key);
-        self.order.push_back(key.clone());
-        self.entries.insert(key, entry);
+        Ok(match &entry.state {
+            EntryState::Completed(outcome) => Admission::Recorded {
+                state: AdmissionState::Completed,
+                outcome,
+            },
+            EntryState::Rejected(outcome) => Admission::Recorded {
+                state: AdmissionState::Rejected,
+                outcome,
+            },
+            EntryState::Indeterminate => Admission::Indeterminate,
+            EntryState::Reserved => {
+                if entry.reservation.is_abandoned() {
+                    Admission::Indeterminate
+                } else {
+                    Admission::InFlight
+                }
+            }
+        })
     }
 
-    fn evict_one(&mut self) {
-        while let Some(oldest) = self.order.pop_front() {
-            let removable = self
+    /// Makes room for one new entry without ever exceeding the capacity.
+    fn reserve_slot(&mut self) -> Result<(), DeliveryError> {
+        if self.entries.len() < self.capacity {
+            return Ok(());
+        }
+        let evicted = self
+            .next_evictable()
+            .ok_or(DeliveryError::AdmissionSaturated {
+                capacity: self.capacity,
+            })?;
+        self.entries.remove(&evicted);
+        Ok(())
+    }
+
+    /// Returns the oldest terminal entry, if any.
+    ///
+    /// The queue holds terminal entries in the order their outcome became
+    /// terminal, so the common path is amortized constant work. An entry
+    /// abandoned by a dropped reservation is terminal without ever being
+    /// queued, because [`Drop`] has no registry reference; when the queue is
+    /// drained, one linear pass over the retained entries finds the oldest
+    /// such entry by admission order. Work per admission is therefore bounded
+    /// by the capacity, never quadratic.
+    fn next_evictable(&mut self) -> Option<OperationKey> {
+        while let Some((key, generation)) = self.evictable.pop_front() {
+            let current = self
                 .entries
-                .get(&oldest)
-                .is_some_and(|entry| entry.state.is_some());
-            if removable {
-                self.entries.remove(&oldest);
-                return;
-            }
-            // In-flight entries keep their slot; they are re-queued behind.
-            self.order.push_back(oldest);
-            if self.order.iter().all(|key| {
-                self.entries
-                    .get(key)
-                    .is_none_or(|entry| entry.state.is_none())
-            }) {
-                return;
+                .get(&key)
+                .is_some_and(|entry| entry.generation == generation && entry.is_terminal());
+            if current {
+                return Some(key);
             }
         }
+        self.entries
+            .iter()
+            .filter(|(_, entry)| entry.is_terminal())
+            .min_by_key(|(_, entry)| entry.generation)
+            .map(|(key, _)| key.clone())
     }
 
     /// Records the settled outcome of a reservation.
     ///
+    /// The outcome of an operation is recorded exactly once: a second token
+    /// of the same operation, a token of an evicted or superseded entry, and
+    /// a token whose operation was abandoned are all rejected.
+    ///
     /// # Errors
     ///
     /// Returns [`DeliveryError::NonMonotonic`] when the reservation is stale:
-    /// already settled, evicted, or superseded by a newer admission.
+    /// already settled, abandoned, evicted, or superseded by a newer
+    /// admission.
     pub fn settle(
         &mut self,
         reservation: &Reservation,
@@ -325,38 +481,67 @@ impl<V> IdempotencyRegistry<V> {
                 sequence: reservation.generation,
                 last: self.generation,
             })?;
-        if entry.generation != reservation.generation || entry.state.is_some() {
+        if entry.generation != reservation.generation
+            || !matches!(entry.state, EntryState::Reserved)
+            || reservation.state.is_abandoned()
+        {
             return Err(DeliveryError::NonMonotonic {
                 sequence: reservation.generation,
                 last: entry.generation,
             });
         }
-        entry.state = Some((
-            if accepted {
-                AdmissionState::Completed
-            } else {
-                AdmissionState::Rejected
-            },
-            outcome,
-        ));
+        entry.state = if accepted {
+            EntryState::Completed(outcome)
+        } else {
+            EntryState::Rejected(outcome)
+        };
         entry.recorded_at = recorded_at;
+        self.evictable
+            .push_back((reservation.key.clone(), reservation.generation));
         Ok(())
     }
 
-    /// Records that a reserved operation's outcome is unknown.
+    /// Records that a reserved operation's outcome is indeterminate.
+    ///
+    /// The operation is never executed again under the same identity, and it
+    /// becomes evictable like a settled outcome. A stale reservation is
+    /// ignored: its entry was already settled, evicted or superseded.
     pub fn abandon(&mut self, reservation: Reservation) {
+        if !reservation.state.abandon() {
+            return;
+        }
+        let mut queued = false;
         if let Some(entry) = self.entries.get_mut(&reservation.key) {
-            if entry.generation == reservation.generation && entry.state.is_none() {
-                entry.state = None;
+            if entry.generation == reservation.generation
+                && matches!(entry.state, EntryState::Reserved)
+            {
+                entry.state = EntryState::Indeterminate;
+                queued = true;
             }
+        }
+        if queued {
+            self.evictable
+                .push_back((reservation.key.clone(), reservation.generation));
         }
     }
 
     /// Drops settled outcomes recorded before a timestamp.
+    ///
+    /// Reserved operations are never dropped, and neither are indeterminate
+    /// outcomes: they carry no recorded timestamp and remain until capacity
+    /// eviction.
     pub fn expire(&mut self, before: i64) {
-        self.entries
-            .retain(|_, entry| entry.state.is_none() || entry.recorded_at >= before);
-        self.order.retain(|key| self.entries.contains_key(key));
+        self.entries.retain(|_, entry| match &entry.state {
+            EntryState::Completed(_) | EntryState::Rejected(_) => entry.recorded_at >= before,
+            EntryState::Reserved | EntryState::Indeterminate => true,
+        });
+        // Keep the eviction queue bounded by the retained entries: an expired
+        // outcome must not leave its queue slot behind forever.
+        self.evictable
+            .retain(|(key, generation)| match self.entries.get(key) {
+                Some(entry) => entry.generation == *generation,
+                None => false,
+            });
     }
 
     /// Returns the number of retained entries.

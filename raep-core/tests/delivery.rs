@@ -1,7 +1,7 @@
-use raep_core::{
-    Admission, AdmissionState, DeliveryError, Fingerprint, IdempotencyRegistry, OperationKey,
-    ReplayWindow, SequenceExhausted, Sequencer,
-};
+//! Delivery and replay tests for [`ReplayWindow`], [`Sequencer`] and their
+//! error taxonomy.
+
+use raep_core::{DeliveryError, ReplayWindow, SequenceExhausted, Sequencer};
 
 #[test]
 fn sequencer_is_monotonic_and_contiguous() {
@@ -82,6 +82,126 @@ fn replay_window_rejects_a_future_cursor() {
 }
 
 #[test]
+fn replay_after_the_newest_sequence_is_empty_not_future() {
+    let mut window = ReplayWindow::new(4).unwrap();
+    window.append(1, "one").unwrap();
+    window.append(2, "two").unwrap();
+    assert_eq!(window.replay_after(2), Ok(Vec::new()));
+
+    // The last representable sequence is caught up too, not a future cursor.
+    let mut at_max = ReplayWindow::resume_at_with_consumer_limit(4, 4, u64::MAX - 1).unwrap();
+    at_max.register_consumer("c").unwrap();
+    at_max.append(u64::MAX, "last").unwrap();
+    assert_eq!(at_max.replay_after(u64::MAX), Ok(Vec::new()));
+    assert_eq!(at_max.replay_for("c", u64::MAX), Ok(Vec::new()));
+    assert_eq!(
+        at_max.replay_after(u64::MAX - 1).unwrap(),
+        vec![(u64::MAX, "last")]
+    );
+}
+
+#[test]
+fn an_exhausted_stream_reports_exhaustion_not_a_hole() {
+    let mut window = ReplayWindow::resume_at(4, u64::MAX).unwrap();
+    assert_eq!(window.append(0, "x"), Err(DeliveryError::SequenceExhausted));
+    assert_ne!(
+        window.append(0, "x"),
+        Err(DeliveryError::NonContiguous {
+            sequence: 0,
+            expected: u64::MAX
+        })
+    );
+    assert_eq!(window.high_water(), u64::MAX);
+}
+
+#[test]
+fn resumed_delivery_preserves_the_consumer_bound() {
+    let mut window: ReplayWindow<u8> =
+        ReplayWindow::resume_at_with_consumer_limit(4, 1, 10).unwrap();
+    assert_eq!(window.consumer_limit(), 1);
+    window.register_consumer("a").unwrap();
+    assert_eq!(
+        window.register_consumer("b"),
+        Err(DeliveryError::ConsumerLimit { max: 1 })
+    );
+    assert_eq!(window.high_water(), 10);
+
+    // The default constructor keeps the documented default bound.
+    let default: ReplayWindow<u8> = ReplayWindow::resume_at(4, 10).unwrap();
+    assert_eq!(default.consumer_limit(), 64);
+}
+
+#[test]
+fn bounded_replay_respects_items_and_bytes() {
+    let mut window = ReplayWindow::new(8).unwrap();
+    for sequence in 1..=5 {
+        window.append(sequence, vec![0u8; 10]).unwrap();
+    }
+    let size = |item: &Vec<u8>| item.len();
+
+    let by_items = window.replay_batch_after(0, 2, 1024, size).unwrap();
+    assert_eq!(by_items.len(), 2);
+    assert_eq!(by_items.items()[0].0, 1);
+    assert_eq!(by_items.items()[1].0, 2);
+    assert_eq!(by_items.cursor(), 2);
+    assert!(by_items.has_more());
+
+    let by_bytes = window.replay_batch_after(0, 8, 25, size).unwrap();
+    assert_eq!(by_bytes.len(), 2);
+    assert_eq!(by_bytes.cursor(), 2);
+    assert!(by_bytes.has_more());
+
+    let rest = window
+        .replay_batch_after(by_bytes.cursor(), 8, 1024, size)
+        .unwrap();
+    assert_eq!(rest.len(), 3);
+    assert_eq!(rest.cursor(), 5);
+    assert!(!rest.has_more());
+
+    let caught_up = window.replay_batch_after(5, 8, 1024, size).unwrap();
+    assert!(caught_up.is_empty());
+    assert_eq!(caught_up.cursor(), 5);
+    assert!(!caught_up.has_more());
+}
+
+#[test]
+fn bounded_replay_rejects_zero_bounds_and_oversized_items() {
+    let mut window = ReplayWindow::new(4).unwrap();
+    window.append(1, "ten bytes!".to_owned()).unwrap();
+    let size = |item: &String| item.len();
+
+    assert_eq!(
+        window.replay_batch_after(0, 0, 1024, size).err(),
+        Some(DeliveryError::InvalidLimit)
+    );
+    assert_eq!(
+        window.replay_batch_after(0, 1, 0, size).err(),
+        Some(DeliveryError::InvalidLimit)
+    );
+    assert_eq!(
+        window.replay_batch_after(0, 1, 4, size).err(),
+        Some(DeliveryError::ItemTooLarge {
+            sequence: 1,
+            bytes: 10,
+            limit: 4
+        })
+    );
+}
+
+#[test]
+fn bounded_replay_for_requires_a_registered_consumer() {
+    let mut window = ReplayWindow::new(4).unwrap();
+    window.append(1, ()).unwrap();
+    let size = |_: &()| 0;
+    assert!(window.replay_batch_for("unknown", 0, 1, 1, size).is_err());
+    window.register_consumer("c").unwrap();
+    assert_eq!(
+        window.replay_batch_for("c", 0, 1, 1, size).unwrap().len(),
+        1
+    );
+}
+
+#[test]
 fn one_consumer_acknowledgement_does_not_destroy_another_consumers_replay() {
     let mut window = ReplayWindow::new(8).unwrap();
     window.register_consumer("fast").unwrap();
@@ -98,6 +218,25 @@ fn one_consumer_acknowledgement_does_not_destroy_another_consumers_replay() {
 
     window.acknowledge("slow", 3).unwrap();
     assert_eq!(window.first_sequence(), None);
+}
+
+#[test]
+fn a_disconnected_consumer_is_unregistered_and_stops_retaining() {
+    let mut window = ReplayWindow::new(8).unwrap();
+    window.register_consumer("stays").unwrap();
+    window.register_consumer("leaves").unwrap();
+    for sequence in 1..=3 {
+        window.append(sequence, sequence).unwrap();
+    }
+    window.acknowledge("stays", 3).unwrap();
+    assert_eq!(window.first_sequence(), Some(1));
+
+    window.unregister_consumer("leaves");
+    assert_eq!(window.consumer_position("leaves"), None);
+    assert_eq!(window.first_sequence(), None);
+    // An unregistered consumer cannot replay or acknowledge any more.
+    assert!(window.replay_for("leaves", 0).is_err());
+    assert!(window.acknowledge("leaves", 3).is_err());
 }
 
 #[test]
@@ -138,134 +277,7 @@ fn replay_capacity_must_be_positive() {
         Some(DeliveryError::InvalidCapacity)
     );
     assert_eq!(
-        IdempotencyRegistry::<()>::new(0).err(),
+        raep_core::IdempotencyRegistry::<()>::new(0).err(),
         Some(DeliveryError::InvalidCapacity)
     );
-}
-
-fn key(operation: &str) -> OperationKey {
-    OperationKey::new("principal-a", "session:1", operation).unwrap()
-}
-
-fn fingerprint(value: &str) -> Fingerprint {
-    Fingerprint::new(value).unwrap()
-}
-
-#[test]
-fn concurrent_exact_duplicates_are_admitted_once() {
-    let mut registry = IdempotencyRegistry::<&str>::new(4).unwrap();
-    let request = fingerprint("same-content");
-    let Admission::Reserved(first) = registry.admit(&key("op-1"), &request).unwrap() else {
-        panic!("first admission reserves");
-    };
-    assert_eq!(
-        registry.admit(&key("op-1"), &request).unwrap(),
-        Admission::InFlight
-    );
-
-    registry.settle(&first, "done", true, 10).unwrap();
-    assert_eq!(
-        registry.admit(&key("op-1"), &request).unwrap(),
-        Admission::Recorded {
-            state: AdmissionState::Completed,
-            outcome: &"done"
-        }
-    );
-}
-
-#[test]
-fn the_same_identifier_with_different_content_is_a_conflict() {
-    let mut registry = IdempotencyRegistry::<&str>::new(4).unwrap();
-    let _ = registry.admit(&key("op-1"), &fingerprint("first")).unwrap();
-    assert_eq!(
-        registry
-            .admit(&key("op-1"), &fingerprint("second"))
-            .unwrap(),
-        Admission::Conflict
-    );
-}
-
-#[test]
-fn a_settled_outcome_is_never_replaced() {
-    let mut registry = IdempotencyRegistry::<&str>::new(4).unwrap();
-    let request = fingerprint("content");
-    let Admission::Reserved(reservation) = registry.admit(&key("op-1"), &request).unwrap() else {
-        panic!("first admission reserves");
-    };
-    registry.settle(&reservation, "done", true, 10).unwrap();
-    assert!(registry.settle(&reservation, "other", true, 11).is_err());
-    assert_eq!(
-        registry.admit(&key("op-1"), &request).unwrap(),
-        Admission::Recorded {
-            state: AdmissionState::Completed,
-            outcome: &"done"
-        }
-    );
-}
-
-#[test]
-fn principals_and_resources_are_part_of_the_operation_identity() {
-    let mut registry = IdempotencyRegistry::<&str>::new(4).unwrap();
-    let request = fingerprint("content");
-    let _ = registry
-        .admit(
-            &OperationKey::new("principal-a", "session:1", "op-1").unwrap(),
-            &request,
-        )
-        .unwrap();
-    let other_principal = registry
-        .admit(
-            &OperationKey::new("principal-b", "session:1", "op-1").unwrap(),
-            &request,
-        )
-        .unwrap();
-    assert!(matches!(other_principal, Admission::Reserved(_)));
-    let other_resource = registry
-        .admit(
-            &OperationKey::new("principal-a", "session:2", "op-1").unwrap(),
-            &request,
-        )
-        .unwrap();
-    assert!(matches!(other_resource, Admission::Reserved(_)));
-}
-
-#[test]
-fn eviction_never_drops_an_in_flight_operation() {
-    let mut registry = IdempotencyRegistry::<u32>::new(1).unwrap();
-    let request = fingerprint("content");
-    let _ = registry.admit(&key("running"), &request).unwrap();
-    let Admission::Reserved(other) = registry.admit(&key("second"), &request).unwrap() else {
-        panic!("a new operation is still admitted");
-    };
-    registry.settle(&other, 2, true, 0).unwrap();
-    assert_eq!(
-        registry.admit(&key("running"), &request).unwrap(),
-        Admission::InFlight
-    );
-}
-
-#[test]
-fn retention_expiry_drops_only_settled_entries() {
-    let mut registry = IdempotencyRegistry::<u32>::new(4).unwrap();
-    let request = fingerprint("content");
-    let Admission::Reserved(reservation) = registry.admit(&key("settled"), &request).unwrap()
-    else {
-        panic!("reserves");
-    };
-    registry.settle(&reservation, 1, true, 100).unwrap();
-    let _ = registry.admit(&key("running"), &request).unwrap();
-    registry.expire(101);
-    assert_eq!(registry.len(), 1);
-    assert!(matches!(
-        registry.admit(&key("settled"), &request).unwrap(),
-        Admission::Reserved(_)
-    ));
-}
-
-#[test]
-fn fingerprints_reject_unbounded_or_foreign_text() {
-    assert!(Fingerprint::new("").is_err());
-    assert!(Fingerprint::new("x".repeat(Fingerprint::MAX_LEN + 1)).is_err());
-    assert!(Fingerprint::new("has space").is_err());
-    assert!(Fingerprint::new("sha256:ab_cd.01").is_ok());
 }
