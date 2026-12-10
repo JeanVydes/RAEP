@@ -180,14 +180,21 @@ impl JournalStore for MemoryJournal {
             let truncated = oldest
                 .zip(after.checked_add(1))
                 .is_some_and(|(oldest, requested)| requested < oldest);
+            // Bound the work, not just the output: stop at the requested item
+            // and byte budgets while walking, never after building the page.
             let mut bytes = 0usize;
             let mut entries = Vec::new();
             for entry in log.iter().filter(|entry| entry.sequence > after) {
-                let size = entry.envelope.to_string().len();
+                if entries.len() >= max_items {
+                    break;
+                }
+                let size = serde_json::to_string(&entry.envelope)
+                    .map(|text| text.len())
+                    .unwrap_or(usize::MAX);
                 let Some(next_bytes) = bytes.checked_add(size) else {
                     break;
                 };
-                if entries.len() >= max_items || next_bytes > max_bytes {
+                if next_bytes > max_bytes {
                     break;
                 }
                 bytes = next_bytes;
