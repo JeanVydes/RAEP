@@ -322,11 +322,16 @@ impl SseDecoder {
             let (chunk, rest) = input.split_at(input.len().min(room));
             self.buffer.extend_from_slice(chunk);
             input = rest;
+            // Drain first: a record that completed within this chunk is valid
+            // even when the chunk also filled the buffer to the bound.
             records.extend(self.drain_records()?);
             if self.pending_bytes() >= self.max_record_bytes {
                 // The buffered record fills the bound and is still not
-                // complete: its terminator would push it over.
-                return self.fail(SseError::RecordTooLarge {
+                // complete: its terminator would push it over. Return the
+                // records that already completed so a caller never loses
+                // decoded data, and keep the error so it cannot continue.
+                self.reset();
+                return Err(SseError::RecordTooLarge {
                     limit: self.max_record_bytes,
                 });
             }
