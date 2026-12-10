@@ -142,7 +142,7 @@ fn unsupported_requested_behavior_is_explicit() {
     assert!(!error.is_retryable());
     assert!(error.to_string().contains("does not support"));
     let outcome = raep_ports::ConfigurationOutcome::Unsupported {
-        field: "sampling.top_k".to_owned(),
+        fields: vec!["sampling.top_k".to_owned()],
     };
     assert!(matches!(
         outcome,

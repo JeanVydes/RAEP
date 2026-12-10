@@ -11,9 +11,9 @@
 
 use raep_domain::{DomainError, EntityId};
 use raep_ports::{
-    AdapterError, BoxFuture, Configuration, ConfigurationOutcome, ExecutionControl, ExecutionId,
-    ExecutionObservation, ExecutionObservationPort, HistoryAccess, OutputChannel,
-    PresentationAccess, SessionAccess,
+    AdapterError, BoxFuture, Configuration, ConfigurationChange, ConfigurationOutcome,
+    ConfigurationSnapshot, ExecutionControl, ExecutionId, ExecutionObservation,
+    ExecutionObservationPort, HistoryAccess, OutputChannel, PresentationAccess, SessionAccess,
 };
 use raep_types::{ExecutionLifecycle, ExecutionOutcome, UserInput};
 use serde_json::{json, Value};
@@ -58,6 +58,8 @@ pub struct ReferenceRuntime {
     executions: BTreeMap<String, Vec<ScriptedStep>>,
     positions: BTreeMap<String, usize>,
     configuration: BTreeMap<String, Value>,
+    configuration_revision: BTreeMap<String, u64>,
+    deferred_configuration: BTreeMap<String, Value>,
     views: BTreeMap<String, (u64, raep_types::View)>,
     next: u64,
 }
@@ -330,41 +332,72 @@ impl HistoryAccess for ReferenceRuntime {
 impl Configuration for ReferenceRuntime {
     type Error = ReferenceFailure;
 
-    fn effective<'a>(&'a self, session: &'a EntityId) -> BoxFuture<'a, Result<Value, Self::Error>> {
+    fn effective<'a>(
+        &'a self,
+        session: &'a EntityId,
+    ) -> BoxFuture<'a, Result<ConfigurationSnapshot, Self::Error>> {
         Box::pin(async move {
-            Ok(self
+            let value = self
                 .configuration
                 .get(session.as_str())
                 .cloned()
-                .unwrap_or_else(|| json!({"profile": "reference"})))
+                .unwrap_or_else(|| json!({"profile": "reference"}));
+            Ok(ConfigurationSnapshot {
+                value,
+                revision: self
+                    .configuration_revision
+                    .get(session.as_str())
+                    .copied()
+                    .unwrap_or(0),
+            })
         })
     }
 
     fn apply<'a>(
         &'a mut self,
         session: &'a EntityId,
-        override_value: Value,
+        change: ConfigurationChange,
     ) -> BoxFuture<'a, Result<ConfigurationOutcome, Self::Error>> {
         Box::pin(async move {
-            let object = match override_value.as_object() {
-                Some(object) => object,
-                None => {
-                    return Ok(ConfigurationOutcome::Unsupported {
-                        field: "$".to_owned(),
-                    });
+            let current = self
+                .configuration_revision
+                .get(session.as_str())
+                .copied()
+                .unwrap_or(0);
+            // Conditional mutation: a caller that read another revision never
+            // overwrites this one.
+            if let Some(expected) = change.expected_revision {
+                if expected != current {
+                    return Ok(ConfigurationOutcome::Conflict { current });
                 }
-            };
-            for field in object.keys() {
-                if field == "sampling" || field == "reasoning" {
-                    continue;
-                }
+            }
+            let Some(object) = change.override_value.as_object() else {
                 return Ok(ConfigurationOutcome::Unsupported {
-                    field: field.clone(),
+                    fields: vec!["$".to_owned()],
+                });
+            };
+            let unsupported: Vec<String> = object
+                .keys()
+                .filter(|field| *field != "sampling" && *field != "reasoning")
+                .cloned()
+                .collect();
+            if !unsupported.is_empty() {
+                return Ok(ConfigurationOutcome::Unsupported {
+                    fields: unsupported,
                 });
             }
-            self.configuration
-                .insert(session.as_str().to_owned(), override_value);
-            Ok(ConfigurationOutcome::Applied { revision: 1 })
+            if change.apply_now {
+                self.configuration
+                    .insert(session.as_str().to_owned(), change.override_value);
+                let revision = current.checked_add(1).ok_or(ReferenceFailure::Exhausted)?;
+                self.configuration_revision
+                    .insert(session.as_str().to_owned(), revision);
+                Ok(ConfigurationOutcome::Applied { revision })
+            } else {
+                self.deferred_configuration
+                    .insert(session.as_str().to_owned(), change.override_value);
+                Ok(ConfigurationOutcome::Deferred { revision: current })
+            }
         })
     }
 }

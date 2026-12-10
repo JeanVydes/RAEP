@@ -268,14 +268,14 @@ impl Configuration for Absent {
     fn effective<'a>(
         &'a self,
         _session: &'a raep_domain::EntityId,
-    ) -> BoxFuture<'a, Result<serde_json::Value, Self::Error>> {
+    ) -> BoxFuture<'a, Result<raep_ports::ConfigurationSnapshot, Self::Error>> {
         Self::unsupported()
     }
 
     fn apply<'a>(
         &'a mut self,
         _session: &'a raep_domain::EntityId,
-        _override_value: serde_json::Value,
+        _change: raep_ports::ConfigurationChange,
     ) -> BoxFuture<'a, Result<raep_ports::ConfigurationOutcome, Self::Error>> {
         Self::unsupported()
     }

@@ -1,7 +1,8 @@
 use raep_domain::{DomainEvent, DomainEventKind, EntityId, Session};
 use raep_ports::{
-    AgentDescriptor, BoxFuture, Clock, Configuration, ConfigurationOutcome, ExecutionControl,
-    ExecutionId, HistoryAccess, SessionAccess, SessionStore,
+    AgentDescriptor, BoxFuture, Clock, Configuration, ConfigurationChange, ConfigurationOutcome,
+    ConfigurationSnapshot, ExecutionControl, ExecutionId, HistoryAccess, SessionAccess,
+    SessionStore,
 };
 use raep_types::{CancelTurn, UserInput};
 use std::convert::Infallible;
@@ -157,18 +158,23 @@ impl Configuration for WorkflowRuntime {
     fn effective<'a>(
         &'a self,
         _session: &'a EntityId,
-    ) -> BoxFuture<'a, Result<serde_json::Value, Self::Error>> {
-        Box::pin(async { Ok(serde_json::json!({"profile": "workflow"})) })
+    ) -> BoxFuture<'a, Result<ConfigurationSnapshot, Self::Error>> {
+        Box::pin(async {
+            Ok(ConfigurationSnapshot {
+                value: serde_json::json!({"profile": "workflow"}),
+                revision: 1,
+            })
+        })
     }
 
     fn apply<'a>(
         &'a mut self,
         _session: &'a EntityId,
-        _override_value: serde_json::Value,
+        _change: ConfigurationChange,
     ) -> BoxFuture<'a, Result<ConfigurationOutcome, Self::Error>> {
         Box::pin(async {
             Ok(ConfigurationOutcome::Unsupported {
-                field: "sampling.temperature".to_owned(),
+                fields: vec!["sampling.temperature".to_owned()],
             })
         })
     }
@@ -200,13 +206,17 @@ fn a_runtime_implements_only_the_capabilities_it_has() {
     ));
     let outcome = futures_lite::future::block_on(runtime.apply(
         &session,
-        serde_json::json!({"sampling": {"temperature": 0.2}}),
+        ConfigurationChange {
+            expected_revision: Some(1),
+            override_value: serde_json::json!({"sampling": {"temperature": 0.2}}),
+            apply_now: true,
+        },
     ))
     .unwrap();
     assert_eq!(
         outcome,
         ConfigurationOutcome::Unsupported {
-            field: "sampling.temperature".to_owned()
+            fields: vec!["sampling.temperature".to_owned()]
         }
     );
 }

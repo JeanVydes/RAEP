@@ -358,17 +358,43 @@ pub trait Configuration {
     /// Adapter-specific failure.
     type Error: AdapterError;
 
-    /// Returns the effective, non-secret configuration.
-    fn effective<'a>(&'a self, session: &'a EntityId) -> BoxFuture<'a, Result<Value, Self::Error>>;
+    /// Returns the effective, non-secret configuration with its revision.
+    fn effective<'a>(
+        &'a self,
+        session: &'a EntityId,
+    ) -> BoxFuture<'a, Result<ConfigurationSnapshot, Self::Error>>;
 
-    /// Applies a requested override.
+    /// Applies a requested override conditionally on the revision the caller
+    /// saw.
     ///
-    /// Unsupported or unauthorized fields are rejected, never ignored.
+    /// A stale `expected_revision` never overwrites a newer configuration: it
+    /// returns [`ConfigurationOutcome::Conflict`]. Unsupported or unauthorized
+    /// fields are rejected by name, never ignored.
     fn apply<'a>(
         &'a mut self,
         session: &'a EntityId,
-        override_value: Value,
+        change: ConfigurationChange,
     ) -> BoxFuture<'a, Result<ConfigurationOutcome, Self::Error>>;
+}
+
+/// The effective configuration and the revision it belongs to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigurationSnapshot {
+    /// Effective, non-secret configuration.
+    pub value: Value,
+    /// Revision this value belongs to.
+    pub revision: u64,
+}
+
+/// One conditional configuration change.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigurationChange {
+    /// Revision the caller read; a different current revision is a conflict.
+    pub expected_revision: Option<u64>,
+    /// Requested override, field by field.
+    pub override_value: Value,
+    /// Whether the change must apply now (`true`) or at the next boundary.
+    pub apply_now: bool,
 }
 
 /// How a configuration request was handled.
@@ -379,20 +405,25 @@ pub enum ConfigurationOutcome {
         /// New configuration revision.
         revision: u64,
     },
-    /// Stored and applied at the next turn boundary.
+    /// Stored and applied at the next boundary.
     Deferred {
-        /// Current revision, unchanged.
+        /// Current revision, unchanged until activation.
         revision: u64,
     },
-    /// The field is not supported by this runtime.
-    Unsupported {
-        /// Rejected field path.
-        field: String,
+    /// The caller's expected revision is not the current one.
+    Conflict {
+        /// Revision currently effective.
+        current: u64,
     },
-    /// The caller may not change the field.
+    /// These fields are not supported by this runtime; nothing was applied.
+    Unsupported {
+        /// Rejected field paths.
+        fields: Vec<String>,
+    },
+    /// The caller may not change these fields; nothing was applied.
     Unauthorized {
-        /// Rejected field path.
-        field: String,
+        /// Rejected field paths.
+        fields: Vec<String>,
     },
 }
 

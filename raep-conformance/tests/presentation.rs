@@ -170,3 +170,68 @@ fn a_view_carries_no_authority_and_actions_use_the_operation_path() {
     ));
     let _ = Outcome::InFlight;
 }
+
+#[test]
+fn a_configuration_change_is_conditional_on_its_revision() {
+    use raep_ports::{Configuration, ConfigurationChange, ConfigurationOutcome};
+    let mut runtime = ReferenceRuntime::new();
+    let session = raep_domain::EntityId::new("session-1").unwrap();
+    let first = block_on(runtime.apply(
+        &session,
+        ConfigurationChange {
+            expected_revision: Some(0),
+            override_value: json!({"sampling": {"temperature": 0.2}}),
+            apply_now: true,
+        },
+    ))
+    .unwrap();
+    assert_eq!(first, ConfigurationOutcome::Applied { revision: 1 });
+
+    // A caller that read revision 0 must not overwrite revision 1.
+    let stale = block_on(runtime.apply(
+        &session,
+        ConfigurationChange {
+            expected_revision: Some(0),
+            override_value: json!({"sampling": {"temperature": 0.9}}),
+            apply_now: true,
+        },
+    ))
+    .unwrap();
+    assert_eq!(stale, ConfigurationOutcome::Conflict { current: 1 });
+
+    // The effective snapshot carries the revision it belongs to.
+    let snapshot = block_on(runtime.effective(&session)).unwrap();
+    assert_eq!(snapshot.revision, 1);
+    assert_eq!(snapshot.value["sampling"]["temperature"], 0.2);
+
+    // Every rejected field is reported, and nothing is applied.
+    let rejected = block_on(runtime.apply(
+        &session,
+        ConfigurationChange {
+            expected_revision: Some(1),
+            override_value: json!({"sampling": {"temperature": 0.1}, "unknown": 1}),
+            apply_now: true,
+        },
+    ))
+    .unwrap();
+    assert_eq!(
+        rejected,
+        ConfigurationOutcome::Unsupported {
+            fields: vec!["unknown".to_owned()]
+        }
+    );
+    assert_eq!(block_on(runtime.effective(&session)).unwrap().revision, 1);
+
+    // A deferred change does not advance the revision until it activates.
+    let deferred = block_on(runtime.apply(
+        &session,
+        ConfigurationChange {
+            expected_revision: Some(1),
+            override_value: json!({"reasoning": {"effort": "low"}}),
+            apply_now: false,
+        },
+    ))
+    .unwrap();
+    assert_eq!(deferred, ConfigurationOutcome::Deferred { revision: 1 });
+    assert_eq!(block_on(runtime.effective(&session)).unwrap().revision, 1);
+}
