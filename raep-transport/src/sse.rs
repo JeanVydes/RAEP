@@ -92,10 +92,32 @@ pub enum SseError {
 }
 
 /// Encodes RAEP events according to the SSE binding.
-#[derive(Clone, Debug, Default)]
-pub struct SseCodec;
+#[derive(Clone, Debug)]
+pub struct SseCodec {
+    max_data_bytes: usize,
+}
+
+impl Default for SseCodec {
+    fn default() -> Self {
+        Self {
+            max_data_bytes: DEFAULT_MAX_RECORD_BYTES,
+        }
+    }
+}
 
 impl SseCodec {
+    /// Creates a codec that accepts envelopes up to `max_data_bytes`.
+    pub fn with_limit(max_data_bytes: usize) -> Self {
+        Self {
+            max_data_bytes: max_data_bytes.max(1),
+        }
+    }
+
+    /// Returns the largest envelope this codec accepts, in bytes.
+    pub fn max_data_bytes(&self) -> usize {
+        self.max_data_bytes
+    }
+
     /// Creates the initial retry and keepalive records.
     pub fn prelude(&self) -> String {
         format!("retry: {DEFAULT_RETRY_MS}\n\n: keepalive\n\n")
@@ -134,6 +156,11 @@ impl SseCodec {
     /// [`SseError::EnvelopeMismatch`] when the framing disagrees with it, and
     /// [`SseError::InvalidJson`] when the frame type cannot be named.
     pub fn decode(&self, event: &SseEvent) -> Result<Envelope<Value>, SseError> {
+        if event.data.len() > self.max_data_bytes {
+            return Err(SseError::RecordTooLarge {
+                limit: self.max_data_bytes,
+            });
+        }
         let envelope: Envelope<Value> = serde_json::from_str(&event.data)
             .map_err(|error| SseError::InvalidData(error.to_string()))?;
         if let Some(id) = event.id {
@@ -505,7 +532,7 @@ impl SseDecoder {
     /// Parses one block, requiring it to be UTF-8.
     fn parse_block(&self, block: &[u8]) -> Result<SseRecord, SseError> {
         let text = std::str::from_utf8(block).map_err(|_| SseError::InvalidUtf8)?;
-        SseCodec.parse_record(text)
+        SseCodec::default().parse_record(text)
     }
 
     /// Clears all buffered state.

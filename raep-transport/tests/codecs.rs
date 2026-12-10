@@ -284,7 +284,7 @@ fn eof_after_a_complete_record_has_nothing_pending() {
 #[test]
 fn an_envelope_round_trips_through_the_codec() {
     let envelope = envelope(StandardFrameType::SessionState, Some(3));
-    let codec = SseCodec;
+    let codec = SseCodec::default();
     let text = codec.encode(&envelope).unwrap();
     assert!(text.starts_with("id: 3\nevent: SESSION_STATE\ndata: "));
     let mut decoder = SseDecoder::default();
@@ -299,7 +299,7 @@ fn an_envelope_round_trips_through_the_codec() {
 
 #[test]
 fn an_id_that_disagrees_with_the_envelope_seq_is_a_mismatch() {
-    let codec = SseCodec;
+    let codec = SseCodec::default();
     let envelope = envelope(StandardFrameType::SessionState, Some(7));
     let event = SseEvent {
         id: Some(8),
@@ -319,7 +319,7 @@ fn an_id_that_disagrees_with_the_envelope_seq_is_a_mismatch() {
 
 #[test]
 fn an_id_without_an_envelope_seq_is_a_mismatch() {
-    let codec = SseCodec;
+    let codec = SseCodec::default();
     let envelope = envelope(StandardFrameType::SessionState, None);
     let event = SseEvent {
         id: Some(1),
@@ -339,7 +339,7 @@ fn an_id_without_an_envelope_seq_is_a_mismatch() {
 
 #[test]
 fn an_event_name_that_disagrees_with_the_envelope_type_is_a_mismatch() {
-    let codec = SseCodec;
+    let codec = SseCodec::default();
     let envelope = envelope(StandardFrameType::SessionState, None);
     let event = SseEvent {
         id: None,
@@ -359,7 +359,7 @@ fn an_event_name_that_disagrees_with_the_envelope_type_is_a_mismatch() {
 
 #[test]
 fn an_extension_type_name_is_open_and_not_compared() {
-    let codec = SseCodec;
+    let codec = SseCodec::default();
     let mut envelope = Envelope::new(
         FrameType::Extension("acme.custom".to_owned()),
         serde_json::json!({}),
@@ -379,7 +379,9 @@ fn an_extension_type_name_is_open_and_not_compared() {
 #[test]
 fn the_prelude_decodes_into_a_retry_and_a_comment() {
     let mut decoder = SseDecoder::default();
-    let records = decoder.feed(SseCodec.prelude().as_bytes()).unwrap();
+    let records = decoder
+        .feed(SseCodec::default().prelude().as_bytes())
+        .unwrap();
     assert_eq!(
         records[0],
         SseRecord::Retry(raep_transport::DEFAULT_RETRY_MS)
@@ -422,7 +424,7 @@ fn invalid_utf8_in_a_decoded_record_is_explicit() {
 #[test]
 fn retry_and_data_in_one_block_keep_the_event() {
     use raep_transport::{SseCodec, SseRecord};
-    let record = SseCodec
+    let record = SseCodec::default()
         .parse_record("retry: 2000\ndata: hello\n\n")
         .unwrap();
     match record {
@@ -448,4 +450,20 @@ fn every_fragmentation_of_one_record_decodes_identically() {
             "split at {split}"
         );
     }
+}
+
+#[test]
+fn the_codec_rejects_an_oversized_envelope_data_field() {
+    use raep_transport::{SseCodec, SseError, SseEvent};
+    let codec = SseCodec::with_limit(16);
+    let event = SseEvent {
+        id: None,
+        event: "HELLO".to_owned(),
+        data: "x".repeat(17),
+        retry: None,
+    };
+    assert_eq!(
+        codec.decode(&event),
+        Err(SseError::RecordTooLarge { limit: 16 })
+    );
 }
