@@ -1,49 +1,45 @@
 #![warn(missing_docs)]
 
-//! Authentication and authorization for RAEP carriers.
+//! Authentication and authorization adapters for RAEP carriers.
 //!
-//! Identity verification and authorization are separate: an
-//! [`Authenticator`] proves who the caller is, and an [`Authorizer`] decides
-//! whether that principal may perform one operation on one resource. A
-//! capability, a resource id or a client-supplied identifier is never proof of
-//! either.
+//! The contracts are `raep-ports`': [`raep_ports::Authenticator`] proves who
+//! the caller is and [`raep_ports::Authorizer`] decides whether that principal
+//! may perform one operation on one resource. This module owns only the
+//! carrier-facing projection - a verified [`Identity`] with its expiry, the
+//! `Authorization` header parser and reference policy adapters - and never a
+//! second contract.
 //!
-//! The default HTTP composition uses [`AllowAll`] for authorization so a local
-//! reference server is usable, and requires an explicit [`Authenticator`]:
-//! there is no anonymous fallback.
+//! A capability, a resource id or a client-supplied identifier is never proof
+//! of either fact.
 
-use raep_ports::Principal;
+use raep_ports::{Authentication, Principal};
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// A verified caller identity.
+/// A verified caller identity with its credential expiry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Identity {
-    principal: Principal,
-    expires_at_millis: Option<i64>,
+    authentication: Authentication,
 }
 
 impl Identity {
-    /// Wraps an already verified principal.
+    /// Wraps an already verified authentication result.
     ///
-    /// This constructor does not verify anything: only an [`Authenticator`]
-    /// may produce an identity from a credential. It is public so adapters
-    /// outside this crate can return their verified result.
-    pub fn new(principal: Principal, expires_at_millis: Option<i64>) -> Self {
-        Self {
-            principal,
-            expires_at_millis,
-        }
+    /// This constructor does not verify anything: only an
+    /// [`raep_ports::Authenticator`] may produce an identity from a
+    /// credential.
+    pub fn from_authentication(authentication: Authentication) -> Self {
+        Self { authentication }
     }
 
     /// Returns the principal.
     pub fn principal(&self) -> &Principal {
-        &self.principal
+        &self.authentication.principal
     }
 
     /// Returns the credential expiry in Unix milliseconds.
     pub fn expires_at_millis(&self) -> Option<i64> {
-        self.expires_at_millis
+        self.authentication.expires_at_millis
     }
 
     /// Returns the principal's stable subject key, used for admission.
@@ -51,17 +47,17 @@ impl Identity {
     /// The encoding is owned by [`Principal::subject_key`]; this method never
     /// re-derives it.
     pub fn subject(&self) -> String {
-        self.principal.subject_key()
+        self.principal().subject_key()
     }
 
     /// Returns whether the identity has expired at a timestamp.
     pub fn is_expired(&self, now_millis: i64) -> bool {
-        self.expires_at_millis
+        self.expires_at_millis()
             .is_some_and(|expires| now_millis >= expires)
     }
 }
 
-/// Authentication failures.
+/// Authentication header failures.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AuthError {
     /// No credential was presented.
@@ -84,19 +80,6 @@ impl fmt::Display for AuthError {
 
 impl std::error::Error for AuthError {}
 
-/// Verifies a credential and returns its identity.
-pub trait Authenticator {
-    /// Adapter-specific failure.
-    type Error: std::error::Error + Send + Sync + 'static;
-
-    /// Verifies one credential.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AuthError`] for a missing, malformed or invalid credential.
-    fn authenticate(&self, credential: &str) -> Result<Identity, Self::Error>;
-}
-
 /// Extracts a bearer credential from an `Authorization` header value.
 ///
 /// # Errors
@@ -112,62 +95,31 @@ pub fn bearer_credential(header: Option<&str>) -> Result<&str, AuthError> {
     Ok(credential)
 }
 
-/// One authorization decision.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Decision {
-    /// The operation is permitted.
-    Allow,
-    /// The operation is denied with a safe reason.
-    Deny {
-        /// Reason safe to return to the caller.
-        reason: String,
-    },
-}
-
-/// Decides whether a principal may run an operation on a resource.
-pub trait Authorizer {
-    /// Adapter-specific failure.
-    type Error: std::error::Error + Send + Sync + 'static;
-
-    /// Evaluates one request.
-    ///
-    /// # Errors
-    ///
-    /// Returns an adapter error when the policy cannot be evaluated; callers
-    /// fail closed.
-    fn authorize(
-        &self,
-        identity: &Identity,
-        operation: &str,
-        resource: &str,
-    ) -> Result<Decision, Self::Error>;
-}
-
 /// An authorization policy that allows every authenticated principal.
 ///
 /// It is the reference deployment's policy, not a production default: a
-/// deployment that needs restrictions supplies its own [`Authorizer`].
+/// deployment that needs restrictions supplies its own
+/// [`raep_ports::Authorizer`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AllowAll;
 
-impl Authorizer for AllowAll {
+impl raep_ports::Authorizer for AllowAll {
     type Error = std::convert::Infallible;
 
-    fn authorize(
-        &self,
-        _identity: &Identity,
-        _operation: &str,
-        _resource: &str,
-    ) -> Result<Decision, Self::Error> {
-        Ok(Decision::Allow)
+    fn authorize<'a>(
+        &'a self,
+        _principal: &'a str,
+        _scope: &'a raep_domain::Scope,
+    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authorization, Self::Error>> {
+        Box::pin(async { Ok(raep_ports::Authorization::Allowed) })
     }
 }
 
 /// A minimal in-memory policy for the reference deployment.
 ///
-/// Grants are exact `(principal subject, operation, resource)` triples, or `*`
-/// for a wildcard component. Production deployments supply their own
-/// [`Authorizer`].
+/// Grants are exact `(principal subject, scope, resource)` triples, or `*` for
+/// a wildcard component. Production deployments supply their own
+/// [`raep_ports::Authorizer`].
 #[derive(Clone, Debug, Default)]
 pub struct StaticAuthorizer {
     grants: Vec<(String, String, String)>,
@@ -195,25 +147,36 @@ fn matches(pattern: &str, value: &str) -> bool {
     pattern == "*" || pattern == value
 }
 
-impl Authorizer for StaticAuthorizer {
+impl raep_ports::Authorizer for StaticAuthorizer {
     type Error = std::convert::Infallible;
 
-    fn authorize(
-        &self,
-        identity: &Identity,
-        operation: &str,
-        resource: &str,
-    ) -> Result<Decision, Self::Error> {
-        let subject = identity.subject();
-        let allowed = self.grants.iter().any(|(principal, granted, scope)| {
-            matches(principal, &subject) && matches(granted, operation) && matches(scope, resource)
-        });
-        Ok(if allowed {
-            Decision::Allow
-        } else {
-            Decision::Deny {
-                reason: "the principal is not authorized for this operation".to_owned(),
-            }
+    fn authorize<'a>(
+        &'a self,
+        principal: &'a str,
+        scope: &'a raep_domain::Scope,
+    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authorization, Self::Error>> {
+        // The carrier encodes the resource into the scope text as
+        // `<operation>@<resource>`; an exact grant must match both.
+        let (operation, resource) = scope
+            .as_str()
+            .split_once('@')
+            .unwrap_or((scope.as_str(), ""));
+        let allowed = self
+            .grants
+            .iter()
+            .any(|(granted_principal, granted, granted_resource)| {
+                matches(granted_principal, principal)
+                    && matches(granted, operation)
+                    && matches(granted_resource, resource)
+            });
+        Box::pin(async move {
+            Ok(if allowed {
+                raep_ports::Authorization::Allowed
+            } else {
+                raep_ports::Authorization::Denied {
+                    reason: "the principal is not authorized for this operation".to_owned(),
+                }
+            })
         })
     }
 }

@@ -12,7 +12,6 @@
 //! event and then continues from the live tail, so a client always knows
 //! whether it lost events.
 
-use crate::auth::{Authenticator, Authorizer, Decision};
 use crate::commands::{directory_session, identity_now};
 use crate::state::SharedState;
 use axum::{
@@ -42,8 +41,8 @@ pub async fn events<A, U>(
     headers: HeaderMap,
 ) -> Response
 where
-    A: Authorizer + Clone + Send + Sync + 'static,
-    U: Authenticator + Clone + Send + Sync + 'static,
+    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
+    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
 {
     let last_seen = match headers.get("last-event-id").map(|value| value.to_str()) {
         None => 0,
@@ -65,11 +64,14 @@ where
                 .into_response()
         }
     };
-    let identity = match state.authenticate_header(
+    let identity = match state
+        .authenticate_header(
         headers
             .get("authorization")
             .and_then(|value| value.to_str().ok()),
-    ) {
+        )
+        .await
+    {
         Ok(identity) => identity,
         Err(_) => {
             return (
@@ -89,10 +91,15 @@ where
     }
     match state
         .authorizer()
-        .authorize(&identity, "session.observe", &session_id)
+        .authorize(
+            &identity.subject(),
+            &raep_domain::Scope::new(format!("session.observe@{session_id}"))
+                .unwrap_or_else(|_| raep_domain::Scope::new("invalid").expect("bounded literal")),
+        )
+        .await
     {
-        Ok(Decision::Allow) => {}
-        Ok(Decision::Deny { reason }) => {
+        Ok(raep_ports::Authorization::Allowed) => {}
+        Ok(raep_ports::Authorization::Denied { reason }) => {
             return (
                 StatusCode::FORBIDDEN,
                 axum::Json(serde_json::json!({"error": {"code": "FORBIDDEN", "message": reason}})),

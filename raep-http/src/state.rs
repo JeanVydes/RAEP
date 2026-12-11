@@ -8,12 +8,12 @@
 //! on one session cannot block another session's attach, replay or
 //! acknowledgement.
 //!
-//! Authentication is composed here: a carrier that has no
-//! [`Authenticator`] configured has no anonymous fallback. The fanout is
+//! Authentication is composed here from a [`raep_ports::Authenticator`]: a
+//! carrier that has none configured has no anonymous fallback. The fanout is
 //! bounded and lossy by design: a slow consumer is told it lagged and resumes
 //! from replay instead of growing memory without limit.
 
-use crate::auth::{Authenticator, Identity};
+use crate::auth::{bearer_credential, AuthError, Identity};
 use raep_server::ProtocolServer;
 use raep_types::Envelope;
 use serde_json::Value;
@@ -89,32 +89,22 @@ impl<A, U> SharedState<A, U> {
     /// Returns [`CredentialError::Missing`] or [`CredentialError::Malformed`]
     /// for an absent or non-bearer header, and [`CredentialError::Adapter`]
     /// when the authenticator rejects the credential or fails.
-    pub fn authenticate_header(
+    pub async fn authenticate_header(
         &self,
         header: Option<&str>,
     ) -> Result<Identity, CredentialError<U::Error>>
     where
-        U: Authenticator,
+        U: raep_ports::Authenticator,
     {
-        let credential = crate::auth::bearer_credential(header).map_err(|error| match error {
-            crate::auth::AuthError::Missing => CredentialError::Missing,
+        let credential = bearer_credential(header).map_err(|error| match error {
+            AuthError::Missing => CredentialError::Missing,
             _ => CredentialError::Malformed,
         })?;
         self.authenticator
             .authenticate(credential)
+            .await
+            .map(Identity::from_authentication)
             .map_err(CredentialError::Adapter)
-    }
-
-    /// Verifies a raw credential and returns its identity.
-    ///
-    /// # Errors
-    ///
-    /// Returns the authenticator's error for an invalid or expired credential.
-    pub fn authenticate(&self, credential: &str) -> Result<Identity, U::Error>
-    where
-        U: Authenticator,
-    {
-        self.authenticator.authenticate(credential)
     }
 
     /// Subscribes to live events.

@@ -1,42 +1,57 @@
-use raep_http::auth::{
-    bearer_credential, AttachmentBudget, AuthError, Authenticator, Authorizer, Decision, Identity,
-    StaticAuthorizer,
-};
+use raep_http::auth::{bearer_credential, AttachmentBudget, AuthError, Identity, StaticAuthorizer};
 use raep_http::state::{SessionLocks, SharedState};
 use raep_ports::Principal;
 use raep_server::{ProtocolServer, ServerConfig};
 use serde_json::json;
 
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(value) => return value,
+            std::task::Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
 fn identity(subject: &str) -> Identity {
-    Identity::new(
-        Principal {
-            subject: subject.to_owned(),
-            tenant: None,
-            claims: json!({}),
-        },
-        None,
-    )
+    Identity::from_authentication(raep_ports::Authentication {
+        principal: Principal::new(subject, None, json!({})),
+        expires_at_millis: None,
+    })
 }
 
 struct HeaderAuthenticator;
 
-impl Authenticator for HeaderAuthenticator {
+impl raep_ports::Authenticator for HeaderAuthenticator {
     type Error = AuthError;
 
-    fn authenticate(&self, credential: &str) -> Result<Identity, AuthError> {
-        // The token is the subject in this fixture; a real adapter would
-        // verify a signed credential.
-        if credential == "expired" {
-            return Ok(Identity::new(
-                Principal {
-                    subject: "alice".to_owned(),
-                    tenant: None,
-                    claims: json!({}),
-                },
-                Some(0),
-            ));
-        }
-        Ok(identity(credential))
+    fn authenticate<'a>(
+        &'a self,
+        credential: &'a str,
+    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authentication, AuthError>> {
+        Box::pin(async move {
+            // The token is the subject in this fixture; a real adapter would
+            // verify a signed credential.
+            if credential == "expired" {
+                return Ok(raep_ports::Authentication {
+                    principal: Principal::new("alice", None, json!({})),
+                    expires_at_millis: Some(0),
+                });
+            }
+            Ok(raep_ports::Authentication {
+                principal: Principal::new(credential, None, json!({})),
+                expires_at_millis: None,
+            })
+        })
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        credential: &'a str,
+    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authentication, AuthError>> {
+        self.authenticate(credential)
     }
 }
 
@@ -56,24 +71,43 @@ fn a_forged_client_identity_is_not_a_principal() {
     // The frame claims to be alice; the credential says mallory.
     let mut policy = StaticAuthorizer::new();
     policy.grant("alice", "command", "session-1");
-    let claimed = identity("alice");
+    let claimed = identity("alice").subject();
     // The server derives identity from the credential, never from the frame.
-    let credential = HeaderAuthenticator.authenticate("mallory").unwrap();
+    let credential = Identity::from_authentication(
+        block_on(raep_ports::Authenticator::authenticate(
+            &HeaderAuthenticator,
+            "mallory",
+        ))
+        .unwrap(),
+    )
+    .subject();
     assert_eq!(
-        policy.authorize(&claimed, "command", "session-1").unwrap(),
-        Decision::Allow
+        block_on(raep_ports::Authorizer::authorize(
+            &policy,
+            &claimed,
+            &raep_domain::Scope::new("command@session-1").unwrap()
+        )),
+        Ok(raep_ports::Authorization::Allowed)
     );
     assert!(matches!(
-        policy
-            .authorize(&credential, "command", "session-1")
-            .unwrap(),
-        Decision::Deny { .. }
+        block_on(raep_ports::Authorizer::authorize(
+            &policy,
+            &credential,
+            &raep_domain::Scope::new("command@session-1").unwrap()
+        )),
+        Ok(raep_ports::Authorization::Denied { .. })
     ));
 }
 
 #[test]
 fn an_expired_credential_is_refused_before_authorization() {
-    let identity = HeaderAuthenticator.authenticate("expired").unwrap();
+    let identity = Identity::from_authentication(
+        block_on(raep_ports::Authenticator::authenticate(
+            &HeaderAuthenticator,
+            "expired",
+        ))
+        .unwrap(),
+    );
     assert!(identity.is_expired(0));
     assert!(identity.is_expired(1));
     assert!(!identity.is_expired(-1));
@@ -83,18 +117,30 @@ fn an_expired_credential_is_refused_before_authorization() {
 fn unauthorized_attachment_and_history_are_denied() {
     let mut policy = StaticAuthorizer::new();
     policy.grant("alice", "observe", "session-1");
-    let alice = identity("alice");
+    let alice = identity("alice").subject();
     assert_eq!(
-        policy.authorize(&alice, "observe", "session-1").unwrap(),
-        Decision::Allow
+        block_on(raep_ports::Authorizer::authorize(
+            &policy,
+            &alice,
+            &raep_domain::Scope::new("observe@session-1").unwrap()
+        )),
+        Ok(raep_ports::Authorization::Allowed)
     );
     assert!(matches!(
-        policy.authorize(&alice, "observe", "session-2").unwrap(),
-        Decision::Deny { .. }
+        block_on(raep_ports::Authorizer::authorize(
+            &policy,
+            &alice,
+            &raep_domain::Scope::new("observe@session-2").unwrap()
+        )),
+        Ok(raep_ports::Authorization::Denied { .. })
     ));
     assert!(matches!(
-        policy.authorize(&alice, "control", "session-1").unwrap(),
-        Decision::Deny { .. }
+        block_on(raep_ports::Authorizer::authorize(
+            &policy,
+            &alice,
+            &raep_domain::Scope::new("control@session-1").unwrap()
+        )),
+        Ok(raep_ports::Authorization::Denied { .. })
     ));
 }
 
@@ -104,10 +150,14 @@ fn a_relationship_is_not_a_grant() {
     // client to control the child.
     let mut policy = StaticAuthorizer::new();
     policy.grant("parent-user", "observe", "parent-session");
-    let user = identity("parent-user");
+    let user = identity("parent-user").subject();
     assert!(matches!(
-        policy.authorize(&user, "control", "child-session").unwrap(),
-        Decision::Deny { .. }
+        block_on(raep_ports::Authorizer::authorize(
+            &policy,
+            &user,
+            &raep_domain::Scope::new("control@child-session").unwrap()
+        )),
+        Ok(raep_ports::Authorization::Denied { .. })
     ));
 }
 
@@ -116,10 +166,13 @@ fn a_foreign_resource_answers_not_found_not_forbidden() {
     // The policy denies by absence; the HTTP layer maps an unknown resource
     // to NOT_FOUND before it ever reaches a 403, so ids cannot be probed.
     let policy = StaticAuthorizer::new();
-    let decision = policy
-        .authorize(&identity("anyone"), "observe", "other-tenants-session")
-        .unwrap();
-    assert!(matches!(decision, Decision::Deny { .. }));
+    let decision = block_on(raep_ports::Authorizer::authorize(
+        &policy,
+        &identity("anyone").subject(),
+        &raep_domain::Scope::new("observe@other-tenants-session").unwrap(),
+    ))
+    .unwrap();
+    assert!(matches!(decision, raep_ports::Authorization::Denied { .. }));
     let error = raep_server::ServerError::InvalidFrame("session not found".to_owned());
     assert_eq!(error.wire_code(), "INVALID_FRAME");
 }

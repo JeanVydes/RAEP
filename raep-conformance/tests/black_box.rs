@@ -16,47 +16,57 @@ const CREDENTIAL: &str = "alice";
 #[derive(Clone)]
 struct TestAuthenticator;
 
-impl raep_http::auth::Authenticator for TestAuthenticator {
+impl raep_ports::Authenticator for TestAuthenticator {
     type Error = raep_http::auth::AuthError;
 
-    fn authenticate(
-        &self,
-        credential: &str,
-    ) -> Result<raep_http::auth::Identity, raep_http::auth::AuthError> {
-        match credential {
-            CREDENTIAL => Ok(raep_http::auth::Identity::new(
-                raep_ports::Principal::new("alice", None, serde_json::json!({})),
-                None,
-            )),
-            "expired" => Ok(raep_http::auth::Identity::new(
-                raep_ports::Principal::new("alice", None, serde_json::json!({})),
-                Some(0),
-            )),
-            _ => Err(raep_http::auth::AuthError::Invalid),
-        }
+    fn authenticate<'a>(
+        &'a self,
+        credential: &'a str,
+    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authentication, Self::Error>> {
+        Box::pin(async move {
+            match credential {
+                CREDENTIAL => Ok(raep_ports::Authentication {
+                    principal: raep_ports::Principal::new("alice", None, serde_json::json!({})),
+                    expires_at_millis: None,
+                }),
+                "expired" => Ok(raep_ports::Authentication {
+                    principal: raep_ports::Principal::new("alice", None, serde_json::json!({})),
+                    expires_at_millis: Some(0),
+                }),
+                _ => Err(raep_http::auth::AuthError::Invalid),
+            }
+        })
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        credential: &'a str,
+    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authentication, Self::Error>> {
+        self.authenticate(credential)
     }
 }
 
 #[derive(Clone)]
 struct TestAuthorizer;
 
-impl raep_http::auth::Authorizer for TestAuthorizer {
+impl raep_ports::Authorizer for TestAuthorizer {
     type Error = std::convert::Infallible;
 
-    fn authorize(
-        &self,
-        identity: &raep_http::auth::Identity,
-        _operation: &str,
-        _resource: &str,
-    ) -> Result<raep_http::auth::Decision, Self::Error> {
+    fn authorize<'a>(
+        &'a self,
+        principal: &'a str,
+        _scope: &'a raep_domain::Scope,
+    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authorization, Self::Error>> {
         // Only alice is granted anything; every other principal is denied.
-        if identity.subject() == "alice" {
-            Ok(raep_http::auth::Decision::Allow)
-        } else {
-            Ok(raep_http::auth::Decision::Deny {
-                reason: "not granted".to_owned(),
+        Box::pin(async move {
+            Ok(if principal == "alice" {
+                raep_ports::Authorization::Allowed
+            } else {
+                raep_ports::Authorization::Denied {
+                    reason: "not granted".to_owned(),
+                }
             })
-        }
+        })
     }
 }
 

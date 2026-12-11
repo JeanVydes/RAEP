@@ -6,7 +6,7 @@
 //! semantics stay in `raep-server`, and runtime work stays behind
 //! `raep-ports` capability contracts.
 
-use crate::auth::{AllowAll, Authorizer};
+use crate::auth::AllowAll;
 use crate::commands;
 use crate::sse;
 use crate::state::SharedState;
@@ -25,8 +25,8 @@ pub const WEBSOCKET_PROTOCOL: &str = "raep.v1";
 /// Builds the RFC transport routes.
 pub fn router<A, U>(state: Arc<SharedState<A, U>>) -> Router
 where
-    A: Authorizer + Clone + Send + Sync + 'static,
-    U: crate::auth::Authenticator + Clone + Send + Sync + 'static,
+    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
+    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
 {
     Router::new()
         .route("/raep/v1/ws", get(websocket::upgrade::<A, U>))
@@ -64,8 +64,8 @@ pub fn shared_state<A, U>(
     event_capacity: usize,
 ) -> Result<Arc<SharedState<A, U>>, &'static str>
 where
-    A: Authorizer,
-    U: crate::auth::Authenticator,
+    A: raep_ports::Authorizer,
+    U: raep_ports::Authenticator,
 {
     Ok(Arc::new(SharedState::new(
         server,
@@ -87,15 +87,15 @@ pub fn reference_state<U>(
     event_capacity: usize,
 ) -> Result<Arc<SharedState<AllowAll, U>>, &'static str>
 where
-    U: crate::auth::Authenticator,
+    U: raep_ports::Authenticator,
 {
     shared_state(server, AllowAll, authenticator, event_capacity)
 }
 
 async fn info<A, U>(State(state): State<Arc<SharedState<A, U>>>) -> Json<Value>
 where
-    A: Authorizer + Clone + Send + Sync + 'static,
-    U: crate::auth::Authenticator + Clone + Send + Sync + 'static,
+    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
+    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
 {
     Json(state.server().info())
 }

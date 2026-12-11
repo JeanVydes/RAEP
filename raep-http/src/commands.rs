@@ -8,7 +8,6 @@
 //! arrive on the session stream, and every other outcome carries its typed
 //! error.
 
-use crate::auth::{Authenticator, Authorizer, Decision};
 use crate::state::SharedState;
 use axum::{
     extract::State,
@@ -34,8 +33,8 @@ pub async fn commands<A, U>(
     body: axum::body::Bytes,
 ) -> Response
 where
-    A: Authorizer + Clone + Send + Sync + 'static,
-    U: Authenticator + Clone + Send + Sync + 'static,
+    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
+    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
 {
     if body.len() > MAX_COMMAND_BYTES {
         return error_response(
@@ -44,11 +43,14 @@ where
             "the command exceeds the frame limit",
         );
     }
-    let identity = match state.authenticate_header(
-        headers
-            .get("authorization")
-            .and_then(|value| value.to_str().ok()),
-    ) {
+    let identity = match state
+        .authenticate_header(
+            headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
+        )
+        .await
+    {
         Ok(identity) => identity,
         Err(_) => {
             return error_response(
@@ -93,10 +95,16 @@ where
     let operation = operation_name(&frame);
     match state
         .authorizer()
-        .authorize(&identity, operation, &resource)
+        .authorize(
+            &identity.subject(),
+            &raep_domain::Scope::new(format!("{operation}@{resource}"))
+                .map_err(|_| raep_server::ServerError::InvalidFrame("invalid scope".to_owned()))
+                .unwrap_or_else(|_| raep_domain::Scope::new("invalid").expect("bounded literal")),
+        )
+        .await
     {
-        Ok(Decision::Allow) => {}
-        Ok(Decision::Deny { reason }) => {
+        Ok(raep_ports::Authorization::Allowed) => {}
+        Ok(raep_ports::Authorization::Denied { reason }) => {
             return error_response(StatusCode::FORBIDDEN, "FORBIDDEN", &reason)
         }
         Err(_) => {

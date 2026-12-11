@@ -8,7 +8,7 @@
 //! the carrier never decides protocol semantics and never fabricates an
 //! acceptance.
 
-use crate::auth::{Authenticator, Authorizer, Decision};
+use crate::auth::Identity;
 use crate::commands::{directory_session, identity_now, server_error_response};
 use crate::router::WEBSOCKET_PROTOCOL;
 use crate::state::SharedState;
@@ -33,8 +33,8 @@ pub async fn upgrade<A, U>(
     mut upgrade: WebSocketUpgrade,
 ) -> Response
 where
-    A: Authorizer + Clone + Send + Sync + 'static,
-    U: Authenticator + Clone + Send + Sync + 'static,
+    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
+    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
 {
     let offered = upgrade
         .requested_protocols()
@@ -46,11 +46,14 @@ where
         )
             .into_response();
     }
-    let identity = match state.authenticate_header(
-        headers
-            .get("authorization")
-            .and_then(|value| value.to_str().ok()),
-    ) {
+    let identity = match state
+        .authenticate_header(
+            headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
+        )
+        .await
+    {
         Ok(identity) => identity,
         Err(_) => return (StatusCode::UNAUTHORIZED, "authentication is required").into_response(),
     };
@@ -66,13 +69,10 @@ where
         .into_response()
 }
 
-async fn connection<A, U>(
-    state: Arc<SharedState<A, U>>,
-    mut socket: WebSocket,
-    identity: crate::auth::Identity,
-) where
-    A: Authorizer + Clone + Send + Sync + 'static,
-    U: Authenticator + Clone + Send + Sync + 'static,
+async fn connection<A, U>(state: Arc<SharedState<A, U>>, mut socket: WebSocket, identity: Identity)
+where
+    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
+    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
 {
     let hello = state.server().hello(identity_now()).ok();
     let Some(hello) = hello else {
@@ -119,10 +119,22 @@ async fn connection<A, U>(
                 if !resource.is_empty() && !attachment.is_some() {
                     match state
                         .authorizer()
-                        .authorize(&identity, operation, &resource)
+                        .authorize(
+                            &identity.subject(),
+                            &raep_domain::Scope::new(format!("{operation}@{resource}"))
+                                .map_err(|_| {
+                                    raep_server::ServerError::InvalidFrame(
+                                        "invalid scope".to_owned(),
+                                    )
+                                })
+                                .unwrap_or_else(|_| {
+                                    raep_domain::Scope::new("invalid").expect("bounded literal")
+                                }),
+                        )
+                        .await
                     {
-                        Ok(Decision::Allow) => {}
-                        Ok(Decision::Deny { reason }) => {
+                        Ok(raep_ports::Authorization::Allowed) => {}
+                        Ok(raep_ports::Authorization::Denied { reason }) => {
                             if send_frame(&mut socket, &error_frame("FORBIDDEN", &reason, false))
                                 .await
                                 .is_err()

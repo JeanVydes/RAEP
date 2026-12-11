@@ -7,7 +7,6 @@
 //! operation on the specific session, and asks the runtime capability that
 //! owns the data; it never invents an answer when the capability is absent.
 
-use crate::auth::{Authenticator, Authorizer, Decision};
 use crate::commands::{identity_now, server_error_response};
 use crate::state::SharedState;
 use axum::{
@@ -28,14 +27,17 @@ pub async fn history<A, U>(
     axum::extract::Query(query): axum::extract::Query<std::collections::BTreeMap<String, String>>,
 ) -> Response
 where
-    A: Authorizer + Clone + Send + Sync + 'static,
-    U: Authenticator + Clone + Send + Sync + 'static,
+    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
+    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
 {
-    let identity = match state.authenticate_header(
-        headers
-            .get("authorization")
-            .and_then(|value| value.to_str().ok()),
-    ) {
+    let identity = match state
+        .authenticate_header(
+            headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
+        )
+        .await
+    {
         Ok(identity) => identity,
         Err(_) => return unauthorized(),
     };
@@ -44,10 +46,17 @@ where
     }
     match state
         .authorizer()
-        .authorize(&identity, "history.read", &session_id)
+        .authorize(
+            &identity.subject(),
+            &raep_domain::Scope::new(format!("history.read@{session_id}"))
+                .unwrap_or_else(|_| raep_domain::Scope::new("invalid").expect("bounded literal")),
+        )
+        .await
     {
-        Ok(Decision::Allow) => {}
-        Ok(Decision::Deny { reason }) => return error(StatusCode::FORBIDDEN, "FORBIDDEN", &reason),
+        Ok(raep_ports::Authorization::Allowed) => {}
+        Ok(raep_ports::Authorization::Denied { reason }) => {
+            return error(StatusCode::FORBIDDEN, "FORBIDDEN", &reason)
+        }
         Err(_) => {
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -150,14 +159,17 @@ pub async fn configuration<A, U>(
     headers: HeaderMap,
 ) -> Response
 where
-    A: Authorizer + Clone + Send + Sync + 'static,
-    U: Authenticator + Clone + Send + Sync + 'static,
+    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
+    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
 {
-    let identity = match state.authenticate_header(
-        headers
-            .get("authorization")
-            .and_then(|value| value.to_str().ok()),
-    ) {
+    let identity = match state
+        .authenticate_header(
+            headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
+        )
+        .await
+    {
         Ok(identity) => identity,
         Err(_) => return unauthorized(),
     };
@@ -166,10 +178,17 @@ where
     }
     match state
         .authorizer()
-        .authorize(&identity, "session.read", &session_id)
+        .authorize(
+            &identity.subject(),
+            &raep_domain::Scope::new(format!("session.read@{session_id}"))
+                .unwrap_or_else(|_| raep_domain::Scope::new("invalid").expect("bounded literal")),
+        )
+        .await
     {
-        Ok(Decision::Allow) => {}
-        Ok(Decision::Deny { reason }) => return error(StatusCode::FORBIDDEN, "FORBIDDEN", &reason),
+        Ok(raep_ports::Authorization::Allowed) => {}
+        Ok(raep_ports::Authorization::Denied { reason }) => {
+            return error(StatusCode::FORBIDDEN, "FORBIDDEN", &reason)
+        }
         Err(_) => {
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -223,14 +242,17 @@ pub async fn configure<A, U>(
     Json(body): Json<Value>,
 ) -> Response
 where
-    A: Authorizer + Clone + Send + Sync + 'static,
-    U: Authenticator + Clone + Send + Sync + 'static,
+    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
+    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
 {
-    let identity = match state.authenticate_header(
-        headers
-            .get("authorization")
-            .and_then(|value| value.to_str().ok()),
-    ) {
+    let identity = match state
+        .authenticate_header(
+            headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
+        )
+        .await
+    {
         Ok(identity) => identity,
         Err(_) => return unauthorized(),
     };
@@ -239,10 +261,17 @@ where
     }
     match state
         .authorizer()
-        .authorize(&identity, "session.configure", &session_id)
+        .authorize(
+            &identity.subject(),
+            &raep_domain::Scope::new(format!("session.configure@{session_id}"))
+                .unwrap_or_else(|_| raep_domain::Scope::new("invalid").expect("bounded literal")),
+        )
+        .await
     {
-        Ok(Decision::Allow) => {}
-        Ok(Decision::Deny { reason }) => return error(StatusCode::FORBIDDEN, "FORBIDDEN", &reason),
+        Ok(raep_ports::Authorization::Allowed) => {}
+        Ok(raep_ports::Authorization::Denied { reason }) => {
+            return error(StatusCode::FORBIDDEN, "FORBIDDEN", &reason)
+        }
         Err(_) => {
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
