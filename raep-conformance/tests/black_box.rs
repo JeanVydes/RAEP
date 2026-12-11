@@ -423,3 +423,174 @@ async fn session_resources_are_authorized_and_typed() {
         reqwest::StatusCode::UNPROCESSABLE_ENTITY
     );
 }
+
+/// Core profile: the connection lifecycle the RFC requires.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn core_connection_lifecycle() {
+    let address = serve().await;
+    let mut socket = websocket(address, Some(CREDENTIAL)).await.expect("connect");
+    let hello = next_json(&mut socket).await;
+    assert_eq!(hello["type"], "HELLO");
+    assert_eq!(hello["session_id"], "");
+    assert!(hello["payload"]["capabilities"]
+        .as_array()
+        .expect("capabilities")
+        .iter()
+        .any(|capability| capability == "transport.ws"));
+
+    send_json(
+        &mut socket,
+        &envelope(
+            "SESSION_ATTACH",
+            "session-1",
+            "attach-1",
+            serde_json::json!({"agent_id": "demo", "mode": "controller"}),
+        ),
+    )
+    .await;
+    let attached = next_json(&mut socket).await;
+    assert_eq!(attached["type"], "SESSION_ATTACHED");
+    assert_eq!(attached["ref"], "attach-1");
+    assert!(attached["payload"]["last_seq"].is_number());
+
+    // A second connection attaches as observer and may not control.
+    let mut observer = websocket(address, Some(CREDENTIAL)).await.expect("connect");
+    let _ = next_json(&mut observer).await;
+    send_json(
+        &mut observer,
+        &envelope(
+            "SESSION_ATTACH",
+            "session-1",
+            "attach-observer",
+            serde_json::json!({"agent_id": "demo", "mode": "observer"}),
+        ),
+    )
+    .await;
+    let observer_attached = next_json(&mut observer).await;
+    assert_eq!(observer_attached["type"], "SESSION_ATTACHED");
+    send_json(
+        &mut observer,
+        &envelope(
+            "USER_INPUT",
+            "session-1",
+            "input-observer",
+            serde_json::json!({"prompt": "should not run"}),
+        ),
+    )
+    .await;
+    let refused = next_json(&mut observer).await;
+    assert_eq!(refused["type"], "ERROR");
+    assert_eq!(refused["payload"]["code"], "FORBIDDEN");
+
+    // Detach releases the attachment.
+    send_json(
+        &mut socket,
+        &envelope(
+            "SESSION_DETACH",
+            "session-1",
+            "detach-1",
+            serde_json::json!({}),
+        ),
+    )
+    .await;
+    let detached = next_json(&mut socket).await;
+    assert_eq!(detached["type"], "USER_INPUT_ACCEPTED");
+    assert_eq!(detached["payload"]["detached"], true);
+}
+
+/// Resilient profile: ordering, replay and acknowledgement over SSE.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resilient_replay_and_acknowledgement() {
+    let address = serve().await;
+    let client = reqwest::Client::new();
+    let attach = |id: &str| {
+        envelope(
+            "SESSION_ATTACH",
+            "session-1",
+            id,
+            serde_json::json!({"agent_id": "demo"}),
+        )
+    };
+    let post = |body: serde_json::Value| {
+        client
+            .post(format!(
+                "http://{address}/raep/v1/sessions/session-1/commands"
+            ))
+            .header("authorization", format!("Bearer {CREDENTIAL}"))
+            .json(&body)
+            .send()
+    };
+    post(attach("attach-1")).await.expect("attach");
+
+    // Two executed inputs produce contiguous sequences.
+    for id in ["input-1", "input-2"] {
+        let response = post(envelope(
+            "USER_INPUT",
+            "session-1",
+            id,
+            serde_json::json!({"prompt": "hello"}),
+        ))
+        .await
+        .expect("input");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+    }
+
+    // A reconnecting stream with Last-Event-ID=1 replays from 2 without gaps.
+    let stream = client
+        .get(format!(
+            "http://{address}/raep/v1/sessions/session-1/events"
+        ))
+        .header("authorization", format!("Bearer {CREDENTIAL}"))
+        .header("last-event-id", "1")
+        .send()
+        .await
+        .expect("stream");
+    assert_eq!(stream.status(), reqwest::StatusCode::OK);
+    let mut stream = stream;
+    // The stream starts with HELLO; the first *sequenced* event is the replay.
+    let first_sequenced = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let chunk = stream.chunk().await.expect("chunk").expect("valid chunk");
+            let text = String::from_utf8_lossy(&chunk).to_string();
+            if let Some(id) = text
+                .lines()
+                .find_map(|line| line.strip_prefix("id: "))
+                .and_then(|id| id.trim().parse::<u64>().ok())
+            {
+                return (id, text);
+            }
+        }
+    })
+    .await
+    .expect("a sequenced event before the timeout");
+    // The first replayed event is the second accepted input (seq 2), never a
+    // duplicate of seq 1 and never a gap.
+    assert_eq!(
+        first_sequenced.0, 2,
+        "replay must start after Last-Event-ID: {}",
+        first_sequenced.1
+    );
+
+    // A malformed Last-Event-ID is an explicit error, not a silent restart.
+    let invalid = client
+        .get(format!(
+            "http://{address}/raep/v1/sessions/session-1/events"
+        ))
+        .header("authorization", format!("Bearer {CREDENTIAL}"))
+        .header("last-event-id", "not-a-number")
+        .send()
+        .await
+        .expect("stream");
+    assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // An ACK for a sequence the stream never produced is rejected.
+    let ack = post(envelope(
+        "ACK",
+        "session-1",
+        "ack-1",
+        serde_json::json!({"last_seq": 999}),
+    ))
+    .await
+    .expect("ack");
+    assert_eq!(ack.status(), reqwest::StatusCode::BAD_REQUEST);
+}

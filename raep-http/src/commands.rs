@@ -211,7 +211,9 @@ pub fn directory_session<A, U>(
 /// Maps a protocol failure onto its HTTP status and wire code.
 pub fn server_error_response(error: &ServerError) -> Response {
     let status = match error {
-        ServerError::InvalidFrame(_) | ServerError::InvalidState(_) => StatusCode::BAD_REQUEST,
+        ServerError::InvalidFrame(_) | ServerError::InvalidState(_) | ServerError::Delivery(_) => {
+            StatusCode::BAD_REQUEST
+        }
         ServerError::UnsupportedVersion(_) => StatusCode::UPGRADE_REQUIRED,
         ServerError::UnsupportedOperation(_) => StatusCode::UNPROCESSABLE_ENTITY,
         ServerError::IdempotencyConflict => StatusCode::CONFLICT,
@@ -222,7 +224,7 @@ pub fn server_error_response(error: &ServerError) -> Response {
         ServerError::CapabilityRequired(_) => StatusCode::PRECONDITION_FAILED,
         ServerError::Forbidden(_) | ServerError::NotAuthorizedAttachment => StatusCode::FORBIDDEN,
         ServerError::Unauthenticated | ServerError::Expired => StatusCode::UNAUTHORIZED,
-        ServerError::OutcomeNotRetained | ServerError::Delivery(_) | ServerError::Runtime(_) => {
+        ServerError::OutcomeNotRetained | ServerError::Runtime(_) => {
             StatusCode::INTERNAL_SERVER_ERROR
         }
     };

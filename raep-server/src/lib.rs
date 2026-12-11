@@ -143,7 +143,9 @@ impl ServerError {
             Self::IdempotencyConflict => "IDEMPOTENCY_CONFLICT",
             Self::OperationInFlight => "SESSION_BUSY",
             Self::OutcomeNotRetained => "INTERNAL",
-            Self::Delivery(_) => "INTERNAL",
+            // A delivery rejection is the caller's frame being wrong (a future
+            // ACK, a hole, an unknown consumer), not a server fault.
+            Self::Delivery(_) => "INVALID_FRAME",
             Self::NotAccepting => "UNAVAILABLE",
             Self::SessionNotFound => "SESSION_NOT_FOUND",
             Self::SessionLimit { .. } => "UNAVAILABLE",
