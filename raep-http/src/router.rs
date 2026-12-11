@@ -40,6 +40,14 @@ where
             "/raep/v1/sessions/{session_id}/commands",
             post(commands::commands::<A, U>),
         )
+        .route(
+            "/raep/v1/sessions/{session_id}/history",
+            get(crate::resources::history::<A, U>),
+        )
+        .route(
+            "/raep/v1/sessions/{session_id}/configuration",
+            get(crate::resources::configuration::<A, U>).post(crate::resources::configure::<A, U>),
+        )
         .with_state(state)
 }
 

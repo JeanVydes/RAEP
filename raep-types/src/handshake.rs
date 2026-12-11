@@ -350,6 +350,10 @@ pub struct HelloLimits {
     pub max_export_bytes: Option<u64>,
     /// Lifetime of an export download, in seconds.
     pub export_ttl_s: Option<u64>,
+    /// Largest history page, in items.
+    pub max_history_page_items: Option<u64>,
+    /// Largest history page, in serialized bytes.
+    pub max_history_page_bytes: Option<u64>,
 }
 
 /// Server handshake payload.
