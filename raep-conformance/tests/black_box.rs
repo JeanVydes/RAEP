@@ -370,3 +370,56 @@ async fn a_duplicate_operation_does_not_repeat_its_effect() {
         "the retry replays the original outcome instead of re-executing"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_resources_are_authorized_and_typed() {
+    let address = serve().await;
+    let client = reqwest::Client::new();
+    // Unauthenticated resource reads are refused.
+    let anonymous = client
+        .get(format!(
+            "http://{address}/raep/v1/sessions/session-1/history"
+        ))
+        .send()
+        .await
+        .expect("request");
+    assert_eq!(anonymous.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // The reference server exposes no runtime, so history is an explicit
+    // unsupported answer, never an empty page.
+    let history = client
+        .get(format!(
+            "http://{address}/raep/v1/sessions/session-1/history"
+        ))
+        .header("authorization", format!("Bearer {CREDENTIAL}"))
+        .send()
+        .await
+        .expect("request");
+    assert_eq!(history.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
+    let body: serde_json::Value = history.json().await.expect("JSON body");
+    assert_eq!(body["error"]["code"], "UNKNOWN_TYPE");
+
+    // An invalid page bound is rejected before any runtime work.
+    let invalid = client
+        .get(format!(
+            "http://{address}/raep/v1/sessions/session-1/history?limit=0"
+        ))
+        .header("authorization", format!("Bearer {CREDENTIAL}"))
+        .send()
+        .await
+        .expect("request");
+    assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let configuration = client
+        .get(format!(
+            "http://{address}/raep/v1/sessions/session-1/configuration"
+        ))
+        .header("authorization", format!("Bearer {CREDENTIAL}"))
+        .send()
+        .await
+        .expect("request");
+    assert_eq!(
+        configuration.status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY
+    );
+}
