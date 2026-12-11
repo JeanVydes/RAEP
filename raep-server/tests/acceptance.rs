@@ -233,3 +233,30 @@ fn the_session_directory_is_bounded() {
     let error = server.session("second").unwrap_err();
     assert!(matches!(error, ServerError::SessionLimit { max: 1 }));
 }
+
+#[test]
+fn a_repeated_cancel_is_deduplicated() {
+    let mut server = server();
+    let alice = caller("alice");
+    let controller = AttachmentId::new("conn-1").unwrap();
+    attach(&mut server, "session-1", &controller, &alice).unwrap();
+    let mut cancel = frame(StandardFrameType::CancelTurn, "session-1");
+    cancel.payload = json!({"reason": "user"});
+    let run = || {
+        let mut handle = server.session("session-1").unwrap();
+        futures_lite_block_on(handle.dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(
+            &raep_types::OperationCatalog::new(1),
+            Request {
+                frame: &cancel,
+                caller: &alice,
+                attachment: Some(&controller),
+                mode: Some(AttachMode::Controller),
+                now_millis: 2,
+            },
+            None,
+        ))
+    };
+    assert!(matches!(run(), Ok(Outcome::Executed { .. })));
+    // The same operation identity never executes twice.
+    assert!(matches!(run(), Ok(Outcome::Replayed { .. })));
+}

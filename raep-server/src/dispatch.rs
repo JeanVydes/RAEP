@@ -219,6 +219,12 @@ impl SessionHandle {
                 )
                 .await
             }
+            FrameType::Standard(StandardFrameType::CancelTurn) => {
+                self.dispatch_governed(
+                    frame, caller, attachment, mode, &resource, now_millis, runtime,
+                )
+                .await
+            }
             _ => Err(ServerError::UnsupportedOperation(operation_name(
                 &frame.kind,
             ))),
@@ -304,6 +310,114 @@ impl SessionHandle {
         Ok(Outcome::Executed {
             outcome: json!({"acknowledged": sequence}),
         })
+    }
+
+    /// Runs one controller command through admission, the runtime and
+    /// settlement.
+    ///
+    /// Every mutating controller command takes this path, so a retry of any of
+    /// them is deduplicated by operation identity instead of repeating its
+    /// effect.
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_governed<S, E, O, H, C, J>(
+        &mut self,
+        frame: &Envelope<Value>,
+        caller: &Authenticated,
+        attachment: Option<&AttachmentId>,
+        mode: Option<AttachMode>,
+        resource: &str,
+        now_millis: i64,
+        runtime: Option<Runtime<'_, S, E, O, H, C, J>>,
+    ) -> Result<Outcome, ServerError>
+    where
+        S: SessionAccess,
+        E: ExecutionControl,
+        O: ExecutionObservationPort,
+        H: HistoryAccess,
+        C: Configuration,
+        J: JobControl,
+    {
+        if mode != Some(AttachMode::Controller) {
+            return Err(ServerError::NotAuthorizedAttachment);
+        }
+        let subject = caller.subject_key();
+        let decision = {
+            let mut session = self.lock();
+            let Some(attachment) = attachment
+                .cloned()
+                .or_else(|| session.attachments().controller_for(&subject).cloned())
+            else {
+                return Err(ServerError::NotAuthorizedAttachment);
+            };
+            if !session.attachments().holds_control(&attachment) {
+                return Err(ServerError::NotAuthorizedAttachment);
+            }
+            session.admission_mut().admit(frame, &subject, resource)?
+        };
+        match decision {
+            Decision::Execute(_, reservation) => {
+                let runtime_outcome = match runtime {
+                    Some(runtime) => {
+                        let execution_id = frame
+                            .turn_id
+                            .as_ref()
+                            .map(|turn| raep_ports::ExecutionId::new(turn.as_str()))
+                            .transpose()
+                            .map_err(|_| ServerError::InvalidFrame("invalid turn id".to_owned()))?;
+                        match (runtime.capabilities.execution.as_mut(), execution_id) {
+                            (Some(execution), Some(execution_id)) => Some(
+                                ExecutionControl::cancel(
+                                    execution,
+                                    &execution_id,
+                                    cancel_request(frame),
+                                )
+                                .await,
+                            ),
+                            _ => None,
+                        }
+                    }
+                    None => None,
+                };
+                let mut session = self.lock();
+                let (accepted, payload) = match runtime_outcome {
+                    Some(Ok(())) => (true, json!({"accepted": true, "cancelled": true})),
+                    Some(Err(error)) => (
+                        false,
+                        json!({
+                            "accepted": false,
+                            "error": error.to_string(),
+                            "retryable": false,
+                        }),
+                    ),
+                    None => (true, json!({"accepted": true})),
+                };
+                let outcome = json!({
+                    "accepted": accepted,
+                    "frame": frame.id.as_str(),
+                    "at": now_millis,
+                    "result": payload,
+                });
+                session.admission_mut().settle(
+                    &reservation,
+                    outcome.clone(),
+                    accepted,
+                    now_millis,
+                )?;
+                if accepted {
+                    Ok(Outcome::Executed { outcome })
+                } else {
+                    Err(ServerError::Runtime(
+                        outcome["result"]["error"]
+                            .as_str()
+                            .unwrap_or("the runtime failed the command")
+                            .to_owned(),
+                    ))
+                }
+            }
+            Decision::Duplicate => Ok(Outcome::InFlight),
+            Decision::Replay { outcome, .. } => Ok(Outcome::Replayed { outcome }),
+            Decision::Indeterminate { .. } => Ok(Outcome::Indeterminate),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -411,6 +525,11 @@ impl SessionHandle {
             Decision::Indeterminate { .. } => Ok(Outcome::Indeterminate),
         }
     }
+}
+
+/// Projects the wire cancellation payload onto the runtime contract.
+fn cancel_request(frame: &Envelope<Value>) -> raep_types::CancelTurn {
+    serde_json::from_value(frame.payload.clone()).unwrap_or_default()
 }
 
 /// Converts a session resource name into the runtime's identifier.
