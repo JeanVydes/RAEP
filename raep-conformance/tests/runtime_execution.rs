@@ -5,7 +5,8 @@
 //! reference runtime and the public dispatch entry.
 
 use raep_conformance::reference_runtime::ReferenceRuntime;
-use raep_ports::HistoryAccess;
+use raep_ports::{BoxFuture, ExecutionId, HistoryAccess};
+use raep_server::attachments::AttachmentId;
 use raep_server::dispatch::{Authenticated, Outcome, Request, Runtime};
 use raep_server::runtime::{Absent, RuntimeCapabilities};
 use raep_server::{ProtocolServer, ServerConfig};
@@ -19,14 +20,20 @@ fn caller() -> Authenticated {
     }
 }
 
+fn controller_attachment() -> AttachmentId {
+    AttachmentId::new("attach-1").unwrap()
+}
+
 fn frame(kind: StandardFrameType, session: &str, id: &str) -> Envelope<serde_json::Value> {
-    let mut frame = Envelope::new(
-        FrameType::Standard(kind),
-        json!({"agent_id": "demo", "prompt": "hello", "mode": "controller"}),
-        1,
-    );
+    let payload = match &kind {
+        StandardFrameType::SessionAttach => json!({"agent_id": "demo", "mode": "controller"}),
+        StandardFrameType::UserInput => json!({"prompt": "hello"}),
+        _ => json!({}),
+    };
+    let mut frame = Envelope::new(FrameType::Standard(kind), payload, 1);
     frame.id = raep_types::FrameId::new(id).unwrap();
     frame.session_id = session.to_owned();
+    frame.turn_id = Some(raep_types::TurnId::new("turn-1").unwrap());
     frame
 }
 
@@ -42,12 +49,18 @@ fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
 }
 
 fn runtime(
-) -> RuntimeCapabilities<ReferenceRuntime, ReferenceRuntime, Absent, Absent, Absent, Absent> {
-    RuntimeCapabilities {
-        sessions: Some(ReferenceRuntime::new()),
-        execution: Some(ReferenceRuntime::new()),
-        ..RuntimeCapabilities::default()
-    }
+) -> RuntimeCapabilities<ReferenceRuntime, ReferenceRuntime, Absent, ReferenceRuntime, Absent, Absent>
+{
+    let runtime = ReferenceRuntime::new();
+    RuntimeCapabilities::shared(
+        Some(runtime.clone()),
+        Some(runtime.clone()),
+        None,
+        Some(runtime),
+        None,
+        None,
+        None,
+    )
 }
 
 #[test]
@@ -64,6 +77,7 @@ fn an_exposed_runtime_executes_the_admitted_input() {
                 frame: &attach,
                 caller: &caller,
                 attachment: None,
+                attachment_generation: None,
                 mode: Some(AttachMode::Controller),
                 now_millis: 1,
             },
@@ -72,13 +86,15 @@ fn an_exposed_runtime_executes_the_admitted_input() {
     )
     .unwrap();
 
+    let controller = controller_attachment();
     let input = frame(StandardFrameType::UserInput, "session-1", "input-1");
     let outcome = block_on(handle.dispatch(
         &raep_types::OperationCatalog::new(1),
         Request {
             frame: &input,
             caller: &caller,
-            attachment: None,
+            attachment: Some(&controller),
+            attachment_generation: Some(1),
             mode: Some(AttachMode::Controller),
             now_millis: 2,
         },
@@ -88,29 +104,26 @@ fn an_exposed_runtime_executes_the_admitted_input() {
     let Outcome::Executed { outcome } = outcome else {
         panic!("the input executed");
     };
-    assert_eq!(outcome["accepted"], true);
-    assert!(
-        outcome["result"]["execution"].is_string(),
-        "the runtime's execution id is reported: {outcome}"
-    );
+    let raep_types::OperationResult::UserInputAccepted { execution_id, .. } = outcome else {
+        panic!("the accepted input reports its execution identity");
+    };
+    assert_eq!(execution_id, "execution-1");
 
     // The runtime actually received the work: its history holds the input.
     let session = raep_domain::EntityId::new("session-1").unwrap();
+    let request = raep_types::HistoryPageRequest {
+        cursor: None,
+        limit: 10,
+        max_bytes: None,
+        order: None,
+        include_rewound: false,
+    };
     let page = block_on(
         runtime
-            .execution
+            .history
             .as_ref()
-            .expect("the execution capability ran the work")
-            .page(
-                &session,
-                &raep_types::HistoryPageRequest {
-                    cursor: None,
-                    limit: 10,
-                    max_bytes: None,
-                    order: None,
-                    include_rewound: false,
-                },
-            ),
+            .expect("the history capability shares runtime state")
+            .page(&session, &request),
     )
     .unwrap();
     match page {
@@ -125,7 +138,26 @@ fn an_exposed_runtime_executes_the_admitted_input() {
 fn a_runtime_failure_is_settled_as_a_rejection() {
     let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
     let mut handle = server.session("session-1").unwrap();
-    let mut runtime = runtime();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reference = ReferenceRuntime::new();
+    let mut runtime = RuntimeCapabilities::<
+        ReferenceRuntime,
+        RejectingExecution,
+        Absent,
+        ReferenceRuntime,
+        Absent,
+        Absent,
+    >::shared(
+        Some(reference.clone()),
+        Some(RejectingExecution {
+            calls: calls.clone(),
+        }),
+        None,
+        Some(reference),
+        None,
+        None,
+        None,
+    );
     let caller = caller();
     let attach = frame(StandardFrameType::SessionAttach, "session-1", "attach-1");
     block_on(
@@ -135,6 +167,7 @@ fn a_runtime_failure_is_settled_as_a_rejection() {
                 frame: &attach,
                 caller: &caller,
                 attachment: None,
+                attachment_generation: None,
                 mode: Some(AttachMode::Controller),
                 now_millis: 1,
             },
@@ -142,25 +175,48 @@ fn a_runtime_failure_is_settled_as_a_rejection() {
         ),
     )
     .unwrap();
-    // An invalid session identifier reaches the runtime boundary as an error.
-    let mut input = frame(StandardFrameType::UserInput, "session-1", "input-1");
-    input.session_id = "session-1".to_owned();
+    let controller = controller_attachment();
+    let input = frame(StandardFrameType::UserInput, "session-1", "input-1");
     let outcome = block_on(handle.dispatch(
         &raep_types::OperationCatalog::new(1),
         Request {
             frame: &input,
             caller: &caller,
-            attachment: None,
+            attachment: Some(&controller),
+            attachment_generation: Some(1),
             mode: Some(AttachMode::Controller),
             now_millis: 2,
         },
         Some(Runtime::new(&mut runtime)),
     ));
-    // The reference runtime accepts it; the important invariant is that the
-    // operation settles either way and is never left in flight.
-    assert!(outcome.is_ok() || outcome.is_err());
+    assert!(matches!(
+        outcome,
+        Ok(Outcome::Executed {
+            outcome: raep_types::OperationResult::Rejected { .. }
+        })
+    ));
+    let replay = block_on(handle.dispatch(
+        &raep_types::OperationCatalog::new(1),
+        Request {
+            frame: &input,
+            caller: &caller,
+            attachment: Some(&controller),
+            attachment_generation: Some(1),
+            mode: Some(AttachMode::Controller),
+            now_millis: 3,
+        },
+        Some(Runtime::new(&mut runtime)),
+    ))
+    .unwrap();
+    assert!(matches!(
+        replay,
+        Outcome::Replayed {
+            outcome: Some(raep_types::OperationResult::Rejected { .. })
+        }
+    ));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     let session_state = handle.lock();
-    assert!(session_state.delivery().high_water() >= 1);
+    assert_eq!(session_state.delivery().high_water(), 0);
 }
 
 #[test]
@@ -176,6 +232,7 @@ fn an_absent_execution_capability_keeps_the_protocol_only_outcome() {
                 frame: &attach,
                 caller: &caller,
                 attachment: None,
+                attachment_generation: None,
                 mode: Some(AttachMode::Controller),
                 now_millis: 1,
             },
@@ -183,6 +240,7 @@ fn an_absent_execution_capability_keeps_the_protocol_only_outcome() {
         ),
     )
     .unwrap();
+    let controller = controller_attachment();
     let input = frame(StandardFrameType::UserInput, "session-1", "input-1");
     let outcome = block_on(
         handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
@@ -190,19 +248,59 @@ fn an_absent_execution_capability_keeps_the_protocol_only_outcome() {
             Request {
                 frame: &input,
                 caller: &caller,
-                attachment: None,
+                attachment: Some(&controller),
+                attachment_generation: Some(1),
                 mode: Some(AttachMode::Controller),
                 now_millis: 2,
             },
             None,
         ),
-    )
-    .unwrap();
-    let Outcome::Executed { outcome } = outcome else {
-        panic!("the input executed");
-    };
-    assert_eq!(outcome["accepted"], true);
-    assert!(outcome["result"]["execution"].is_null());
+    );
+    assert!(matches!(
+        outcome,
+        Ok(Outcome::Executed {
+            outcome: raep_types::OperationResult::Rejected { code, .. }
+        }) if code == "CAPABILITY_REQUIRED"
+    ));
+}
+
+#[derive(Clone)]
+struct RejectingExecution {
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl raep_ports::ExecutionControl for RejectingExecution {
+    type Error = raep_ports::RuntimeError;
+
+    fn submit<'a>(
+        &'a self,
+        _session: &'a raep_domain::EntityId,
+        _input: UserInput,
+    ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(raep_ports::RuntimeError::Failed {
+                message: "scripted definite rejection".to_owned(),
+                retryable: false,
+            })
+        })
+    }
+
+    fn steer<'a>(
+        &'a self,
+        _execution: &'a ExecutionId,
+        _input: UserInput,
+    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        _execution: &'a ExecutionId,
+        _request: raep_types::CancelTurn,
+    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 #[test]
@@ -232,6 +330,7 @@ fn an_unregistered_extension_is_unsupported_but_a_registered_one_is_checked() {
                 frame: &extension,
                 caller: &caller,
                 attachment: None,
+                attachment_generation: None,
                 mode: None,
                 now_millis: 1,
             },
@@ -271,6 +370,7 @@ fn an_unregistered_extension_is_unsupported_but_a_registered_one_is_checked() {
                 frame: &extension,
                 caller: &caller,
                 attachment: None,
+                attachment_generation: None,
                 mode: None,
                 now_millis: 1,
             },
@@ -290,6 +390,7 @@ fn an_unregistered_extension_is_unsupported_but_a_registered_one_is_checked() {
                 frame: &extension,
                 caller: &caller,
                 attachment: None,
+                attachment_generation: None,
                 mode: None,
                 now_millis: 1,
             },

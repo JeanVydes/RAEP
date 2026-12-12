@@ -10,9 +10,8 @@
 
 use crate::{AdapterError, BoxFuture};
 use raep_domain::EntityId;
-use raep_types::{
-    ActivitySet, CancelTurn, ExecutionLifecycle, ExecutionOutcome, JobState, OutputChunk, UserInput,
-};
+use raep_types::{CancelTurn, JobState, OutputChunk, UserInput};
+pub use raep_types::{ExecutionObservation, OutputChannel};
 use serde_json::Value;
 use std::fmt;
 
@@ -187,19 +186,33 @@ impl AgentDescriptor {
 }
 
 /// Creates, reads and closes logical sessions in the runtime.
+///
+/// Calls may run concurrently across independent sessions. The implementation
+/// owns its synchronization and must not require RAEP to hold a global lock
+/// across an await.
 pub trait SessionAccess {
     /// Adapter-specific failure.
     type Error: AdapterError;
 
     /// Creates a session for an agent and returns its identifier.
-    fn create<'a>(&'a mut self, agent_id: &'a str) -> BoxFuture<'a, Result<EntityId, Self::Error>>;
+    ///
+    /// `idempotency_key` is stable across retries for one authenticated
+    /// principal and requested agent. The adapter must return the same
+    /// session for an identical retry and reject reuse with different
+    /// semantics; it must not create a second runtime resource.
+    fn create<'a>(
+        &'a self,
+        agent_id: &'a str,
+        idempotency_key: &'a str,
+        request_fingerprint: &'a str,
+    ) -> BoxFuture<'a, Result<EntityId, Self::Error>>;
 
     /// Returns whether the session exists.
     fn exists<'a>(&'a self, session: &'a EntityId) -> BoxFuture<'a, Result<bool, Self::Error>>;
 
     /// Closes a session. Closing an unknown session is a no-op.
     fn close<'a>(
-        &'a mut self,
+        &'a self,
         session: &'a EntityId,
         purge: bool,
     ) -> BoxFuture<'a, Result<(), Self::Error>>;
@@ -212,7 +225,7 @@ pub trait ExecutionControl {
 
     /// Submits input and returns the execution it started or joined.
     fn submit<'a>(
-        &'a mut self,
+        &'a self,
         session: &'a EntityId,
         input: UserInput,
     ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>>;
@@ -222,84 +235,17 @@ pub trait ExecutionControl {
     /// Acceptance is not proof that the runtime consumed the content; the
     /// stream reports the milestone.
     fn steer<'a>(
-        &'a mut self,
+        &'a self,
         execution: &'a ExecutionId,
         input: UserInput,
     ) -> BoxFuture<'a, Result<(), Self::Error>>;
 
     /// Requests cancellation and returns the observable outcome.
     fn cancel<'a>(
-        &'a mut self,
+        &'a self,
         execution: &'a ExecutionId,
         request: CancelTurn,
     ) -> BoxFuture<'a, Result<(), Self::Error>>;
-}
-
-/// One observable execution event, already projected to the wire shape.
-///
-/// Known protocol semantics stay typed: the lifecycle is the authoritative
-/// [`ExecutionLifecycle`], and terminality is derived from it, never supplied
-/// by the runtime as an independent flag. Open extension boundaries keep an
-/// unknown state as an explicit opaque value that can never acquire
-/// authority.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ExecutionObservation {
-    /// The authoritative lifecycle changed.
-    Lifecycle(ExecutionLifecycle),
-    /// A lifecycle state the protocol does not classify, forwarded opaquely.
-    /// It never settles or reopens an execution.
-    UnknownState {
-        /// Runtime-supplied state name.
-        state: String,
-    },
-    /// The set of activities in progress changed.
-    Activities(ActivitySet),
-    /// Incremental output on a known channel.
-    Delta {
-        /// Output channel.
-        channel: OutputChannel,
-        /// Fragment.
-        delta: String,
-        /// Per-channel index.
-        index: u64,
-    },
-    /// A structured runtime notice the protocol forwards opaquely.
-    Notice {
-        /// Standard or namespaced frame type.
-        frame_type: String,
-        /// Bounded payload; the transport frame limit bounds it.
-        payload: Value,
-    },
-    /// The execution settled with a typed outcome.
-    Settled(ExecutionOutcome),
-}
-
-/// A known output channel.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum OutputChannel {
-    /// Answer text.
-    Text,
-    /// Reasoning text.
-    Reasoning,
-    /// A runtime-defined channel.
-    Custom(String),
-}
-
-impl ExecutionObservation {
-    /// Returns whether this observation is terminal.
-    ///
-    /// Only the authoritative lifecycle and a typed settlement are terminal:
-    /// an opaque unknown state never is.
-    pub fn is_terminal(&self) -> bool {
-        match self {
-            Self::Lifecycle(lifecycle) => lifecycle.is_settled(),
-            Self::Settled(_) => true,
-            Self::UnknownState { .. }
-            | Self::Activities(_)
-            | Self::Delta { .. }
-            | Self::Notice { .. } => false,
-        }
-    }
 }
 
 /// Follows an execution's event stream.
@@ -310,7 +256,7 @@ pub trait ExecutionObservationPort {
     /// Returns the next observation, or `None` once the execution settled and
     /// its stream closed.
     fn next<'a>(
-        &'a mut self,
+        &'a self,
         execution: &'a ExecutionId,
     ) -> BoxFuture<'a, Result<Option<ExecutionObservation>, Self::Error>>;
 }
@@ -354,6 +300,9 @@ pub trait PresentationAccess {
 }
 
 /// Reads and changes a session's effective configuration.
+///
+/// Mutations may run concurrently. Implementations serialize changes per
+/// resource and enforce `expected_revision` atomically.
 pub trait Configuration {
     /// Adapter-specific failure.
     type Error: AdapterError;
@@ -371,7 +320,7 @@ pub trait Configuration {
     /// returns [`ConfigurationOutcome::Conflict`]. Unsupported or unauthorized
     /// fields are rejected by name, never ignored.
     fn apply<'a>(
-        &'a mut self,
+        &'a self,
         session: &'a EntityId,
         change: ConfigurationChange,
     ) -> BoxFuture<'a, Result<ConfigurationOutcome, Self::Error>>;
@@ -428,6 +377,9 @@ pub enum ConfigurationOutcome {
 }
 
 /// Controls and observes detached jobs.
+///
+/// Calls may run concurrently. The implementation owns synchronization for
+/// each job and returns its typed state after cancellation is requested.
 pub trait JobControl {
     /// Adapter-specific failure.
     type Error: AdapterError;
@@ -447,7 +399,7 @@ pub trait JobControl {
     ) -> BoxFuture<'a, Result<Vec<OutputChunk>, Self::Error>>;
 
     /// Requests cancellation.
-    fn cancel<'a>(&'a mut self, job: &'a EntityId) -> BoxFuture<'a, Result<(), Self::Error>>;
+    fn cancel<'a>(&'a self, job: &'a EntityId) -> BoxFuture<'a, Result<(), Self::Error>>;
 
     /// Lists jobs matching a bounded query, newest first.
     ///

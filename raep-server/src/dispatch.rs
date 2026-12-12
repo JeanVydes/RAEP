@@ -34,7 +34,8 @@ use raep_ports::{
     Configuration, ExecutionControl, ExecutionObservationPort, HistoryAccess, JobControl,
     SessionAccess,
 };
-use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType};
+use raep_types::OperationResult;
+use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType, WIRE_VERSION};
 use serde_json::{json, Value};
 
 /// A principal proven by the carrier.
@@ -61,12 +62,22 @@ impl Authenticated {
 pub enum Outcome {
     /// The operation was executed and settled; the outcome is its receipt.
     Executed {
-        /// Recorded outcome returned to the caller.
-        outcome: Value,
+        /// Typed, correlated operation result.
+        outcome: OperationResult,
     },
-    /// The operation was admitted; the receipt carries the sequence.
-    Accepted {
-        /// Admission receipt with the operation's sequence.
+    /// A session attachment was established.
+    Attached {
+        /// Canonical session identity selected by the runtime.
+        session_id: String,
+        /// Attachment authority bound to the authenticated principal.
+        attachment_id: AttachmentId,
+        /// Effective attachment role.
+        mode: AttachMode,
+        /// Authority generation owned by this connection.
+        generation: u64,
+        /// Whether this operation created the runtime session.
+        created: bool,
+        /// Current session event high-water mark.
         last_seq: u64,
     },
     /// The operation was a duplicate still running: do not execute again.
@@ -74,7 +85,7 @@ pub enum Outcome {
     /// The operation settled earlier; the recorded outcome is replayed.
     Replayed {
         /// Recorded outcome.
-        outcome: Option<Value>,
+        outcome: Option<OperationResult>,
     },
     /// The operation was admitted earlier and its outcome is indeterminate.
     Indeterminate,
@@ -88,6 +99,8 @@ pub struct Request<'a> {
     pub caller: &'a Authenticated,
     /// Attachment identity of this connection, if it is attached.
     pub attachment: Option<&'a AttachmentId>,
+    /// Authority generation observed when the connection attached.
+    pub attachment_generation: Option<u64>,
     /// What this connection may do on the session.
     pub mode: Option<AttachMode>,
     /// Current time in Unix milliseconds.
@@ -176,9 +189,13 @@ impl SessionHandle {
             frame,
             caller,
             attachment,
-            mode,
+            attachment_generation,
+            mut mode,
             now_millis,
         } = request;
+        if frame.version != WIRE_VERSION {
+            return Err(ServerError::UnsupportedVersion(frame.version.clone()));
+        }
         if let Some(expires) = caller.expires_at_millis {
             if now_millis >= expires {
                 return Err(ServerError::Expired);
@@ -205,6 +222,40 @@ impl SessionHandle {
                 "the frame addresses no session".to_owned(),
             ));
         }
+        let is_attach = matches!(
+            frame.kind,
+            FrameType::Standard(StandardFrameType::SessionAttach)
+        );
+        if let Some(id) = attachment {
+            let session = self.lock();
+            if let Some(generation) = attachment_generation {
+                let Some(authoritative_mode) = session.attachments().mode_for_generation(
+                    id,
+                    &caller.subject_key(),
+                    generation,
+                ) else {
+                    return Err(ServerError::NotAuthorizedAttachment);
+                };
+                if is_attach {
+                    if let Some(requested) = frame
+                        .payload
+                        .get("mode")
+                        .and_then(Value::as_str)
+                        .and_then(|value| serde_json::from_value::<AttachMode>(json!(value)).ok())
+                    {
+                        if requested != authoritative_mode {
+                            return Err(ServerError::NotAuthorizedAttachment);
+                        }
+                    }
+                } else {
+                    mode = Some(authoritative_mode);
+                }
+            } else if !is_attach || session.attachments().contains(id) {
+                return Err(ServerError::NotAuthorizedAttachment);
+            }
+        } else if !is_attach {
+            return Err(ServerError::NotAuthorizedAttachment);
+        }
         match &frame.kind {
             FrameType::Standard(StandardFrameType::SessionAttach) => {
                 self.dispatch_attach(frame, caller, attachment, mode, &resource)
@@ -212,7 +263,9 @@ impl SessionHandle {
             FrameType::Standard(StandardFrameType::SessionDetach) => {
                 self.dispatch_detach(attachment, &resource)
             }
-            FrameType::Standard(StandardFrameType::Ack) => self.dispatch_ack(frame, &resource),
+            FrameType::Standard(StandardFrameType::Ack) => {
+                self.dispatch_ack(frame, caller, attachment, &resource)
+            }
             FrameType::Standard(StandardFrameType::UserInput) => {
                 self.dispatch_controller(
                     frame, caller, attachment, mode, &resource, now_millis, runtime,
@@ -221,6 +274,12 @@ impl SessionHandle {
             }
             FrameType::Standard(StandardFrameType::CancelTurn) => {
                 self.dispatch_governed(
+                    frame, caller, attachment, mode, &resource, now_millis, runtime,
+                )
+                .await
+            }
+            FrameType::Standard(StandardFrameType::SessionConfigure) => {
+                self.dispatch_configuration(
                     frame, caller, attachment, mode, &resource, now_millis, runtime,
                 )
                 .await
@@ -237,35 +296,47 @@ impl SessionHandle {
         caller: &Authenticated,
         attachment: Option<&AttachmentId>,
         mode: Option<AttachMode>,
-        _resource: &str,
+        resource: &str,
     ) -> Result<Outcome, ServerError> {
+        let attach = session_attach_payload(frame)?;
         let subject = caller.subject_key();
         let mut session = self.lock();
-        let requested_mode = frame
-            .payload
-            .get("mode")
-            .and_then(Value::as_str)
-            .map(|mode| match mode {
-                "observer" => AttachMode::Observer,
-                _ => AttachMode::Controller,
-            })
-            .or(mode)
-            .unwrap_or(AttachMode::Controller);
-        let takeover = frame
-            .payload
-            .get("takeover")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let requested_mode = attach.mode.or(mode).unwrap_or(AttachMode::Controller);
+        let takeover = attach.takeover.unwrap_or(false);
+        let resume_from_seq = attach.resume_from_seq.unwrap_or(0);
         let id = match attachment {
             Some(id) => id.clone(),
             None => AttachmentId::new(frame.id.as_str())
                 .map_err(|_| ServerError::InvalidFrame("invalid attachment id".to_owned()))?,
         };
+        let consumer = id.as_str().to_owned();
+        let response_mode = requested_mode.clone();
+        let reconnecting_same_binding = session
+            .attachments()
+            .generation_for(&id, &subject, &response_mode)
+            .is_some();
         let result = match requested_mode {
-            AttachMode::Observer => session.attachments_mut().attach_observer(id, subject),
+            AttachMode::Observer => {
+                if reconnecting_same_binding {
+                    if let Some(generation) =
+                        session
+                            .attachments()
+                            .generation_for(&id, &subject, &AttachMode::Observer)
+                    {
+                        session.attachments_mut().detach_generation(&id, generation);
+                    }
+                }
+                session
+                    .attachments_mut()
+                    .attach_observer(id.clone(), subject.clone())
+            }
             AttachMode::Controller => session
                 .attachments_mut()
-                .reserve_controller(id, subject, takeover)
+                .reserve_controller(
+                    id.clone(),
+                    subject.clone(),
+                    takeover || reconnecting_same_binding,
+                )
                 .and_then(|mut reservation| {
                     session
                         .attachments_mut()
@@ -274,8 +345,28 @@ impl SessionHandle {
                 }),
         };
         result.map_err(attachment_error)?;
+        if let Err(error) = session
+            .delivery_mut()
+            .register_consumer_at(&consumer, resume_from_seq)
+        {
+            session
+                .attachments_mut()
+                .detach(&AttachmentId::new(consumer).map_err(attachment_error)?);
+            return Err(error.into());
+        }
         let last_seq = session.delivery().high_water();
-        Ok(Outcome::Accepted { last_seq })
+        let generation = session
+            .attachments()
+            .generation_for(&id, &subject, &response_mode)
+            .ok_or(ServerError::NotAuthorizedAttachment)?;
+        Ok(Outcome::Attached {
+            session_id: resource.to_owned(),
+            attachment_id: id,
+            mode: response_mode,
+            generation,
+            created: false,
+            last_seq,
+        })
     }
 
     fn dispatch_detach(
@@ -288,27 +379,51 @@ impl SessionHandle {
         };
         let mut session = self.lock();
         session.attachments_mut().detach(attachment);
+        session
+            .delivery_mut()
+            .unregister_consumer(attachment.as_str());
         Ok(Outcome::Executed {
-            outcome: json!({"detached": true}),
+            outcome: OperationResult::SessionDetached { detached: true },
         })
     }
 
     fn dispatch_ack(
         &mut self,
         frame: &Envelope<Value>,
+        caller: &Authenticated,
+        attachment: Option<&AttachmentId>,
         _resource: &str,
     ) -> Result<Outcome, ServerError> {
+        let attachment = attachment
+            .cloned()
+            .ok_or(ServerError::NotAuthorizedAttachment)?;
+        if frame
+            .payload
+            .get("consumer_id")
+            .and_then(Value::as_str)
+            .is_some_and(|consumer| consumer != attachment.as_str())
+        {
+            return Err(ServerError::InvalidFrame(
+                "ACK consumer_id does not match the active attachment".to_owned(),
+            ));
+        }
         let sequence = frame
             .payload
             .get("last_seq")
             .and_then(Value::as_u64)
             .ok_or_else(|| ServerError::InvalidFrame("ACK requires last_seq".to_owned()))?;
         let mut session = self.lock();
-        let consumer = frame.id.as_str().to_owned();
-        session.delivery_mut().register_consumer(&consumer)?;
-        session.delivery_mut().acknowledge(&consumer, sequence)?;
+        if !session
+            .attachments()
+            .belongs_to(&attachment, &caller.subject_key())
+        {
+            return Err(ServerError::NotAuthorizedAttachment);
+        }
+        session
+            .delivery_mut()
+            .acknowledge(attachment.as_str(), sequence)?;
         Ok(Outcome::Executed {
-            outcome: json!({"acknowledged": sequence}),
+            outcome: OperationResult::Acknowledged { last_seq: sequence },
         })
     }
 
@@ -340,82 +455,93 @@ impl SessionHandle {
         if mode != Some(AttachMode::Controller) {
             return Err(ServerError::NotAuthorizedAttachment);
         }
+        let cancel = cancel_request(frame)?;
         let subject = caller.subject_key();
-        let decision = {
+        let (decision, execution_id, turn_id) = {
             let mut session = self.lock();
-            let Some(attachment) = attachment
-                .cloned()
-                .or_else(|| session.attachments().controller_for(&subject).cloned())
-            else {
+            let Some(attachment) = attachment.cloned() else {
                 return Err(ServerError::NotAuthorizedAttachment);
             };
             if !session.attachments().holds_control(&attachment) {
                 return Err(ServerError::NotAuthorizedAttachment);
             }
-            session.admission_mut().admit(frame, &subject, resource)?
+            let turn_id = frame.turn_id.as_ref().ok_or_else(|| {
+                ServerError::InvalidFrame("CANCEL_TURN requires turn_id".to_owned())
+            })?;
+            let turn_id = turn_id.as_str().to_owned();
+            let execution_id = session.execution_for(&turn_id, &subject)?;
+            (
+                session.admission_mut().admit(frame, &subject, resource)?,
+                execution_id,
+                turn_id,
+            )
         };
         match decision {
             Decision::Execute(_, reservation) => {
                 let runtime_outcome = match runtime {
-                    Some(runtime) => {
-                        let execution_id = frame
-                            .turn_id
-                            .as_ref()
-                            .map(|turn| raep_ports::ExecutionId::new(turn.as_str()))
-                            .transpose()
-                            .map_err(|_| ServerError::InvalidFrame("invalid turn id".to_owned()))?;
-                        match (runtime.capabilities.execution.as_mut(), execution_id) {
-                            (Some(execution), Some(execution_id)) => Some(
-                                ExecutionControl::cancel(
-                                    execution,
-                                    &execution_id,
-                                    cancel_request(frame),
-                                )
+                    Some(runtime) => match runtime.capabilities.execution.as_ref() {
+                        Some(execution) => Some(
+                            ExecutionControl::cancel(execution.as_ref(), &execution_id, cancel)
                                 .await,
-                            ),
-                            _ => None,
-                        }
-                    }
+                        ),
+                        _ => None,
+                    },
                     None => None,
                 };
                 let mut session = self.lock();
-                let (accepted, payload) = match runtime_outcome {
-                    Some(Ok(())) => (true, json!({"accepted": true, "cancelled": true})),
-                    Some(Err(error)) => (
-                        false,
-                        json!({
-                            "accepted": false,
-                            "error": error.to_string(),
-                            "retryable": false,
-                        }),
-                    ),
-                    None => (true, json!({"accepted": true})),
-                };
-                let outcome = json!({
-                    "accepted": accepted,
-                    "frame": frame.id.as_str(),
-                    "at": now_millis,
-                    "result": payload,
-                });
-                session.admission_mut().settle(
-                    &reservation,
-                    outcome.clone(),
-                    accepted,
-                    now_millis,
-                )?;
-                if accepted {
-                    Ok(Outcome::Executed { outcome })
-                } else {
-                    Err(ServerError::Runtime(
-                        outcome["result"]["error"]
-                            .as_str()
-                            .unwrap_or("the runtime failed the command")
-                            .to_owned(),
-                    ))
+                match runtime_outcome {
+                    Some(Ok(())) => {
+                        let outcome = OperationResult::CancellationRequested {
+                            turn_id,
+                            execution_id: execution_id.as_str().to_owned(),
+                        };
+                        session.admission_mut().settle(
+                            &reservation,
+                            serde_json::to_value(&outcome)
+                                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
+                            true,
+                            now_millis,
+                        )?;
+                        Ok(Outcome::Executed { outcome })
+                    }
+                    Some(Err(error)) => {
+                        if let Some(outcome) = runtime_rejection(&error) {
+                            session.admission_mut().settle(
+                                &reservation,
+                                serde_json::to_value(&outcome).map_err(|serialization| {
+                                    ServerError::InvalidFrame(serialization.to_string())
+                                })?,
+                                false,
+                                now_millis,
+                            )?;
+                            Ok(Outcome::Executed { outcome })
+                        } else {
+                            drop(session);
+                            drop(reservation);
+                            Ok(Outcome::Indeterminate)
+                        }
+                    }
+                    None => {
+                        let outcome = OperationResult::Rejected {
+                            code: "CAPABILITY_REQUIRED".to_owned(),
+                            message: "runtime.execution is not installed".to_owned(),
+                            retryable: false,
+                        };
+                        session.admission_mut().settle(
+                            &reservation,
+                            serde_json::to_value(&outcome)
+                                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
+                            false,
+                            now_millis,
+                        )?;
+                        Ok(Outcome::Executed { outcome })
+                    }
                 }
             }
             Decision::Duplicate => Ok(Outcome::InFlight),
-            Decision::Replay { outcome, .. } => Ok(Outcome::Replayed { outcome }),
+            Decision::Replay { outcome, .. } => Ok(Outcome::Replayed {
+                outcome: decode_operation_result(outcome)?,
+            }),
             Decision::Indeterminate { .. } => Ok(Outcome::Indeterminate),
         }
     }
@@ -442,13 +568,17 @@ impl SessionHandle {
         if mode != Some(AttachMode::Controller) {
             return Err(ServerError::NotAuthorizedAttachment);
         }
+        let input = user_input(frame)?;
+        let turn_id = frame
+            .turn_id
+            .as_ref()
+            .ok_or_else(|| ServerError::InvalidFrame("USER_INPUT requires turn_id".to_owned()))?
+            .as_str()
+            .to_owned();
         let subject = caller.subject_key();
         let decision = {
             let mut session = self.lock();
-            let Some(attachment) = attachment
-                .cloned()
-                .or_else(|| session.attachments().controller_for(&subject).cloned())
-            else {
+            let Some(attachment) = attachment.cloned() else {
                 return Err(ServerError::NotAuthorizedAttachment);
             };
             if !session.attachments().holds_control(&attachment) {
@@ -461,12 +591,12 @@ impl SessionHandle {
                 // The operation is admitted and reserved. The lock is gone
                 // before the runtime call: no lock survives an await.
                 let runtime_outcome = match runtime {
-                    Some(runtime) => match runtime.capabilities.execution.as_mut() {
+                    Some(runtime) => match runtime.capabilities.execution.as_ref() {
                         Some(execution) => Some(
                             ExecutionControl::submit(
-                                execution,
+                                execution.as_ref(),
                                 &entity_id(resource)?,
-                                user_input(frame),
+                                input.clone(),
                             )
                             .await,
                         ),
@@ -475,61 +605,243 @@ impl SessionHandle {
                     None => None,
                 };
                 let mut session = self.lock();
-                let (accepted, payload) = match runtime_outcome {
-                    Some(Ok(execution)) => (
-                        true,
-                        json!({"accepted": true, "execution": execution.as_str()}),
-                    ),
-                    Some(Err(error)) => (
-                        false,
-                        json!({
-                            "accepted": false,
-                            "error": error.to_string(),
-                            "retryable": false,
-                        }),
-                    ),
-                    None => (true, json!({"accepted": true, "frame": frame.id.as_str()})),
-                };
-                let event = session.delivery_mut().emit(
-                    resource,
-                    StandardFrameType::UserInputAccepted,
-                    payload.clone(),
-                    now_millis,
-                )?;
-                let outcome = json!({
-                    "accepted": accepted,
-                    "frame": frame.id.as_str(),
-                    "seq": event.seq,
-                    "at": now_millis,
-                    "result": payload,
-                });
-                session.admission_mut().settle(
-                    &reservation,
-                    outcome.clone(),
-                    accepted,
-                    now_millis,
-                )?;
-                if accepted {
-                    Ok(Outcome::Executed { outcome })
-                } else {
-                    Err(ServerError::Runtime(
-                        outcome["result"]["error"]
-                            .as_str()
-                            .unwrap_or("the runtime failed the execution")
-                            .to_owned(),
-                    ))
+                match runtime_outcome {
+                    Some(Ok(execution)) => {
+                        if session
+                            .bind_execution(&turn_id, execution.clone(), &subject)
+                            .is_err()
+                        {
+                            drop(session);
+                            drop(reservation);
+                            return Ok(Outcome::Indeterminate);
+                        }
+                        let event = session.delivery_mut().emit_correlated(
+                            resource,
+                            StandardFrameType::UserInputAccepted,
+                            user_input_accepted_payload(&turn_id, &input),
+                            frame.turn_id.clone(),
+                            Some(frame.id.clone()),
+                            now_millis,
+                        )?;
+                        let sequence = event.seq.ok_or_else(|| {
+                            ServerError::InvalidState(
+                                "accepted input event has no sequence".to_owned(),
+                            )
+                        })?;
+                        let outcome = OperationResult::UserInputAccepted {
+                            turn_id,
+                            execution_id: execution.as_str().to_owned(),
+                            sequence,
+                        };
+                        session.admission_mut().settle(
+                            &reservation,
+                            serde_json::to_value(&outcome)
+                                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
+                            true,
+                            now_millis,
+                        )?;
+                        drop(session);
+                        self.notify_delivery();
+                        Ok(Outcome::Executed { outcome })
+                    }
+                    Some(Err(error)) => {
+                        if let Some(outcome) = runtime_rejection(&error) {
+                            session.admission_mut().settle(
+                                &reservation,
+                                serde_json::to_value(&outcome).map_err(|serialization| {
+                                    ServerError::InvalidFrame(serialization.to_string())
+                                })?,
+                                false,
+                                now_millis,
+                            )?;
+                            Ok(Outcome::Executed { outcome })
+                        } else {
+                            drop(session);
+                            drop(reservation);
+                            Ok(Outcome::Indeterminate)
+                        }
+                    }
+                    None => {
+                        let outcome = OperationResult::Rejected {
+                            code: "CAPABILITY_REQUIRED".to_owned(),
+                            message: "runtime.execution is not installed".to_owned(),
+                            retryable: false,
+                        };
+                        session.admission_mut().settle(
+                            &reservation,
+                            serde_json::to_value(&outcome)
+                                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
+                            false,
+                            now_millis,
+                        )?;
+                        Ok(Outcome::Executed { outcome })
+                    }
                 }
             }
             Decision::Duplicate => Ok(Outcome::InFlight),
-            Decision::Replay { outcome, .. } => Ok(Outcome::Replayed { outcome }),
+            Decision::Replay { outcome, .. } => Ok(Outcome::Replayed {
+                outcome: decode_operation_result(outcome)?,
+            }),
+            Decision::Indeterminate { .. } => Ok(Outcome::Indeterminate),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_configuration<S, E, O, H, C, J>(
+        &mut self,
+        frame: &Envelope<Value>,
+        caller: &Authenticated,
+        attachment: Option<&AttachmentId>,
+        mode: Option<AttachMode>,
+        resource: &str,
+        now_millis: i64,
+        runtime: Option<Runtime<'_, S, E, O, H, C, J>>,
+    ) -> Result<Outcome, ServerError>
+    where
+        S: SessionAccess,
+        E: ExecutionControl,
+        O: ExecutionObservationPort,
+        H: HistoryAccess,
+        C: Configuration,
+        J: JobControl,
+    {
+        if mode != Some(AttachMode::Controller) {
+            return Err(ServerError::NotAuthorizedAttachment);
+        }
+        let request: raep_types::SessionConfigure = serde_json::from_value(frame.payload.clone())
+            .map_err(|error| {
+            ServerError::InvalidFrame(format!("invalid SESSION_CONFIGURE payload: {error}"))
+        })?;
+        let subject = caller.subject_key();
+        let decision = {
+            let mut session = self.lock();
+            let Some(attachment) = attachment.cloned() else {
+                return Err(ServerError::NotAuthorizedAttachment);
+            };
+            if !session.attachments().belongs_to(&attachment, &subject)
+                || !session.attachments().holds_control(&attachment)
+            {
+                return Err(ServerError::NotAuthorizedAttachment);
+            }
+            session.admission_mut().admit(frame, &subject, resource)?
+        };
+        match decision {
+            Decision::Execute(_, reservation) => {
+                let runtime_result = match runtime {
+                    Some(runtime) => match runtime.capabilities.configuration.as_ref() {
+                        Some(configuration) => Some(
+                            raep_ports::Configuration::apply(
+                                configuration.as_ref(),
+                                &entity_id(resource)?,
+                                raep_ports::ConfigurationChange {
+                                    expected_revision: Some(request.expected_revision),
+                                    override_value: request.override_value,
+                                    apply_now: request.apply == raep_types::ConfigurationApply::Now,
+                                },
+                            )
+                            .await,
+                        ),
+                        None => None,
+                    },
+                    None => None,
+                };
+                let result = match runtime_result {
+                    Some(Ok(raep_ports::ConfigurationOutcome::Applied { revision })) => {
+                        raep_types::SessionConfigurationResult::Applied { revision }
+                    }
+                    Some(Ok(raep_ports::ConfigurationOutcome::Deferred { revision })) => {
+                        raep_types::SessionConfigurationResult::Deferred { revision }
+                    }
+                    Some(Ok(raep_ports::ConfigurationOutcome::Conflict { current })) => {
+                        raep_types::SessionConfigurationResult::Conflict { current }
+                    }
+                    Some(Ok(raep_ports::ConfigurationOutcome::Unsupported { fields })) => {
+                        raep_types::SessionConfigurationResult::Unsupported { fields }
+                    }
+                    Some(Ok(raep_ports::ConfigurationOutcome::Unauthorized { fields })) => {
+                        raep_types::SessionConfigurationResult::Unauthorized { fields }
+                    }
+                    Some(Err(error)) => {
+                        let Some(outcome) = runtime_rejection(&error) else {
+                            drop(reservation);
+                            return Ok(Outcome::Indeterminate);
+                        };
+                        self.lock().admission_mut().settle(
+                            &reservation,
+                            serde_json::to_value(&outcome)
+                                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
+                            false,
+                            now_millis,
+                        )?;
+                        return Ok(Outcome::Executed { outcome });
+                    }
+                    None => {
+                        let rejected = OperationResult::Rejected {
+                            code: "CAPABILITY_REQUIRED".to_owned(),
+                            message: "runtime.configuration is not installed".to_owned(),
+                            retryable: false,
+                        };
+                        let mut session = self.lock();
+                        session.admission_mut().settle(
+                            &reservation,
+                            serde_json::to_value(&rejected)
+                                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
+                            false,
+                            now_millis,
+                        )?;
+                        return Ok(Outcome::Executed { outcome: rejected });
+                    }
+                };
+                let accepted = matches!(
+                    result,
+                    raep_types::SessionConfigurationResult::Applied { .. }
+                        | raep_types::SessionConfigurationResult::Deferred { .. }
+                );
+                let outcome = OperationResult::SessionConfiguration { result };
+                self.lock().admission_mut().settle(
+                    &reservation,
+                    serde_json::to_value(&outcome)
+                        .map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
+                    accepted,
+                    now_millis,
+                )?;
+                Ok(Outcome::Executed { outcome })
+            }
+            Decision::Duplicate => Ok(Outcome::InFlight),
+            Decision::Replay { outcome, .. } => Ok(Outcome::Replayed {
+                outcome: decode_operation_result(outcome)?,
+            }),
             Decision::Indeterminate { .. } => Ok(Outcome::Indeterminate),
         }
     }
 }
 
+/// Decodes and validates the fields required before a runtime session may be
+/// created or attached.
+pub fn session_attach_payload(
+    frame: &Envelope<Value>,
+) -> Result<raep_types::SessionAttach, ServerError> {
+    let attach: raep_types::SessionAttach =
+        serde_json::from_value(frame.payload.clone()).map_err(|error| {
+            ServerError::InvalidFrame(format!("invalid SESSION_ATTACH payload: {error}"))
+        })?;
+    if attach.agent_id.trim().is_empty() {
+        return Err(ServerError::InvalidFrame(
+            "SESSION_ATTACH agent_id must not be empty".to_owned(),
+        ));
+    }
+    if attach.agent_override.is_some() || attach.options.is_some() {
+        return Err(ServerError::CapabilityRequired(
+            "runtime.sessions.configuration".to_owned(),
+        ));
+    }
+    Ok(attach)
+}
+
 /// Projects the wire cancellation payload onto the runtime contract.
-fn cancel_request(frame: &Envelope<Value>) -> raep_types::CancelTurn {
-    serde_json::from_value(frame.payload.clone()).unwrap_or_default()
+fn cancel_request(frame: &Envelope<Value>) -> Result<raep_types::CancelTurn, ServerError> {
+    serde_json::from_value(frame.payload.clone())
+        .map_err(|error| ServerError::InvalidFrame(format!("invalid CANCEL_TURN payload: {error}")))
 }
 
 /// Converts a session resource name into the runtime's identifier.
@@ -539,14 +851,53 @@ fn entity_id(resource: &str) -> Result<raep_domain::EntityId, ServerError> {
 }
 
 /// Projects the wire input payload onto the runtime input contract.
-fn user_input(frame: &Envelope<Value>) -> raep_types::UserInput {
-    serde_json::from_value(frame.payload.clone()).unwrap_or_else(|_| {
-        let prompt = frame
-            .payload
-            .get("prompt")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        raep_types::UserInput::prompt(prompt.to_owned()).unwrap_or_default()
+fn user_input(frame: &Envelope<Value>) -> Result<raep_types::UserInput, ServerError> {
+    let input: raep_types::UserInput =
+        serde_json::from_value(frame.payload.clone()).map_err(|error| {
+            ServerError::InvalidFrame(format!("invalid USER_INPUT payload: {error}"))
+        })?;
+    input.validate().map_err(|error| {
+        ServerError::InvalidFrame(format!("invalid USER_INPUT payload: {error}"))
+    })?;
+    Ok(input)
+}
+
+fn user_input_accepted_payload(turn_id: &str, input: &raep_types::UserInput) -> Value {
+    let content = match (&input.prompt, &input.content) {
+        (Some(prompt), None) => json!([{"type": "text", "text": prompt}]),
+        (None, Some(content)) => json!(content),
+        _ => Value::Null,
+    };
+    json!({
+        "turn_id": turn_id,
+        "origin": {"kind": "user"},
+        "content": content,
+        "position": 0,
+    })
+}
+
+fn decode_operation_result(outcome: Option<Value>) -> Result<Option<OperationResult>, ServerError> {
+    outcome
+        .map(|value| serde_json::from_value(value).map_err(|_| ServerError::OutcomeNotRetained))
+        .transpose()
+}
+
+/// Converts only definite runtime failures into replayable rejections.
+///
+/// An opaque adapter error is classified as requiring reconciliation by the
+/// port contract; it must never be presented as a rejection that invites a
+/// caller to repeat an effect that may already have happened.
+fn runtime_rejection(error: &impl raep_ports::AdapterError) -> Option<OperationResult> {
+    let (code, retryable) = match error.recovery() {
+        raep_ports::Recovery::Reconcile => return None,
+        raep_ports::Recovery::Retry => ("RUNTIME_UNAVAILABLE", true),
+        raep_ports::Recovery::DoNotRetry => ("RUNTIME_REJECTED", false),
+    };
+    let message = error.to_string().chars().take(512).collect();
+    Some(OperationResult::Rejected {
+        code: code.to_owned(),
+        message,
+        retryable,
     })
 }
 

@@ -20,6 +20,7 @@ pub struct ClientCapabilities {
 
 /// Client attachment request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionAttach {
     /// Agent requested for the session.
     pub agent_id: String,

@@ -30,6 +30,7 @@ use serde_json::json;
 fn envelope(kind: StandardFrameType, session: &str) -> Envelope<serde_json::Value> {
     let mut frame = Envelope::new(FrameType::Standard(kind), json!({"agent_id": "demo"}), 1);
     frame.session_id = session.to_owned();
+    frame.turn_id = Some(raep_types::TurnId::new("turn-1").unwrap());
     frame
 }
 
@@ -90,6 +91,160 @@ fn sessions_have_independent_delivery_state() {
 }
 
 #[test]
+fn acknowledgements_use_the_attachment_consumer_not_frame_ids() {
+    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
+    let alice = caller("alice");
+    let attachment = AttachmentId::new("consumer-alice").unwrap();
+    let mut attach = envelope(StandardFrameType::SessionAttach, "session-ack");
+    attach.payload = json!({"mode":"observer"});
+    let attached = dispatch(
+        &server,
+        Request {
+            frame: &attach,
+            caller: &alice,
+            attachment: Some(&attachment),
+            attachment_generation: None,
+            mode: Some(AttachMode::Observer),
+            now_millis: 1,
+        },
+    );
+    assert!(matches!(attached, Ok(Outcome::Attached { .. })));
+    {
+        let handle = server.session("session-ack").unwrap();
+        handle
+            .lock()
+            .delivery_mut()
+            .emit("session-ack", StandardFrameType::SessionState, json!({}), 2)
+            .unwrap();
+    }
+    for index in 0..100 {
+        let mut ack = envelope(StandardFrameType::Ack, "session-ack");
+        ack.id = raep_types::FrameId::new(format!("ack-{index}")).unwrap();
+        ack.payload = json!({"last_seq": 0});
+        assert!(matches!(
+            dispatch(
+                &server,
+                Request {
+                    frame: &ack,
+                    caller: &alice,
+                    attachment: Some(&attachment),
+                    attachment_generation: Some(1),
+                    mode: Some(AttachMode::Observer),
+                    now_millis: 3
+                }
+            ),
+            Ok(Outcome::Executed { .. })
+        ));
+    }
+    let handle = server.session("session-ack").unwrap();
+    assert_eq!(
+        handle
+            .lock()
+            .delivery()
+            .consumer_position(attachment.as_str()),
+        Some(0)
+    );
+}
+
+#[test]
+fn an_old_connection_cannot_control_or_ack_after_same_id_reconnect() {
+    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
+    let alice = caller("alice");
+    let attachment = AttachmentId::new("reused-controller").unwrap();
+    let first = envelope(StandardFrameType::SessionAttach, "session-generation");
+    let first = dispatch(
+        &server,
+        Request {
+            frame: &first,
+            caller: &alice,
+            attachment: Some(&attachment),
+            attachment_generation: None,
+            mode: Some(AttachMode::Controller),
+            now_millis: 1,
+        },
+    )
+    .unwrap();
+    assert!(matches!(first, Outcome::Attached { generation: 1, .. }));
+
+    let reconnect = envelope(StandardFrameType::SessionAttach, "session-generation");
+    let reconnect = dispatch(
+        &server,
+        Request {
+            frame: &reconnect,
+            caller: &alice,
+            attachment: Some(&attachment),
+            attachment_generation: Some(1),
+            mode: Some(AttachMode::Controller),
+            now_millis: 2,
+        },
+    )
+    .unwrap();
+    assert!(matches!(reconnect, Outcome::Attached { generation: 2, .. }));
+
+    let handle = server.session("session-generation").unwrap();
+    handle
+        .lock()
+        .delivery_mut()
+        .emit(
+            "session-generation",
+            StandardFrameType::SessionState,
+            json!({}),
+            3,
+        )
+        .unwrap();
+
+    let mut input = envelope(StandardFrameType::UserInput, "session-generation");
+    input.payload = json!({"prompt":"do work"});
+    let stale_control = dispatch(
+        &server,
+        Request {
+            frame: &input,
+            caller: &alice,
+            attachment: Some(&attachment),
+            attachment_generation: Some(1),
+            mode: Some(AttachMode::Controller),
+            now_millis: 4,
+        },
+    );
+    assert!(matches!(
+        stale_control,
+        Err(ServerError::NotAuthorizedAttachment)
+    ));
+
+    let mut ack = envelope(StandardFrameType::Ack, "session-generation");
+    ack.payload = json!({"last_seq":1});
+    let stale_ack = dispatch(
+        &server,
+        Request {
+            frame: &ack,
+            caller: &alice,
+            attachment: Some(&attachment),
+            attachment_generation: Some(1),
+            mode: Some(AttachMode::Controller),
+            now_millis: 5,
+        },
+    );
+    assert!(matches!(
+        stale_ack,
+        Err(ServerError::NotAuthorizedAttachment)
+    ));
+
+    let current_ack = dispatch(
+        &server,
+        Request {
+            frame: &ack,
+            caller: &alice,
+            attachment: Some(&attachment),
+            attachment_generation: Some(2),
+            mode: Some(AttachMode::Controller),
+            now_millis: 6,
+        },
+    )
+    .unwrap();
+    assert!(matches!(current_ack, Outcome::Executed { .. }));
+}
+
+#[test]
 fn a_dispatch_attach_establishes_controller_authority() {
     let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
     let frame = envelope(StandardFrameType::SessionAttach, "session-1");
@@ -99,12 +254,13 @@ fn a_dispatch_attach_establishes_controller_authority() {
             frame: &frame,
             caller: &caller("alice"),
             attachment: None,
+            attachment_generation: None,
             mode: Some(AttachMode::Controller),
             now_millis: 1,
         },
     )
     .unwrap();
-    assert!(matches!(outcome, Outcome::Accepted { .. }));
+    assert!(matches!(outcome, Outcome::Attached { .. }));
     let handle = server.session("session-1").unwrap();
     let session = handle.lock();
     assert!(session.attachments().controller().is_some());
@@ -120,6 +276,7 @@ fn an_unsupported_operation_is_rejected_explicitly() {
             frame: &frame,
             caller: &caller("alice"),
             attachment: None,
+            attachment_generation: None,
             mode: None,
             now_millis: 1,
         },
@@ -143,6 +300,7 @@ fn an_expired_credential_is_refused_before_dispatch() {
             frame: &frame,
             caller: &expired,
             attachment: None,
+            attachment_generation: None,
             mode: None,
             now_millis: 10,
         },
@@ -161,6 +319,7 @@ fn observer_input_is_not_controller_input() {
             frame: &frame,
             caller: &caller("alice"),
             attachment: None,
+            attachment_generation: None,
             mode: Some(AttachMode::Observer),
             now_millis: 1,
         },

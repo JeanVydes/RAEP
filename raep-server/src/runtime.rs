@@ -11,6 +11,7 @@ use raep_ports::{
     AdapterError, BoxFuture, Configuration, ExecutionControl, ExecutionObservationPort,
     HistoryAccess, JobControl, PresentationAccess, SessionAccess,
 };
+use std::sync::Arc;
 
 /// The session capability as the server composes it: lifecycle plus agent
 /// discovery of the sessions a runtime exposes.
@@ -60,26 +61,70 @@ pub trait JobSlot: JobControl {}
 
 impl<T: JobControl> JobSlot for T {}
 
+/// Stable shared capability handles. Each adapter owns synchronization for
+/// its resource scope; the server never locks a whole capability across an
+/// asynchronous call.
+pub type SharedRuntimeCapabilities<S, E, O, H, C, J, P = Absent> =
+    RuntimeCapabilities<S, E, O, H, C, J, P>;
+
 /// A runtime assembled from independently optional capabilities.
 ///
-/// Each field is a separate contract instance. `None` means "this runtime
-/// does not expose that capability", which the protocol reports as
-/// unsupported rather than as a failure.
+/// Each field is a separate, stable contract instance. `None` means "this
+/// runtime does not expose that capability", which the protocol reports as
+/// unsupported rather than as a failure. Concurrent calls use shared
+/// references; each adapter owns synchronization at its resource boundary.
 pub struct RuntimeCapabilities<S, E, O, H, C, J, P = Absent> {
     /// Session lifecycle, if exposed.
-    pub sessions: Option<S>,
+    pub sessions: Option<Arc<S>>,
     /// Execution control, if exposed.
-    pub execution: Option<E>,
+    pub execution: Option<Arc<E>>,
     /// Execution observation, if exposed.
-    pub observation: Option<O>,
+    pub observation: Option<Arc<O>>,
     /// History retrieval, if exposed.
-    pub history: Option<H>,
+    pub history: Option<Arc<H>>,
     /// Configuration access, if exposed.
-    pub configuration: Option<C>,
+    pub configuration: Option<Arc<C>>,
     /// Job control, if exposed.
-    pub jobs: Option<J>,
+    pub jobs: Option<Arc<J>>,
     /// Semantic presentation, if exposed.
-    pub presentation: Option<P>,
+    pub presentation: Option<Arc<P>>,
+}
+
+impl<S, E, O, H, C, J, P> Clone for RuntimeCapabilities<S, E, O, H, C, J, P> {
+    fn clone(&self) -> Self {
+        Self {
+            sessions: self.sessions.clone(),
+            execution: self.execution.clone(),
+            observation: self.observation.clone(),
+            history: self.history.clone(),
+            configuration: self.configuration.clone(),
+            jobs: self.jobs.clone(),
+            presentation: self.presentation.clone(),
+        }
+    }
+}
+
+impl<S, E, O, H, C, J, P> RuntimeCapabilities<S, E, O, H, C, J, P> {
+    /// Wraps installed capability implementations in stable shared handles.
+    pub fn shared(
+        sessions: Option<S>,
+        execution: Option<E>,
+        observation: Option<O>,
+        history: Option<H>,
+        configuration: Option<C>,
+        jobs: Option<J>,
+        presentation: Option<P>,
+    ) -> Self {
+        Self {
+            sessions: sessions.map(Arc::new),
+            execution: execution.map(Arc::new),
+            observation: observation.map(Arc::new),
+            history: history.map(Arc::new),
+            configuration: configuration.map(Arc::new),
+            jobs: jobs.map(Arc::new),
+            presentation: presentation.map(Arc::new),
+        }
+    }
 }
 
 impl<S, E, O, H, C, J, P> Default for RuntimeCapabilities<S, E, O, H, C, J, P> {
@@ -189,8 +234,10 @@ impl SessionAccess for Absent {
     type Error = raep_ports::RuntimeError;
 
     fn create<'a>(
-        &'a mut self,
+        &'a self,
         _agent_id: &'a str,
+        _idempotency_key: &'a str,
+        _request_fingerprint: &'a str,
     ) -> BoxFuture<'a, Result<raep_domain::EntityId, Self::Error>> {
         Self::unsupported()
     }
@@ -203,7 +250,7 @@ impl SessionAccess for Absent {
     }
 
     fn close<'a>(
-        &'a mut self,
+        &'a self,
         _session: &'a raep_domain::EntityId,
         _purge: bool,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
@@ -215,7 +262,7 @@ impl ExecutionControl for Absent {
     type Error = raep_ports::RuntimeError;
 
     fn submit<'a>(
-        &'a mut self,
+        &'a self,
         _session: &'a raep_domain::EntityId,
         _input: raep_types::UserInput,
     ) -> BoxFuture<'a, Result<raep_ports::ExecutionId, Self::Error>> {
@@ -223,7 +270,7 @@ impl ExecutionControl for Absent {
     }
 
     fn steer<'a>(
-        &'a mut self,
+        &'a self,
         _execution: &'a raep_ports::ExecutionId,
         _input: raep_types::UserInput,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
@@ -231,7 +278,7 @@ impl ExecutionControl for Absent {
     }
 
     fn cancel<'a>(
-        &'a mut self,
+        &'a self,
         _execution: &'a raep_ports::ExecutionId,
         _request: raep_types::CancelTurn,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
@@ -243,7 +290,7 @@ impl ExecutionObservationPort for Absent {
     type Error = raep_ports::RuntimeError;
 
     fn next<'a>(
-        &'a mut self,
+        &'a self,
         _execution: &'a raep_ports::ExecutionId,
     ) -> BoxFuture<'a, Result<Option<raep_ports::ExecutionObservation>, Self::Error>> {
         Self::unsupported()
@@ -273,7 +320,7 @@ impl Configuration for Absent {
     }
 
     fn apply<'a>(
-        &'a mut self,
+        &'a self,
         _session: &'a raep_domain::EntityId,
         _change: raep_ports::ConfigurationChange,
     ) -> BoxFuture<'a, Result<raep_ports::ConfigurationOutcome, Self::Error>> {
@@ -301,7 +348,7 @@ impl JobControl for Absent {
     }
 
     fn cancel<'a>(
-        &'a mut self,
+        &'a self,
         _job: &'a raep_domain::EntityId,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
         Self::unsupported()

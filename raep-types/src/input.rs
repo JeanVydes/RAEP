@@ -24,6 +24,7 @@ pub struct ContentPart {
 
 /// User input payload.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UserInput {
     /// Plain text input. Exactly one of `prompt` and `content` is required.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -31,6 +32,9 @@ pub struct UserInput {
     /// Multimodal input. Exactly one of `prompt` and `content` is required.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<Vec<ContentPart>>,
+    /// Output modalities requested for this turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<Vec<Modality>>,
     /// Behavior when another turn is active.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue_policy: Option<QueuePolicy>,
@@ -40,6 +44,12 @@ pub struct UserInput {
     /// Arbitrary caller metadata.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
+    /// Caller-requested structured output contract.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<Value>,
+    /// Turn this input revises, when the host supports edit-and-rerun.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces_turn_id: Option<String>,
 }
 
 impl UserInput {

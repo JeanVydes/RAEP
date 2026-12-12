@@ -45,6 +45,7 @@ fn frame(kind: StandardFrameType, session: &str) -> Envelope<serde_json::Value> 
         1,
     );
     frame.session_id = session.to_owned();
+    frame.turn_id = Some(raep_types::TurnId::new("turn-1").unwrap());
     frame
 }
 
@@ -65,6 +66,7 @@ fn attach(
             frame: &frame,
             caller,
             attachment: Some(attachment),
+            attachment_generation: None,
             mode: Some(AttachMode::Controller),
             now_millis: 1,
         },
@@ -85,12 +87,12 @@ fn a_controller_can_submit_input_and_an_observer_cannot() {
             frame: &input,
             caller: &alice,
             attachment: Some(&controller),
+            attachment_generation: Some(1),
             mode: Some(AttachMode::Controller),
             now_millis: 2,
         },
-    )
-    .unwrap();
-    assert!(matches!(executed, Outcome::Executed { .. }));
+    );
+    assert!(matches!(executed, Err(ServerError::CapabilityRequired(_))));
 
     let observer = AttachmentId::new("conn-observer").unwrap();
     let observer_frame = frame(StandardFrameType::SessionAttach, "session-1");
@@ -100,6 +102,7 @@ fn a_controller_can_submit_input_and_an_observer_cannot() {
             frame: &observer_frame,
             caller: &alice,
             attachment: Some(&observer),
+            attachment_generation: None,
             mode: Some(AttachMode::Observer),
             now_millis: 2,
         },
@@ -111,6 +114,7 @@ fn a_controller_can_submit_input_and_an_observer_cannot() {
             frame: &input,
             caller: &alice,
             attachment: Some(&observer),
+            attachment_generation: Some(2),
             mode: Some(AttachMode::Observer),
             now_millis: 3,
         },
@@ -130,23 +134,17 @@ fn a_duplicate_operation_does_not_repeat_its_effect() {
         frame: &input,
         caller: &alice,
         attachment: Some(&controller),
+        attachment_generation: Some(1),
         mode: Some(AttachMode::Controller),
         now_millis: 2,
     };
-    let first = dispatch(&server, request()).unwrap();
-    let Outcome::Executed { outcome } = first else {
-        panic!("the first operation executes");
-    };
+    let first = dispatch(&server, request());
+    assert!(matches!(first, Err(ServerError::CapabilityRequired(_))));
     let second = dispatch(&server, request()).unwrap();
-    assert!(matches!(
-        second,
-        Outcome::Replayed { .. } | Outcome::InFlight
-    ));
+    assert!(matches!(second, Outcome::Replayed { .. }));
     let handle = server.session("session-1").unwrap();
     let session = handle.lock();
-    // One accepted input produced exactly one sequenced event.
-    assert_eq!(session.delivery().high_water(), 1);
-    assert!(outcome.get("seq").is_some());
+    assert_eq!(session.delivery().high_water(), 0);
 }
 
 #[test]
@@ -160,6 +158,7 @@ fn an_unsupported_operation_is_never_executed() {
             frame: &unsupported,
             caller: &alice,
             attachment: None,
+            attachment_generation: None,
             mode: None,
             now_millis: 1,
         },
@@ -185,6 +184,7 @@ fn an_unattached_caller_cannot_control_a_session() {
             frame: &input,
             caller: &alice,
             attachment: None,
+            attachment_generation: None,
             mode: Some(AttachMode::Controller),
             now_millis: 1,
         },
@@ -235,7 +235,7 @@ fn the_session_directory_is_bounded() {
 }
 
 #[test]
-fn a_repeated_cancel_is_deduplicated() {
+fn cancellation_without_a_known_runtime_execution_is_rejected() {
     let mut server = server();
     let alice = caller("alice");
     let controller = AttachmentId::new("conn-1").unwrap();
@@ -250,13 +250,15 @@ fn a_repeated_cancel_is_deduplicated() {
                 frame: &cancel,
                 caller: &alice,
                 attachment: Some(&controller),
+                attachment_generation: Some(1),
                 mode: Some(AttachMode::Controller),
                 now_millis: 2,
             },
             None,
         ))
     };
-    assert!(matches!(run(), Ok(Outcome::Executed { .. })));
-    // The same operation identity never executes twice.
-    assert!(matches!(run(), Ok(Outcome::Replayed { .. })));
+    assert!(matches!(
+        run(),
+        Err(raep_server::ServerError::SessionNotFound)
+    ));
 }

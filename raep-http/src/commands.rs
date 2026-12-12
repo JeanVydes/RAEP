@@ -18,7 +18,7 @@ use axum::{
 use raep_server::attachments::AttachmentId;
 use raep_server::dispatch::{Authenticated, Outcome, Request};
 use raep_server::ServerError;
-use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType};
+use raep_types::{Envelope, FrameType, StandardFrameType};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -81,10 +81,27 @@ where
     // The session in the path is the addressed resource; a frame that names
     // another session is rejected, never merged into this one.
     let resource = if session_id == "new" {
-        frame.session_id.clone()
+        if frame.session_id.is_empty() {
+            "new".to_owned()
+        } else {
+            frame.session_id.clone()
+        }
     } else {
         session_id.clone()
     };
+    if frame.session_id.is_empty()
+        && session_id != "new"
+        && matches!(
+            frame.kind,
+            FrameType::Standard(StandardFrameType::SessionAttach)
+        )
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_FRAME",
+            "new sessions must be addressed through the /sessions/new route",
+        );
+    }
     if !frame.session_id.is_empty() && frame.session_id != resource {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -93,94 +110,79 @@ where
         );
     }
     let operation = operation_name(&frame);
-    match state
-        .authorizer()
-        .authorize(
-            &identity.subject(),
-            &raep_domain::Scope::new(format!("{operation}@{resource}"))
-                .map_err(|_| raep_server::ServerError::InvalidFrame("invalid scope".to_owned()))
-                .unwrap_or_else(|_| raep_domain::Scope::new("invalid").expect("bounded literal")),
-        )
-        .await
-    {
-        Ok(raep_ports::Authorization::Allowed) => {}
-        Ok(raep_ports::Authorization::Denied { reason }) => {
-            return error_response(StatusCode::FORBIDDEN, "FORBIDDEN", &reason)
-        }
-        Err(_) => {
+    let authorization_resource = match operation_authorization_resource(&frame, &resource) {
+        Some(resource) => resource,
+        None => {
             return error_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "UNAVAILABLE",
-                "the policy could not be evaluated",
+                StatusCode::BAD_REQUEST,
+                "INVALID_FRAME",
+                "the operation has no valid authorization resource",
             )
         }
+    };
+    if let Err(response) =
+        authorize_operation(&state, &identity, operation, &authorization_resource).await
+    {
+        return *response;
     }
     let caller = Authenticated {
         principal: identity.principal().clone(),
         expires_at_millis: identity.expires_at_millis(),
     };
-    // An HTTP command has no connection-scoped attachment: authority is
-    // resolved from the controller the principal holds on the session.
-    let attachment = None::<AttachmentId>;
+    let is_attach = matches!(
+        frame.kind,
+        FrameType::Standard(StandardFrameType::SessionAttach)
+    );
+    let attachment_binding = match attachment_binding(&headers, !is_attach) {
+        Ok(binding) => binding,
+        Err(response) => return response,
+    };
+    let attachment = attachment_binding.as_ref().map(|(id, _)| id);
+    let attachment_generation = attachment_binding
+        .as_ref()
+        .map(|(_, generation)| *generation);
     // A bounded snapshot of the catalogue: the directory guard is released
     // before dispatch awaits, and the catalogue never changes under one frame.
-    let server_operations = state.server().operations().clone();
-    let result = match directory_session(&state, &resource) {
+    let result = match request_session(&state, &resource, &frame).await {
         Ok(mut handle) => {
-            handle
-                .dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(
-                    &server_operations,
+            state
+                .server()
+                .dispatch(
+                    &mut handle,
                     Request {
                         frame: &frame,
                         caller: &caller,
-                        attachment: attachment.as_ref(),
-                        mode: Some(AttachMode::Controller),
+                        attachment,
+                        attachment_generation,
+                        mode: None,
                         now_millis,
                     },
-                    None,
                 )
                 .await
         }
         Err(error) => Err(error),
     };
-    // Bridge the session's own ordered stream into the observers' fanout. The
-    // session is the ordering owner; the fanout never renumbers its events.
-    if let Ok(Outcome::Executed { outcome }) = &result {
-        if let Some(sequence) = outcome.get("seq").and_then(Value::as_u64) {
-            if let Ok(handle) = state.server().session(&resource) {
-                let session = handle.lock();
-                if let Ok(events) = session.delivery().replay_after(sequence.saturating_sub(1)) {
-                    for event in events
-                        .into_iter()
-                        .filter(|event| event.seq == Some(sequence))
-                    {
-                        state.publish(event);
-                    }
-                }
-            }
-        }
-    }
     match result {
-        Ok(Outcome::Accepted { last_seq }) => (
+        Ok(Outcome::Attached {
+            session_id,
+            attachment_id,
+            mode,
+            generation,
+            created,
+            last_seq,
+        }) => (
             StatusCode::ACCEPTED,
-            Json(json!({"accepted": true, "last_seq": last_seq})),
+            Json(json!({"accepted": true, "session_id": session_id, "attachment_id": attachment_id.as_str(), "generation": generation, "mode": mode, "created": created, "last_seq": last_seq})),
         )
             .into_response(),
-        Ok(Outcome::Executed { outcome }) => (
-            StatusCode::OK,
-            Json(json!({"accepted": true, "outcome": outcome})),
-        )
-            .into_response(),
+        Ok(Outcome::Executed { outcome }) => operation_response(outcome, false),
         Ok(Outcome::InFlight) => error_response(
             StatusCode::CONFLICT,
             "SESSION_BUSY",
             "the operation is still running",
         ),
-        Ok(Outcome::Replayed { outcome }) => (
-            StatusCode::OK,
-            Json(json!({"accepted": true, "replayed": true, "outcome": outcome})),
-        )
-            .into_response(),
+        Ok(Outcome::Replayed { outcome: Some(outcome) }) => operation_response(outcome, true),
+        Ok(Outcome::Replayed { outcome: None }) => server_error_response(&ServerError::OutcomeNotRetained),
         Ok(Outcome::Indeterminate) => error_response(
             StatusCode::CONFLICT,
             "IDEMPOTENCY_CONFLICT",
@@ -190,8 +192,97 @@ where
     }
 }
 
-fn operation_name(frame: &Envelope<Value>) -> &str {
+/// Reads the HTTP attachment authority supplied by the client.
+///
+/// Both values are required for commands after attachment. A missing pair is
+/// allowed only while opening a new attachment.
+pub(crate) fn attachment_binding(
+    headers: &HeaderMap,
+    required: bool,
+) -> Result<Option<(AttachmentId, u64)>, Response> {
+    let id = headers.get("x-raep-attachment-id");
+    let generation = headers.get("x-raep-attachment-generation");
+    match (id, generation) {
+        (None, None) if !required => Ok(None),
+        (Some(id), Some(generation)) => {
+            let id = id
+                .to_str()
+                .ok()
+                .and_then(|value| AttachmentId::new(value.to_owned()).ok())
+                .ok_or_else(|| {
+                    error_response(
+                        StatusCode::BAD_REQUEST,
+                        "INVALID_FRAME",
+                        "X-RAEP-Attachment-ID is invalid",
+                    )
+                })?;
+            let generation = generation
+                .to_str()
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|value| *value > 0)
+                .ok_or_else(|| {
+                    error_response(
+                        StatusCode::BAD_REQUEST,
+                        "INVALID_FRAME",
+                        "X-RAEP-Attachment-Generation is invalid",
+                    )
+                })?;
+            Ok(Some((id, generation)))
+        }
+        _ => Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "ATTACHMENT_REQUIRED",
+            "commands require both X-RAEP-Attachment-ID and X-RAEP-Attachment-Generation",
+        )),
+    }
+}
+
+pub(crate) fn operation_response(outcome: raep_types::OperationResult, replayed: bool) -> Response {
+    let status = match &outcome {
+        raep_types::OperationResult::SessionConfiguration { result } => match result {
+            raep_types::SessionConfigurationResult::Applied { .. } => StatusCode::OK,
+            raep_types::SessionConfigurationResult::Deferred { .. } => StatusCode::ACCEPTED,
+            raep_types::SessionConfigurationResult::Conflict { .. } => StatusCode::CONFLICT,
+            raep_types::SessionConfigurationResult::Unsupported { .. } => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            raep_types::SessionConfigurationResult::Unauthorized { .. } => StatusCode::FORBIDDEN,
+        },
+        raep_types::OperationResult::Rejected { code, .. } => match code.as_str() {
+            "CAPABILITY_REQUIRED" | "UNKNOWN_TYPE" => StatusCode::UNPROCESSABLE_ENTITY,
+            "FORBIDDEN" => StatusCode::FORBIDDEN,
+            "UNAUTHENTICATED" => StatusCode::UNAUTHORIZED,
+            "SESSION_BUSY" | "IDEMPOTENCY_CONFLICT" => StatusCode::CONFLICT,
+            "UNAVAILABLE" => StatusCode::SERVICE_UNAVAILABLE,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        },
+        _ => StatusCode::OK,
+    };
+    if let raep_types::OperationResult::Rejected {
+        code,
+        message,
+        retryable,
+    } = outcome
+    {
+        return (
+            status,
+            Json(json!({"accepted": false, "replayed": replayed, "error": {"code": code, "message": message, "retryable": retryable}})),
+        )
+            .into_response();
+    }
+    (
+        status,
+        Json(json!({"accepted": true, "outcome": raep_types::OperationResultPayload { result: outcome, replayed }})),
+    )
+        .into_response()
+}
+
+pub(crate) fn operation_name(frame: &Envelope<Value>) -> &str {
     match &frame.kind {
+        FrameType::Standard(StandardFrameType::SessionAttach) if frame.session_id.is_empty() => {
+            "session.create"
+        }
         FrameType::Standard(StandardFrameType::SessionAttach) => "session.attach",
         FrameType::Standard(StandardFrameType::SessionDetach) => "session.detach",
         FrameType::Standard(StandardFrameType::Ack) => "session.ack",
@@ -207,13 +298,103 @@ fn operation_name(frame: &Envelope<Value>) -> &str {
     }
 }
 
+/// Returns the canonical resource component for authorization.
+pub(crate) fn operation_authorization_resource(
+    frame: &Envelope<Value>,
+    addressed_resource: &str,
+) -> Option<String> {
+    if matches!(
+        frame.kind,
+        FrameType::Standard(StandardFrameType::SessionAttach)
+    ) && frame.session_id.is_empty()
+    {
+        let agent_id = frame.payload.get("agent_id")?.as_str()?;
+        if agent_id.trim().is_empty() {
+            return None;
+        }
+        Some(format!("agent:{agent_id}"))
+    } else {
+        Some(addressed_resource.to_owned())
+    }
+}
+
+/// Builds the canonical, validated authorization scope used by both carriers.
+pub(crate) fn operation_scope(operation: &str, resource: &str) -> Option<raep_domain::Scope> {
+    if operation.is_empty()
+        || operation.contains('@')
+        || operation.chars().any(char::is_control)
+        || resource.is_empty()
+        || resource.contains('@')
+        || resource.chars().any(char::is_control)
+    {
+        return None;
+    }
+    raep_domain::Scope::new(format!("{operation}@{resource}")).ok()
+}
+
+/// Applies canonical per-operation authorization for every carrier.
+pub(crate) async fn authorize_operation<A, U>(
+    state: &SharedState<A, U>,
+    identity: &crate::auth::Identity,
+    operation: &str,
+    resource: &str,
+) -> Result<(), Box<Response>>
+where
+    A: raep_ports::Authorizer,
+    U: raep_ports::Authenticator,
+{
+    let scope = operation_scope(operation, resource).ok_or_else(|| {
+        Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_FRAME",
+            "invalid operation or resource scope",
+        ))
+    })?;
+    match state
+        .authorizer()
+        .authorize(&identity.subject(), &scope)
+        .await
+    {
+        Ok(raep_ports::Authorization::Allowed) => Ok(()),
+        Ok(raep_ports::Authorization::Denied { reason }) => Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            &reason,
+        ))),
+        Err(_) => Err(Box::new(error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "UNAVAILABLE",
+            "the policy could not be evaluated",
+        ))),
+    }
+}
+
 /// Looks a session up in the directory and releases the directory lock before
 /// returning: the guard never spans an await.
-pub fn directory_session<A, U>(
+pub async fn directory_session<A, U>(
     state: &SharedState<A, U>,
     session_id: &str,
 ) -> Result<raep_server::SessionHandle, ServerError> {
-    state.server().session(session_id)
+    state.server().open_session(session_id).await
+}
+
+/// Selects the existing session handle or an unregistered context for a
+/// runtime-owned session creation request.
+pub(crate) async fn request_session<A, U>(
+    state: &SharedState<A, U>,
+    resource: &str,
+    frame: &Envelope<Value>,
+) -> Result<raep_server::SessionHandle, ServerError> {
+    if frame.session_id.is_empty()
+        && matches!(
+            frame.kind,
+            FrameType::Standard(StandardFrameType::SessionAttach)
+        )
+    {
+        state.server().new_session_context()
+    } else {
+        directory_session(state, resource).await
+    }
 }
 
 /// Maps a protocol failure onto its HTTP status and wire code.

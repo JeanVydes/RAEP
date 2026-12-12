@@ -1575,6 +1575,44 @@
       }
      }
     }
+   },
+   {
+    "if": {
+     "properties": {
+      "type": {
+       "const": "OPERATION_RESULT"
+      }
+     },
+     "required": [
+      "type"
+     ]
+    },
+    "then": {
+     "properties": {
+      "payload": {
+       "$ref": "https://raep.vyde.dev/v1/payloads/OPERATION_RESULT.json"
+      }
+     }
+    }
+   },
+   {
+    "if": {
+     "properties": {
+      "type": {
+       "const": "EXECUTION_OBSERVATION"
+      }
+     },
+     "required": [
+      "type"
+     ]
+    },
+    "then": {
+     "properties": {
+      "payload": {
+       "$ref": "https://raep.vyde.dev/v1/payloads/EXECUTION_OBSERVATION.json"
+      }
+     }
+    }
    }
   ]
  },
@@ -4784,13 +4822,11 @@
   "$id": "https://raep.vyde.dev/v1/payloads/SESSION_CONFIGURE.json",
   "type": "object",
   "properties": {
-   "agent_id": {
-    "type": "string"
+   "expected_revision": {
+    "type": "integer",
+    "minimum": 0
    },
-   "agent_override": {
-    "type": "object"
-   },
-   "options": {
+   "override": {
     "type": "object"
    },
    "apply": {
@@ -4800,7 +4836,12 @@
      "next_turn"
     ]
    }
-  }
+  },
+  "required": [
+   "expected_revision",
+   "override"
+  ],
+  "additionalProperties": false
  },
  {
   "$id": "https://raep.vyde.dev/v1/payloads/SESSION_CONFIGURED.json",
@@ -6512,5 +6553,375 @@
    "session_id",
    "id_map"
   ]
+ },
+ {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raep.vyde.dev/v1/payloads/OPERATION_RESULT.json",
+  "type": "object",
+  "properties": {
+   "result": {
+    "oneOf": [
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "const": "session_detached"
+       },
+       "detached": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "kind",
+       "detached"
+      ],
+      "additionalProperties": false
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "const": "acknowledged"
+       },
+       "last_seq": {
+        "type": "integer",
+        "minimum": 0
+       }
+      },
+      "required": [
+       "kind",
+       "last_seq"
+      ],
+      "additionalProperties": false
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "const": "user_input_accepted"
+       },
+       "turn_id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "execution_id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "sequence": {
+        "type": "integer",
+        "minimum": 0
+       }
+      },
+      "required": [
+       "kind",
+       "turn_id",
+       "execution_id",
+       "sequence"
+      ],
+      "additionalProperties": false
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "const": "cancellation_requested"
+       },
+       "turn_id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "execution_id": {
+        "type": "string",
+        "minLength": 1
+       }
+      },
+      "required": [
+       "kind",
+       "turn_id",
+       "execution_id"
+      ],
+      "additionalProperties": false
+     }
+    ]
+   },
+   "replayed": {
+    "type": "boolean",
+    "default": false
+   }
+  },
+  "required": [
+   "result"
+  ],
+  "additionalProperties": false
+ },
+ {
+  "$id": "https://raep.vyde.dev/v1/payloads/EXECUTION_OBSERVATION.json",
+  "type": "object",
+  "properties": {
+   "execution_id": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 128
+   },
+   "turn_id": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 128
+   },
+   "observation": {
+    "oneOf": [
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "const": "lifecycle"
+       },
+       "phase": {
+        "enum": [
+         "admitted",
+         "queued",
+         "active",
+         "cancelling",
+         "settled"
+        ]
+       },
+       "position": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "outcome": {
+        "type": "object",
+        "properties": {
+         "status": {
+          "enum": [
+           "completed",
+           "failed",
+           "cancelled",
+           "indeterminate"
+          ]
+         },
+         "stop_reason": {
+          "type": "string"
+         },
+         "code": {
+          "type": "string"
+         },
+         "message": {
+          "type": "string"
+         },
+         "retryable": {
+          "type": "boolean"
+         },
+         "acknowledged": {
+          "type": "boolean"
+         },
+         "reason": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "status"
+        ]
+       }
+      },
+      "required": [
+       "kind",
+       "phase"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "const": "unknown_state"
+       },
+       "state": {
+        "type": "string",
+        "minLength": 1
+       }
+      },
+      "required": [
+       "kind",
+       "state"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "const": "activities"
+       },
+       "active": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "oneOf": [
+            {
+             "type": "string",
+             "enum": [
+              "preparing_context",
+              "calling_provider",
+              "reasoning",
+              "producing_output",
+              "executing_tool",
+              "awaiting_approval",
+              "retrying",
+              "compacting",
+              "waiting_on_execution"
+             ]
+            },
+            {
+             "type": "object",
+             "properties": {
+              "custom": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "custom"
+             ],
+             "additionalProperties": false
+            }
+           ]
+          },
+          "detail": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "kind"
+         ],
+         "additionalProperties": false
+        }
+       }
+      },
+      "required": [
+       "kind",
+       "active"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "const": "delta"
+       },
+       "channel": {
+        "oneOf": [
+         {
+          "type": "object",
+          "properties": {
+           "kind": {
+            "enum": [
+             "text",
+             "reasoning"
+            ]
+           }
+          },
+          "required": [
+           "kind"
+          ],
+          "additionalProperties": false
+         },
+         {
+          "type": "object",
+          "properties": {
+           "kind": {
+            "const": "custom"
+           },
+           "name": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "kind",
+           "name"
+          ],
+          "additionalProperties": false
+         }
+        ]
+       },
+       "delta": {
+        "type": "string"
+       },
+       "index": {
+        "type": "integer",
+        "minimum": 0
+       }
+      },
+      "required": [
+       "kind",
+       "channel",
+       "delta",
+       "index"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "const": "notice"
+       },
+       "frame_type": {
+        "type": "string",
+        "minLength": 1
+       },
+       "payload": {}
+      },
+      "required": [
+       "kind",
+       "frame_type",
+       "payload"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "const": "settled"
+       },
+       "status": {
+        "enum": [
+         "completed",
+         "failed",
+         "cancelled",
+         "indeterminate"
+        ]
+       },
+       "stop_reason": {
+        "type": "string"
+       },
+       "code": {
+        "type": "string"
+       },
+       "message": {
+        "type": "string"
+       },
+       "retryable": {
+        "type": "boolean"
+       },
+       "acknowledged": {
+        "type": "boolean"
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "kind",
+       "status"
+      ]
+     }
+    ]
+   }
+  },
+  "required": [
+   "execution_id",
+   "observation"
+  ],
+  "additionalProperties": false
  }
 ]

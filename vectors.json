@@ -380,6 +380,102 @@
      "inclusive": true
     }
    }
+  },
+  {
+   "id": "V-111",
+   "description": "Correlated typed user input result",
+   "valid": true,
+   "frame": {
+    "version": "1.0",
+    "id": "01JB00000000000000000V111",
+    "ref": "01JB00000000000000000REQ1",
+    "session_id": "sess_88392",
+    "turn_id": null,
+    "job_id": null,
+    "timestamp": 1793404900000,
+    "type": "OPERATION_RESULT",
+    "payload": {
+     "result": {
+      "kind": "user_input_accepted",
+      "turn_id": "turn_1",
+      "execution_id": "exec_1",
+      "sequence": 2
+     },
+     "replayed": false
+    }
+   }
+  },
+  {
+   "id": "V-112",
+   "description": "Sequenced runtime lifecycle observation",
+   "valid": true,
+   "frame": {
+    "version": "1.0",
+    "id": "01JB00000000000000000V112",
+    "ref": null,
+    "session_id": "sess_88392",
+    "turn_id": "turn_1",
+    "job_id": null,
+    "seq": 3,
+    "timestamp": 1793404900000,
+    "type": "EXECUTION_OBSERVATION",
+    "payload": {
+     "execution_id": "exec_1",
+     "turn_id": "turn_1",
+     "observation": {
+      "kind": "lifecycle",
+      "phase": "active"
+     }
+    }
+   }
+  },
+  {
+   "id": "V-113",
+   "description": "Execution observation with an unknown lifecycle phase",
+   "valid": false,
+   "reason": "phase must use a defined lifecycle state",
+   "frame": {
+    "version": "1.0",
+    "id": "01JB00000000000000000V113",
+    "ref": null,
+    "session_id": "sess_88392",
+    "turn_id": "turn_1",
+    "job_id": null,
+    "seq": 4,
+    "timestamp": 1793404900000,
+    "type": "EXECUTION_OBSERVATION",
+    "payload": {
+     "execution_id": "exec_1",
+     "observation": {
+      "kind": "lifecycle",
+      "phase": "finished"
+     }
+    }
+   }
+  },
+  {
+   "id": "V-RAEP-CONFIG-001",
+   "description": "Revision checked generic session configuration",
+   "valid": true,
+   "frame": {
+    "version": "1.0",
+    "id": "01JB00000000000000CFG001",
+    "ref": null,
+    "session_id": "sess_88392",
+    "turn_id": null,
+    "job_id": null,
+    "timestamp": 1793404900000,
+    "type": "SESSION_CONFIGURE",
+    "payload": {
+     "expected_revision": 4,
+     "override": {
+      "sampling": {
+       "temperature": 0.2
+      }
+     },
+     "apply": "next_turn"
+    }
+   }
   }
  ],
  "scenarios": [

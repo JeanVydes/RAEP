@@ -8,6 +8,7 @@ version.workspace = true
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
+raep-core = { path = "../raep-core" }
 futures-util = "0.3"
 raep-server = { path = "../raep-server" }
 raep-domain = { path = "../raep-domain" }
@@ -15,4 +16,8 @@ raep-ports = { path = "../raep-ports" }
 raep-types = { path = "../raep-types" }
 serde_json.workspace = true
 serde.workspace = true
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "time"] }
+
+[dev-dependencies]
+futures-lite = "2"
+tower = { version = "0.5", features = ["util"] }

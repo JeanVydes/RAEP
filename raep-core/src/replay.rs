@@ -110,6 +110,25 @@ impl<T> ReplayWindow<T> {
     ///
     /// Returns [`DeliveryError::ConsumerLimit`] once the bound is reached.
     pub fn register_consumer(&mut self, consumer: &str) -> Result<(), DeliveryError> {
+        self.register_consumer_at(consumer, 0)
+    }
+
+    /// Registers a consumer at an already-established contiguous cursor.
+    ///
+    /// The cursor is checked against the stream high-water mark before the
+    /// consumer is created, so a future acknowledgement cannot be smuggled in
+    /// through registration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeliveryError::CursorInFuture`] for a cursor beyond the
+    /// stream or [`DeliveryError::ConsumerLimit`] when the bound is reached.
+    pub fn register_consumer_at(
+        &mut self,
+        consumer: &str,
+        cursor: u64,
+    ) -> Result<(), DeliveryError> {
+        self.validate_cursor(cursor)?;
         if self.consumers.contains_key(consumer) {
             return Ok(());
         }
@@ -118,7 +137,7 @@ impl<T> ReplayWindow<T> {
                 max: self.max_consumers,
             });
         }
-        self.consumers.insert(consumer.to_owned(), 0);
+        self.consumers.insert(consumer.to_owned(), cursor);
         Ok(())
     }
 

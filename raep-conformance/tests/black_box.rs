@@ -72,8 +72,30 @@ impl raep_ports::Authorizer for TestAuthorizer {
 
 /// Starts the reference server and returns its address.
 async fn serve() -> SocketAddr {
-    let server = raep_server::ProtocolServer::without_runtime(raep_server::ServerConfig::default())
-        .expect("valid config");
+    let reference = raep_conformance::reference_runtime::ReferenceRuntime::new();
+    let created = raep_ports::SessionAccess::create(&reference, "demo", "seed", "seed-fingerprint")
+        .await
+        .expect("create initial reference session");
+    assert_eq!(created.as_str(), "session-1");
+    let runtime = raep_server::runtime::RuntimeCapabilities::<
+        raep_conformance::reference_runtime::ReferenceRuntime,
+        raep_conformance::reference_runtime::ReferenceRuntime,
+        raep_conformance::reference_runtime::ReferenceRuntime,
+        raep_server::runtime::Absent,
+        raep_server::runtime::Absent,
+        raep_server::runtime::Absent,
+    >::shared(
+        Some(reference.clone()),
+        Some(reference.clone()),
+        Some(reference),
+        None,
+        None,
+        None,
+        None,
+    );
+    let server =
+        raep_server::ProtocolServer::with_runtime(raep_server::ServerConfig::default(), runtime)
+            .expect("valid config");
     let state = raep_http::shared_state(server, TestAuthorizer, TestAuthenticator, 1024)
         .expect("valid state");
     let app = raep_http::router(state);
@@ -146,6 +168,7 @@ fn envelope(kind: &str, session: &str, id: &str, payload: serde_json::Value) -> 
     serde_json::json!({
         "version": "1.0",
         "id": id,
+        "turn_id": format!("turn-{id}"),
         "session_id": session,
         "timestamp": 1,
         "type": kind,
@@ -186,9 +209,32 @@ async fn a_websocket_connection_executes_real_operations() {
         ),
     )
     .await;
+    let result = next_json(&mut socket).await;
+    assert_eq!(result["type"], "OPERATION_RESULT");
+    assert_eq!(result["ref"], "input-1");
+    assert_eq!(result["payload"]["result"]["kind"], "user_input_accepted");
+
     let accepted = next_json(&mut socket).await;
     assert_eq!(accepted["type"], "USER_INPUT_ACCEPTED");
-    assert_eq!(accepted["ref"], "input-1");
+    assert_eq!(accepted["seq"], 1);
+    let mut previous_sequence = 1;
+    loop {
+        let event = next_json(&mut socket).await;
+        assert_eq!(event["type"], "EXECUTION_OBSERVATION");
+        let sequence = event["seq"].as_u64().expect("sequenced observation");
+        assert_eq!(sequence, previous_sequence + 1);
+        previous_sequence = sequence;
+        if event["payload"]["observation"]["kind"] == "delta" {
+            assert_eq!(
+                event["payload"]["execution_id"],
+                result["payload"]["result"]["execution_id"]
+            );
+        }
+        if event["payload"]["observation"]["kind"] == "settled" {
+            assert_eq!(event["payload"]["observation"]["status"], "completed");
+            break;
+        }
+    }
 
     // An unsupported standard operation is answered explicitly.
     send_json(
@@ -199,6 +245,30 @@ async fn a_websocket_connection_executes_real_operations() {
     let error = next_json(&mut socket).await;
     assert_eq!(error["type"], "ERROR");
     assert_eq!(error["payload"]["code"], "UNKNOWN_TYPE");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_can_create_a_runtime_session_and_receive_its_canonical_id() {
+    let address = serve().await;
+    let mut socket = websocket(address, Some(CREDENTIAL)).await.expect("connect");
+    assert_eq!(next_json(&mut socket).await["type"], "HELLO");
+    send_json(
+        &mut socket,
+        &envelope(
+            "SESSION_ATTACH",
+            "",
+            "create-1",
+            serde_json::json!({"agent_id": "demo", "create_if_missing": true}),
+        ),
+    )
+    .await;
+    let attached = next_json(&mut socket).await;
+    assert_eq!(attached["type"], "SESSION_ATTACHED");
+    assert_eq!(attached["ref"], "create-1");
+    assert_eq!(attached["payload"]["created"], true);
+    let session_id = attached["session_id"].as_str().expect("runtime session id");
+    assert_eq!(session_id, "session-2");
+    assert_eq!(attached["payload"]["mode"], "controller");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -230,6 +300,11 @@ async fn http_commands_execute_and_their_events_reach_the_sse_stream() {
         .await
         .expect("attach request");
     assert_eq!(attach.status(), reqwest::StatusCode::ACCEPTED);
+    let attachment: serde_json::Value = attach.json().await.expect("attachment response");
+    let attachment_id = attachment["attachment_id"].as_str().expect("attachment id");
+    let attachment_generation = attachment["generation"]
+        .as_u64()
+        .expect("attachment generation");
 
     let stream = client
         .get(format!(
@@ -246,6 +321,11 @@ async fn http_commands_execute_and_their_events_reach_the_sse_stream() {
             "http://{address}/raep/v1/sessions/session-1/commands"
         ))
         .header("authorization", format!("Bearer {CREDENTIAL}"))
+        .header("x-raep-attachment-id", attachment_id)
+        .header(
+            "x-raep-attachment-generation",
+            attachment_generation.to_string(),
+        )
         .json(&envelope(
             "USER_INPUT",
             "session-1",
@@ -258,7 +338,7 @@ async fn http_commands_execute_and_their_events_reach_the_sse_stream() {
     assert_eq!(command.status(), reqwest::StatusCode::OK);
     let body: serde_json::Value = command.json().await.expect("JSON body");
     assert_eq!(body["accepted"], true);
-    assert!(body["outcome"]["seq"].as_u64().unwrap_or(0) >= 1);
+    assert!(body["outcome"]["result"]["sequence"].as_u64().unwrap_or(0) >= 1);
 
     // The sequenced event is observable on the stream. The SSE response stays
     // open, so read chunks until the expected event appears, with a deadline.
@@ -336,23 +416,39 @@ async fn http_errors_are_typed_not_false_successes() {
 async fn a_duplicate_operation_does_not_repeat_its_effect() {
     let address = serve().await;
     let client = reqwest::Client::new();
+    let attach = client
+        .post(format!(
+            "http://{address}/raep/v1/sessions/session-1/commands"
+        ))
+        .header("authorization", format!("Bearer {CREDENTIAL}"))
+        .json(&envelope(
+            "SESSION_ATTACH",
+            "session-1",
+            "attach-1",
+            serde_json::json!({"agent_id": "demo"}),
+        ))
+        .send()
+        .await
+        .expect("attach");
+    let attachment: serde_json::Value = attach.json().await.expect("attachment response");
+    let attachment_id = attachment["attachment_id"].as_str().expect("attachment id");
+    let attachment_generation = attachment["generation"]
+        .as_u64()
+        .expect("attachment generation");
     let post = |body: serde_json::Value| {
         client
             .post(format!(
                 "http://{address}/raep/v1/sessions/session-1/commands"
             ))
             .header("authorization", format!("Bearer {CREDENTIAL}"))
+            .header("x-raep-attachment-id", attachment_id)
+            .header(
+                "x-raep-attachment-generation",
+                attachment_generation.to_string(),
+            )
             .json(&body)
             .send()
     };
-    post(envelope(
-        "SESSION_ATTACH",
-        "session-1",
-        "attach-1",
-        serde_json::json!({"agent_id": "demo"}),
-    ))
-    .await
-    .expect("attach");
 
     let input = envelope(
         "USER_INPUT",
@@ -372,13 +468,87 @@ async fn a_duplicate_operation_does_not_repeat_its_effect() {
         .json()
         .await
         .expect("JSON");
-    let first_seq = first["outcome"]["seq"].as_u64().expect("a sequence");
+    let first_seq = first["outcome"]["result"]["sequence"]
+        .as_u64()
+        .expect("a sequence");
     assert_eq!(second["accepted"], true);
     assert_eq!(
-        second["outcome"]["seq"].as_u64(),
+        second["outcome"]["result"]["sequence"].as_u64(),
         Some(first_seq),
         "the retry replays the original outcome instead of re-executing"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_commands_reject_a_superseded_attachment_generation() {
+    let address = serve().await;
+    let client = reqwest::Client::new();
+    let endpoint = format!("http://{address}/raep/v1/sessions/session-1/commands");
+    let attach_body = envelope(
+        "SESSION_ATTACH",
+        "session-1",
+        "attach-1",
+        serde_json::json!({"agent_id": "demo", "mode": "controller"}),
+    );
+    let first: serde_json::Value = client
+        .post(&endpoint)
+        .header("authorization", format!("Bearer {CREDENTIAL}"))
+        .json(&attach_body)
+        .send()
+        .await
+        .expect("first attach")
+        .json()
+        .await
+        .expect("first attachment response");
+    let attachment_id = first["attachment_id"].as_str().expect("attachment id");
+    assert_eq!(first["generation"], 1);
+
+    let second: serde_json::Value = client
+        .post(&endpoint)
+        .header("authorization", format!("Bearer {CREDENTIAL}"))
+        .header("x-raep-attachment-id", attachment_id)
+        .header("x-raep-attachment-generation", "1")
+        .json(&envelope(
+            "SESSION_ATTACH",
+            "session-1",
+            "attach-reconnect",
+            serde_json::json!({"agent_id": "demo", "mode": "controller"}),
+        ))
+        .send()
+        .await
+        .expect("reconnect")
+        .json()
+        .await
+        .expect("reconnected attachment response");
+    assert_eq!(second["generation"], 2);
+
+    let input = envelope(
+        "USER_INPUT",
+        "session-1",
+        "input-stale",
+        serde_json::json!({"prompt": "must not run"}),
+    );
+    let stale = client
+        .post(&endpoint)
+        .header("authorization", format!("Bearer {CREDENTIAL}"))
+        .header("x-raep-attachment-id", attachment_id)
+        .header("x-raep-attachment-generation", "1")
+        .json(&input)
+        .send()
+        .await
+        .expect("stale command");
+    assert_eq!(stale.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let current = client
+        .post(&endpoint)
+        .header("authorization", format!("Bearer {CREDENTIAL}"))
+        .header("x-raep-attachment-id", attachment_id)
+        .header("x-raep-attachment-generation", "2")
+        .json(&input)
+        .send()
+        .await
+        .expect("current command");
+    assert_eq!(current.status(), reqwest::StatusCode::OK);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -504,8 +674,9 @@ async fn core_connection_lifecycle() {
     )
     .await;
     let detached = next_json(&mut socket).await;
-    assert_eq!(detached["type"], "USER_INPUT_ACCEPTED");
-    assert_eq!(detached["payload"]["detached"], true);
+    assert_eq!(detached["type"], "OPERATION_RESULT");
+    assert_eq!(detached["payload"]["result"]["kind"], "session_detached");
+    assert_eq!(detached["payload"]["result"]["detached"], true);
 }
 
 /// Resilient profile: ordering, replay and acknowledgement over SSE.
@@ -521,16 +692,34 @@ async fn resilient_replay_and_acknowledgement() {
             serde_json::json!({"agent_id": "demo"}),
         )
     };
+    let attach_response = client
+        .post(format!(
+            "http://{address}/raep/v1/sessions/session-1/commands"
+        ))
+        .header("authorization", format!("Bearer {CREDENTIAL}"))
+        .json(&attach("attach-1"))
+        .send()
+        .await
+        .expect("attach");
+    let attachment: serde_json::Value = attach_response.json().await.expect("attachment response");
+    let attachment_id = attachment["attachment_id"].as_str().expect("attachment id");
+    let attachment_generation = attachment["generation"]
+        .as_u64()
+        .expect("attachment generation");
     let post = |body: serde_json::Value| {
         client
             .post(format!(
                 "http://{address}/raep/v1/sessions/session-1/commands"
             ))
             .header("authorization", format!("Bearer {CREDENTIAL}"))
+            .header("x-raep-attachment-id", attachment_id)
+            .header(
+                "x-raep-attachment-generation",
+                attachment_generation.to_string(),
+            )
             .json(&body)
             .send()
     };
-    post(attach("attach-1")).await.expect("attach");
 
     // Two executed inputs produce contiguous sequences.
     for id in ["input-1", "input-2"] {
@@ -556,6 +745,18 @@ async fn resilient_replay_and_acknowledgement() {
         .await
         .expect("stream");
     assert_eq!(stream.status(), reqwest::StatusCode::OK);
+    let stream_attachment_id = stream
+        .headers()
+        .get("x-raep-attachment-id")
+        .and_then(|value| value.to_str().ok())
+        .expect("SSE attachment id")
+        .to_owned();
+    let stream_attachment_generation = stream
+        .headers()
+        .get("x-raep-attachment-generation")
+        .and_then(|value| value.to_str().ok())
+        .expect("SSE attachment generation")
+        .to_owned();
     let mut stream = stream;
     // The stream starts with HELLO; the first *sequenced* event is the replay.
     let first_sequenced = tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -594,13 +795,21 @@ async fn resilient_replay_and_acknowledgement() {
     assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
 
     // An ACK for a sequence the stream never produced is rejected.
-    let ack = post(envelope(
-        "ACK",
-        "session-1",
-        "ack-1",
-        serde_json::json!({"last_seq": 999}),
-    ))
-    .await
-    .expect("ack");
+    let ack = client
+        .post(format!(
+            "http://{address}/raep/v1/sessions/session-1/commands"
+        ))
+        .header("authorization", format!("Bearer {CREDENTIAL}"))
+        .header("x-raep-attachment-id", stream_attachment_id)
+        .header("x-raep-attachment-generation", stream_attachment_generation)
+        .json(&envelope(
+            "ACK",
+            "session-1",
+            "ack-1",
+            serde_json::json!({"last_seq": 999}),
+        ))
+        .send()
+        .await
+        .expect("ack");
     assert_eq!(ack.status(), reqwest::StatusCode::BAD_REQUEST);
 }

@@ -18,6 +18,7 @@ use raep_ports::{
 use raep_types::{ExecutionLifecycle, ExecutionOutcome, UserInput};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use thiserror::Error;
 
 /// Failure of the reference runtime.
@@ -26,6 +27,9 @@ pub enum ReferenceFailure {
     /// The deterministic identifier space is exhausted.
     #[error("the reference identifier space is exhausted")]
     Exhausted,
+    /// A session creation key was reused with different semantics.
+    #[error("session creation key was reused for another agent")]
+    CreationConflict,
     /// A domain invariant rejected the value.
     #[error(transparent)]
     Domain(#[from] DomainError),
@@ -54,7 +58,13 @@ pub enum ScriptedStep {
 /// Deterministic scripted runtime state.
 #[derive(Clone, Debug, Default)]
 pub struct ReferenceRuntime {
+    state: Arc<Mutex<ReferenceState>>,
+}
+
+#[derive(Debug, Default)]
+struct ReferenceState {
     sessions: BTreeMap<String, Vec<raep_types::PageItem>>,
+    session_creations: BTreeMap<String, (String, String, EntityId)>,
     executions: BTreeMap<String, Vec<ScriptedStep>>,
     positions: BTreeMap<String, usize>,
     configuration: BTreeMap<String, Value>,
@@ -132,9 +142,24 @@ impl ReferenceRuntime {
 
     /// Returns the number of sessions created.
     pub fn session_count(&self) -> usize {
-        self.sessions.len()
+        self.lock_state().sessions.len()
     }
 
+    fn lock_state(&self) -> MutexGuard<'_, ReferenceState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Returns retained history of a session.
+    pub fn history(&self, session: &EntityId) -> Vec<raep_types::PageItem> {
+        self.lock_state()
+            .sessions
+            .get(session.as_str())
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+impl ReferenceState {
     fn allocate(&mut self, prefix: &str) -> Result<String, ReferenceFailure> {
         self.next = self
             .next
@@ -142,41 +167,55 @@ impl ReferenceRuntime {
             .ok_or(ReferenceFailure::Exhausted)?;
         Ok(format!("{prefix}-{}", self.next))
     }
-
-    /// Returns retained history of a session.
-    pub fn history(&self, session: &EntityId) -> &[raep_types::PageItem] {
-        self.sessions
-            .get(session.as_str())
-            .map_or(&[], Vec::as_slice)
-    }
 }
 
 impl SessionAccess for ReferenceRuntime {
     type Error = ReferenceFailure;
 
     fn create<'a>(
-        &'a mut self,
-        _agent_id: &'a str,
+        &'a self,
+        agent_id: &'a str,
+        idempotency_key: &'a str,
+        request_fingerprint: &'a str,
     ) -> BoxFuture<'a, Result<EntityId, Self::Error>> {
         Box::pin(async move {
-            let id = self.allocate("session")?;
+            let mut state = self.lock_state();
+            if let Some((existing_agent, existing_fingerprint, session)) =
+                state.session_creations.get(idempotency_key)
+            {
+                return if existing_agent == agent_id && existing_fingerprint == request_fingerprint
+                {
+                    Ok(session.clone())
+                } else {
+                    Err(ReferenceFailure::CreationConflict)
+                };
+            }
+            let id = state.allocate("session")?;
             let session = EntityId::new(id.clone())?;
-            self.sessions.insert(id, Vec::new());
+            state.sessions.insert(id, Vec::new());
+            state.session_creations.insert(
+                idempotency_key.to_owned(),
+                (
+                    agent_id.to_owned(),
+                    request_fingerprint.to_owned(),
+                    session.clone(),
+                ),
+            );
             Ok(session)
         })
     }
 
     fn exists<'a>(&'a self, session: &'a EntityId) -> BoxFuture<'a, Result<bool, Self::Error>> {
-        Box::pin(async move { Ok(self.sessions.contains_key(session.as_str())) })
+        Box::pin(async move { Ok(self.lock_state().sessions.contains_key(session.as_str())) })
     }
 
     fn close<'a>(
-        &'a mut self,
+        &'a self,
         session: &'a EntityId,
         _purge: bool,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
         Box::pin(async move {
-            self.sessions.remove(session.as_str());
+            self.lock_state().sessions.remove(session.as_str());
             Ok(())
         })
     }
@@ -186,25 +225,27 @@ impl ExecutionControl for ReferenceRuntime {
     type Error = ReferenceFailure;
 
     fn submit<'a>(
-        &'a mut self,
+        &'a self,
         session: &'a EntityId,
         input: UserInput,
     ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
         Box::pin(async move {
-            let id = self.allocate("execution")?;
+            let mut state = self.lock_state();
+            let id = state.allocate("execution")?;
             let execution =
                 ExecutionId::new(id.clone()).map_err(|_| ReferenceFailure::Exhausted)?;
-            self.executions.insert(id.clone(), default_script());
-            self.positions.insert(id.clone(), 0);
+            state.executions.insert(id.clone(), default_script());
+            state.positions.insert(id.clone(), 0);
             let prompt = input.prompt.unwrap_or_default();
             let item = raep_types::PageItem {
-                id: self.allocate("item")?,
+                id: state.allocate("item")?,
                 kind: "message".to_owned(),
                 content: json!({"role": "user", "text": prompt}),
                 created_at: 0,
                 truncated: false,
             };
-            self.sessions
+            state
+                .sessions
                 .entry(session.as_str().to_owned())
                 .or_default()
                 .push(item);
@@ -213,7 +254,7 @@ impl ExecutionControl for ReferenceRuntime {
     }
 
     fn steer<'a>(
-        &'a mut self,
+        &'a self,
         _execution: &'a ExecutionId,
         _input: UserInput,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
@@ -221,16 +262,17 @@ impl ExecutionControl for ReferenceRuntime {
     }
 
     fn cancel<'a>(
-        &'a mut self,
+        &'a self,
         execution: &'a ExecutionId,
         _request: raep_types::CancelTurn,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
         Box::pin(async move {
-            self.executions.insert(
+            let mut state = self.lock_state();
+            state.executions.insert(
                 execution.as_str().to_owned(),
                 vec![ScriptedStep::Settled("cancelled".to_owned())],
             );
-            self.positions.insert(execution.as_str().to_owned(), 0);
+            state.positions.insert(execution.as_str().to_owned(), 0);
             Ok(())
         })
     }
@@ -240,20 +282,22 @@ impl ExecutionObservationPort for ReferenceRuntime {
     type Error = ReferenceFailure;
 
     fn next<'a>(
-        &'a mut self,
+        &'a self,
         execution: &'a ExecutionId,
     ) -> BoxFuture<'a, Result<Option<ExecutionObservation>, Self::Error>> {
         Box::pin(async move {
+            let mut state = self.lock_state();
             let key = execution.as_str().to_owned();
-            let position = self.positions.get(&key).copied().unwrap_or(0);
-            let step = self
+            let position = state.positions.get(&key).copied().unwrap_or(0);
+            let step = state
                 .executions
                 .get(&key)
                 .and_then(|steps| steps.get(position))
                 .cloned();
-            self.positions
-                .insert(key.clone(), position.checked_add(1).unwrap_or(position));
-            Ok(step.map(|step| project(step, position as u64)))
+            let next = position.checked_add(1).ok_or(ReferenceFailure::Exhausted)?;
+            let index = u64::try_from(position).map_err(|_| ReferenceFailure::Exhausted)?;
+            state.positions.insert(key.clone(), next);
+            Ok(step.map(|step| project(step, index)))
         })
     }
 }
@@ -269,6 +313,7 @@ impl HistoryAccess for ReferenceRuntime {
         Box::pin(async move {
             use raep_types::{Cursor, HistoryPageOutcome};
             let items = self
+                .lock_state()
                 .sessions
                 .get(session.as_str())
                 .cloned()
@@ -338,14 +383,15 @@ impl Configuration for ReferenceRuntime {
         session: &'a EntityId,
     ) -> BoxFuture<'a, Result<ConfigurationSnapshot, Self::Error>> {
         Box::pin(async move {
-            let value = self
+            let state = self.lock_state();
+            let value = state
                 .configuration
                 .get(session.as_str())
                 .cloned()
                 .unwrap_or_else(|| json!({"profile": "reference"}));
             Ok(ConfigurationSnapshot {
                 value,
-                revision: self
+                revision: state
                     .configuration_revision
                     .get(session.as_str())
                     .copied()
@@ -355,12 +401,13 @@ impl Configuration for ReferenceRuntime {
     }
 
     fn apply<'a>(
-        &'a mut self,
+        &'a self,
         session: &'a EntityId,
         change: ConfigurationChange,
     ) -> BoxFuture<'a, Result<ConfigurationOutcome, Self::Error>> {
         Box::pin(async move {
-            let current = self
+            let mut state = self.lock_state();
+            let current = state
                 .configuration_revision
                 .get(session.as_str())
                 .copied()
@@ -388,14 +435,17 @@ impl Configuration for ReferenceRuntime {
                 });
             }
             if change.apply_now {
-                self.configuration
+                state
+                    .configuration
                     .insert(session.as_str().to_owned(), change.override_value);
                 let revision = current.checked_add(1).ok_or(ReferenceFailure::Exhausted)?;
-                self.configuration_revision
+                state
+                    .configuration_revision
                     .insert(session.as_str().to_owned(), revision);
                 Ok(ConfigurationOutcome::Applied { revision })
             } else {
-                self.deferred_configuration
+                state
+                    .deferred_configuration
                     .insert(session.as_str().to_owned(), change.override_value);
                 Ok(ConfigurationOutcome::Deferred { revision: current })
             }
@@ -416,7 +466,8 @@ impl PresentationAccess for ReferenceRuntime {
     ) -> BoxFuture<'a, Result<raep_types::ViewOutcome, Self::Error>> {
         Box::pin(async move {
             use raep_types::{PresentationLimits, ValidatedView, ViewOutcome};
-            let Some((revision, view)) = self.views.get(resource) else {
+            let state = self.lock_state();
+            let Some((revision, view)) = state.views.get(resource) else {
                 return Ok(ViewOutcome::NotFound);
             };
             if known_revision.is_some_and(|known| known >= *revision) {
@@ -442,13 +493,14 @@ impl ReferenceRuntime {
     pub fn record_job(
         &mut self,
         id: &str,
-        state: raep_types::JobState,
+        job_state: raep_types::JobState,
         output: Vec<raep_types::OutputChunk>,
     ) -> Result<(), ReferenceFailure> {
-        if self.jobs.contains_key(id) {
+        let mut state = self.lock_state();
+        if state.jobs.contains_key(id) {
             return Err(ReferenceFailure::Exhausted);
         }
-        self.jobs.insert(id.to_owned(), (state, output));
+        state.jobs.insert(id.to_owned(), (job_state, output));
         Ok(())
     }
 
@@ -462,12 +514,13 @@ impl ReferenceRuntime {
         revision: u64,
         view: raep_types::View,
     ) -> Result<(), ReferenceFailure> {
-        if let Some((current, _)) = self.views.get(resource) {
+        let mut state = self.lock_state();
+        if let Some((current, _)) = state.views.get(resource) {
             if revision <= *current {
                 return Err(ReferenceFailure::Exhausted);
             }
         }
-        self.views.insert(resource.to_owned(), (revision, view));
+        state.views.insert(resource.to_owned(), (revision, view));
         Ok(())
     }
 }
@@ -479,7 +532,13 @@ impl raep_ports::JobControl for ReferenceRuntime {
         &'a self,
         job: &'a EntityId,
     ) -> BoxFuture<'a, Result<Option<raep_types::JobState>, Self::Error>> {
-        Box::pin(async move { Ok(self.jobs.get(job.as_str()).map(|(state, _)| state.clone())) })
+        Box::pin(async move {
+            Ok(self
+                .lock_state()
+                .jobs
+                .get(job.as_str())
+                .map(|(state, _)| state.clone()))
+        })
     }
 
     fn output<'a>(
@@ -489,7 +548,8 @@ impl raep_ports::JobControl for ReferenceRuntime {
         limit: usize,
     ) -> BoxFuture<'a, Result<Vec<raep_types::OutputChunk>, Self::Error>> {
         Box::pin(async move {
-            let chunks = self
+            let state = self.lock_state();
+            let chunks = state
                 .jobs
                 .get(job.as_str())
                 .map(|(_, chunks)| chunks.as_slice())
@@ -503,9 +563,9 @@ impl raep_ports::JobControl for ReferenceRuntime {
         })
     }
 
-    fn cancel<'a>(&'a mut self, job: &'a EntityId) -> BoxFuture<'a, Result<(), Self::Error>> {
+    fn cancel<'a>(&'a self, job: &'a EntityId) -> BoxFuture<'a, Result<(), Self::Error>> {
         Box::pin(async move {
-            match self.jobs.get_mut(job.as_str()) {
+            match self.lock_state().jobs.get_mut(job.as_str()) {
                 Some((state, _)) if *state == raep_types::JobState::Running => {
                     *state = raep_types::JobState::Killed;
                     Ok(())
@@ -521,6 +581,7 @@ impl raep_ports::JobControl for ReferenceRuntime {
         query: &'a raep_ports::JobQuery,
     ) -> BoxFuture<'a, Result<Vec<raep_ports::JobSummary>, Self::Error>> {
         Box::pin(async move {
+            let state = self.lock_state();
             let limit = query.limit.unwrap_or(100);
             let wanted = query
                 .status
@@ -528,7 +589,7 @@ impl raep_ports::JobControl for ReferenceRuntime {
                 .map(|status| status.to_ascii_uppercase());
             // The limit is applied while collecting, never after building the
             // whole list.
-            Ok(self
+            Ok(state
                 .jobs
                 .iter()
                 .filter(|(_, (state, _))| {

@@ -47,6 +47,10 @@ pub enum StandardFrameType {
     JobFinished,
     /// Client acknowledgement.
     Ack,
+    /// Correlated result of a synchronous protocol operation.
+    OperationResult,
+    /// Sequenced runtime observation for one execution.
+    ExecutionObservation,
     /// Protocol or application error.
     Error,
     /// Client detachment.

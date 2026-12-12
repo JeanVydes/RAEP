@@ -158,6 +158,81 @@ impl ActivitySet {
     }
 }
 
+/// One observation emitted by a runtime for an execution.
+///
+/// Lifecycle and activity remain separate dimensions. Unknown runtime states
+/// are preserved as opaque values and never settle the execution.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExecutionObservation {
+    /// The authoritative lifecycle changed.
+    Lifecycle(ExecutionLifecycle),
+    /// A lifecycle state the protocol does not classify.
+    UnknownState {
+        /// Runtime-supplied state name.
+        state: String,
+    },
+    /// The set of activities in progress changed.
+    Activities(ActivitySet),
+    /// Incremental output on a known channel.
+    Delta {
+        /// Output channel.
+        channel: OutputChannel,
+        /// Output fragment.
+        delta: String,
+        /// Per-channel index.
+        index: u64,
+    },
+    /// A structured runtime notice forwarded opaquely.
+    Notice {
+        /// Standard or namespaced frame type.
+        frame_type: String,
+        /// Bounded protocol payload.
+        payload: Value,
+    },
+    /// The execution settled with a typed outcome.
+    Settled(ExecutionOutcome),
+}
+
+impl ExecutionObservation {
+    /// Returns whether this observation is terminal.
+    pub fn is_terminal(&self) -> bool {
+        match self {
+            Self::Lifecycle(lifecycle) => lifecycle.is_settled(),
+            Self::Settled(_) => true,
+            Self::UnknownState { .. }
+            | Self::Activities(_)
+            | Self::Delta { .. }
+            | Self::Notice { .. } => false,
+        }
+    }
+}
+
+/// A channel carrying incremental execution output.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "name", rename_all = "snake_case")]
+pub enum OutputChannel {
+    /// User-facing answer text.
+    Text,
+    /// Internal reasoning text.
+    Reasoning,
+    /// A runtime-defined channel.
+    Custom(String),
+}
+
+/// Wire payload for one sequenced `EXECUTION_OBSERVATION` event.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionObservationPayload {
+    /// Runtime execution identity.
+    pub execution_id: String,
+    /// Client turn identity, when the runtime operation used a turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    /// Typed runtime observation.
+    pub observation: ExecutionObservation,
+}
+
 /// A settled execution's stored record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExecutionRecord {

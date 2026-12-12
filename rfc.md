@@ -119,7 +119,7 @@ RAEP MAY also run over HTTP Server-Sent Events plus HTTP POST, for networks that
 | Purpose | Request | Notes |
 | --- | --- | --- |
 | Open stream and attach | `GET /raep/v1/sessions/{session_id}/events` with `Accept: text/event-stream` | Query parameters: `agent_id`, `mode`, `create_if_missing`, `takeover`, or `attach`, the base64url encoding of a complete `SESSION_ATTACH` payload, which also carries `agent_override`, `capabilities`, `client_info` and `options` and wins over the individual parameters. Opening the stream acts as `SESSION_ATTACH`; the server then sends `HELLO` and `SESSION_ATTACHED`. |
-| Send a command | `POST /raep/v1/sessions/{session_id}/commands` with `Content-Type: application/json` | Body is one envelope. The server replies `202 Accepted`; the result arrives on the stream. |
+| Send a command | `POST /raep/v1/sessions/{session_id}/commands` with `Content-Type: application/json` | Body is one envelope. After attachment, include `X-RAEP-Attachment-ID` and `X-RAEP-Attachment-Generation` from the attach response. |
 | Upload media | `POST /raep/v1/sessions/{session_id}/uploads` | See Section 12.4. |
 
 **Framing.** Each server envelope is one SSE event:
@@ -136,9 +136,9 @@ data: {"version":"1.0","id":"01JB0000000000000000000040","seq":57,"type":"JOB_FI
 
 **Resume.** On reconnect the client sends `Last-Event-ID: <seq>`, which is equivalent to `resume_from_seq`. Replay and truncation follow Section 16. Browser `EventSource` sends this header automatically.
 
-**Authentication.** The bearer token goes in `Authorization`. `EventSource` cannot set headers, so browser clients SHOULD use a fetch-based SSE reader. Otherwise they MAY pass a single-use ticket (60 s) in the `ticket` query parameter; tickets MUST NOT be reusable and MUST be stripped from logs.
+**Authentication.** The bearer token goes in `Authorization`. The stream response returns its observer binding in `X-RAEP-Attachment-ID` and `X-RAEP-Attachment-Generation` so the client can issue generation-bound acknowledgements. `EventSource` cannot set request headers, so browser clients SHOULD use a fetch-based SSE reader. Otherwise they MAY pass a single-use ticket (60 s) in the `ticket` query parameter; tickets MUST NOT be reusable and MUST be stripped from logs.
 
-**Commands.** The server processes commands in arrival order, so clients SHOULD await each `202` before sending the next command in the same session. `Idempotency-Key` MAY repeat the envelope `id`; the deduplication rules of Section 16 apply. `ACK` is an ordinary command.
+**Commands.** A successful `SESSION_ATTACH` response returns the canonical `session_id`, `attachment_id` and `generation`. Every later command MUST include that attachment ID and generation in `X-RAEP-Attachment-ID` and `X-RAEP-Attachment-Generation`; stale generations are rejected, including `ACK` and `SESSION_DETACH`. The server processes commands in arrival order, so clients SHOULD await each response before sending the next command in the same session. `Idempotency-Key` MAY repeat the envelope `id`; the deduplication rules of Section 16 apply. `ACK` is an ordinary command whose consumer is the authenticated attachment, not a caller-selected identifier.
 
 **Errors and close.** A rejected command returns the matching HTTP status with an `ERROR` envelope as the body. A stream-level fault emits a final `ERROR` event with `details.close_code`, then ends the response.
 
@@ -188,7 +188,7 @@ Besides the event channel, RAEP uses HTTP resources. All of them live under the 
 | Admin | `/raep/admin/v1/...` | 28.3 |
 
 - Every resource uses the authentication of Section 4.1 and the session authorization of Section 24, except the discovery and health resources, which need none. A resource that belongs to a session is available only to clients authorised on that session.
-- Browser requests are checked against the `Origin` allow-list. Servers that allow cross-origin use answer preflight requests and allow the headers `Authorization`, `Content-Type`, `Idempotency-Key`, `Last-Event-ID` and `Content-Range`.
+- Browser requests are checked against the `Origin` allow-list. Servers that allow cross-origin use answer preflight requests and allow the headers `Authorization`, `Content-Type`, `Idempotency-Key`, `Last-Event-ID`, `Content-Range`, `X-RAEP-Attachment-ID` and `X-RAEP-Attachment-Generation`.
 - A failed request returns the HTTP status of Section 4.5 for transport faults, and otherwise `404` (`NOT_FOUND`), `409` (`IDEMPOTENCY_CONFLICT`, `REWIND_BLOCKED`, `SESSION_BUSY`), `422` (`INVALID_FRAME`), `429` (`RATE_LIMITED`, `QUOTA_EXCEEDED`) or `503` (`UNAVAILABLE`), with `Retry-After` where it applies. The body is an `ERROR` envelope as JSON.
 - `POST` requests that create something accept an `Idempotency-Key` header (Section 16).
 
@@ -814,6 +814,8 @@ Optional fields: `queue_policy` (Section 12.1), `overrides` (Section 7, bounded 
 | `stream` | `stream_id` | A committed realtime input stream (Section 12.7). |
 
 **Acceptance.** When a `USER_INPUT` passes validation, the server emits `USER_INPUT_ACCEPTED` to every attached client, the sender included: `turn_id`, `origin` (`kind` and, for users, `user_id` and `display_name`), `content` as parts (an `inline` source is replaced by an `upload` reference, so media bytes are not echoed), `position` (the queue position when the input waits) and `replaces_turn_id`. It tells observers and other controllers what was asked, and it tells the sender that the input was accepted. Turns started by a job, a child, a schedule or a trigger are announced the same way, with the matching `origin.kind`.
+
+**Runtime-independent execution observations.** After `USER_INPUT_ACCEPTED`, a server that exposes an execution observation capability emits each runtime observation as a sequenced `EXECUTION_OBSERVATION` in the same session stream. `execution_id` is the runtime identity; it is never inferred from `turn_id`. `observation` is tagged by `kind`: `lifecycle`, `unknown_state`, `activities`, `delta`, `notice` or `settled`. Lifecycle is monotonic; activities do not imply lifecycle transitions. Unknown states remain opaque and cannot settle work. `settled` carries a typed execution outcome. A stream ending or failing before a terminal observation MUST be reported as `settled` with an `indeterminate` outcome. Disconnecting a client does not cancel execution. A cancellation result means only that the runtime accepted the request; its confirmed terminal result arrives through this stream.
 
 **Uploads.** `POST /raep/v1/sessions/{session_id}/uploads` with the raw bytes and a `Content-Type` returns `upload_id`, `mime_type`, `bytes`, `sha256` and `expires_at`. An upload not referenced by a turn expires after 1 hour; a referenced one lives as long as the session. Uploads are session-scoped, so another session cannot use the id. The server MUST reject types it does not accept and SHOULD scan content before use.
 
@@ -1526,6 +1528,8 @@ Required fields are marked with an asterisk. Normative schemas are in Appendix B
 | --- | --- |
 | `HELLO` | `server_version*`, `wire_versions*`, `capabilities*`, `limits*`, `heartbeat_s`, `draining`, `deprecations` |
 | `SESSION_ATTACHED` | `created*`, `mode*`, `last_seq*`, `replay`, `negotiated_capabilities`, `agent` |
+| `OPERATION_RESULT` | `result*` (tagged operation-specific result), `replayed` |
+| `EXECUTION_OBSERVATION` | `execution_id*`, `observation*`, `turn_id` |
 | `SESSION_STATE` | `status*`, `history_summary*`, `title`, `labels`, `pinned`, `archived`, `usage_total`, `usage_rollup`, `budget_remaining`, `parent`, `children`, `forked_from`, `pinned_turn_ids`, `participants`, `workspace`, `delegator_suspended`, `notify`, `imported_from` |
 | `SESSION_CLOSED` | `reason` |
 | `SESSION_CONFIGURED` | `agent*`, `applied` |
@@ -2275,6 +2279,14 @@ The frame schema validates the envelope and selects the payload schema by `type`
 {"$id":"https://raep.vyde.dev/v1/payloads/SESSION_ATTACHED.json","type":"object","properties":{"created":{"type":"boolean"},"mode":{"type":"string","enum":["controller","observer"]},"last_seq":{"type":"integer","minimum":0},"replay":{"type":"object","properties":{"from_seq":{"type":"integer","minimum":0},"to_seq":{"type":"integer","minimum":0},"truncated":{"type":"boolean"},"lost":{"type":"object","properties":{"from_seq":{"type":"integer","minimum":0},"to_seq":{"type":"integer","minimum":0}},"required":["from_seq","to_seq"]}}},"negotiated_capabilities":{"type":"array","items":{"type":"string"}},"agent":{"$ref":"https://raep.vyde.dev/v1/payloads/agent_summary.json"}},"required":["created","mode","last_seq"]}
 ```
 
+**`OPERATION_RESULT`** carries the typed result of a synchronous command. Its
+envelope `ref` MUST identify the original request. `result.kind` distinguishes
+`session_detached`, `acknowledged`, `user_input_accepted` and
+`cancellation_requested`; a cancellation result means the runtime accepted a
+request, not that execution has reached a terminal state. The latter is
+reported by an execution observation. `replayed` is true only when the server
+returns the original settled result for an idempotent duplicate.
+
 **`SESSION_CLOSED`**
 
 ```json
@@ -2357,6 +2369,18 @@ The frame schema validates the envelope and selects the payload schema by `type`
 
 ```json
 {"$id":"https://raep.vyde.dev/v1/payloads/ERROR.json","$ref":"https://raep.vyde.dev/v1/payloads/error_payload.json"}
+```
+
+**`OPERATION_RESULT`**
+
+```json
+{"$id":"https://raep.vyde.dev/v1/payloads/OPERATION_RESULT.json","type":"object","properties":{"result":{"oneOf":[{"type":"object","properties":{"kind":{"const":"session_detached"},"detached":{"type":"boolean"}},"required":["kind","detached"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"acknowledged"},"last_seq":{"type":"integer","minimum":0}},"required":["kind","last_seq"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"user_input_accepted"},"turn_id":{"type":"string","minLength":1},"execution_id":{"type":"string","minLength":1},"sequence":{"type":"integer","minimum":0}},"required":["kind","turn_id","execution_id","sequence"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"cancellation_requested"},"turn_id":{"type":"string","minLength":1},"execution_id":{"type":"string","minLength":1}},"required":["kind","turn_id","execution_id"],"additionalProperties":false}]},"replayed":{"type":"boolean"}},"required":["result"],"additionalProperties":false}
+```
+
+**`EXECUTION_OBSERVATION`**
+
+```json
+{"$id":"https://raep.vyde.dev/v1/payloads/EXECUTION_OBSERVATION.json","type":"object","properties":{"execution_id":{"type":"string","minLength":1,"maxLength":128},"turn_id":{"type":"string","minLength":1,"maxLength":128},"observation":{"oneOf":[{"type":"object","properties":{"kind":{"const":"lifecycle"},"phase":{"enum":["admitted","queued","active","cancelling","settled"]},"position":{"type":"integer","minimum":0},"outcome":{"type":"object","properties":{"status":{"enum":["completed","failed","cancelled","indeterminate"]},"stop_reason":{"type":"string"},"code":{"type":"string"},"message":{"type":"string"},"retryable":{"type":"boolean"},"acknowledged":{"type":"boolean"},"reason":{"type":"string"}},"required":["status"]}},"required":["kind","phase"]},{"type":"object","properties":{"kind":{"const":"unknown_state"},"state":{"type":"string","minLength":1}},"required":["kind","state"]},{"type":"object","properties":{"kind":{"const":"activities"},"active":{"type":"array","items":{"type":"object","properties":{"kind":{},"detail":{"type":"string"}},"required":["kind"]}}},"required":["kind","active"]},{"type":"object","properties":{"kind":{"const":"delta"},"channel":{"oneOf":[{"type":"object","properties":{"kind":{"enum":["text","reasoning"]}},"required":["kind"]},{"type":"object","properties":{"kind":{"const":"custom"},"name":{"type":"string"}},"required":["kind","name"]}]},"delta":{"type":"string"},"index":{"type":"integer","minimum":0}},"required":["kind","channel","delta","index"]},{"type":"object","properties":{"kind":{"const":"notice"},"frame_type":{"type":"string","minLength":1},"payload":{}},"required":["kind","frame_type","payload"]},{"type":"object","properties":{"kind":{"const":"settled"},"status":{"enum":["completed","failed","cancelled","indeterminate"]},"stop_reason":{"type":"string"},"code":{"type":"string"},"message":{"type":"string"},"retryable":{"type":"boolean"},"acknowledged":{"type":"boolean"},"reason":{"type":"string"}},"required":["kind","status"]}] }},"required":["execution_id","observation"],"additionalProperties":false}
 ```
 
 ### Additional payloads
@@ -2658,7 +2682,7 @@ The frame schema validates the envelope and selects the payload schema by `type`
 **`SESSION_CONFIGURE`**
 
 ```json
-{"$id":"https://raep.vyde.dev/v1/payloads/SESSION_CONFIGURE.json","type":"object","properties":{"agent_id":{"type":"string"},"agent_override":{"type":"object"},"options":{"type":"object"},"apply":{"type":"string","enum":["now","next_turn"]}}}
+{"$id":"https://raep.vyde.dev/v1/payloads/SESSION_CONFIGURE.json","type":"object","properties":{"expected_revision":{"type":"integer","minimum":0},"override":{"type":"object"},"apply":{"type":"string","enum":["now","next_turn"]}},"required":["expected_revision","override"],"additionalProperties":false}
 ```
 
 **`SESSION_CONFIGURED`**

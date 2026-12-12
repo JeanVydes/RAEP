@@ -40,6 +40,27 @@ fn a_stale_reservation_cannot_grant_a_newer_transition() {
 }
 
 #[test]
+fn stale_connection_cleanup_cannot_remove_a_replacement_generation() {
+    let mut set = AttachmentSet::new(2);
+    let id = AttachmentId::new("same-attachment").unwrap();
+    set.attach_observer(id.clone(), "alice").unwrap();
+    let old_generation = set
+        .generation_for(&id, "alice", &AttachMode::Observer)
+        .unwrap();
+    set.detach(&id);
+    set.attach_observer(id.clone(), "alice").unwrap();
+    let new_generation = set
+        .generation_for(&id, "alice", &AttachMode::Observer)
+        .unwrap();
+
+    assert_ne!(old_generation, new_generation);
+    assert!(!set.detach_generation(&id, old_generation));
+    assert!(set.belongs_to(&id, "alice"));
+    assert!(set.detach_generation(&id, new_generation));
+    assert!(!set.belongs_to(&id, "alice"));
+}
+
+#[test]
 fn a_reservation_that_is_dropped_blocks_until_it_is_cancelled() {
     let mut set = AttachmentSet::new(4);
     let pending = set.reserve_controller(id("a1"), "alice", true).unwrap();

@@ -6,6 +6,7 @@ use serde_json::Value;
 
 /// Turn cancellation payload.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CancelTurn {
     /// Optional human-readable reason.
     #[serde(skip_serializing_if = "Option::is_none")]

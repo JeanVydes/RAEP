@@ -8,10 +8,15 @@ use raep_server::runtime::RuntimeCapabilities;
 fn a_runtime_without_a_capability_answers_unsupported() {
     // The composition exposes only what the runtime implements: an absent job
     // control is an explicit unsupported outcome, not a silent empty result.
-    let mut runtime = RuntimeCapabilities::<ReferenceRuntime, (), (), (), (), ()> {
-        sessions: Some(ReferenceRuntime::new()),
-        ..RuntimeCapabilities::default()
-    };
+    let runtime = RuntimeCapabilities::<ReferenceRuntime, (), (), (), (), ()>::shared(
+        Some(ReferenceRuntime::new()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
     assert_eq!(runtime.capability_names(), vec!["runtime.sessions"]);
 
     let absent = raep_server::runtime::with_capability::<u8, u8, _, std::convert::Infallible>(
@@ -20,11 +25,30 @@ fn a_runtime_without_a_capability_answers_unsupported() {
     );
     assert_eq!(futures_lite::future::block_on(absent).unwrap(), None);
 
-    let present = raep_server::runtime::with_capability(
-        runtime.sessions.as_mut(),
-        |sessions: &mut ReferenceRuntime| {
-            Box::pin(async move { sessions.create("reference").await })
-        },
-    );
-    assert!(futures_lite::future::block_on(present).unwrap().is_some());
+    let sessions = runtime.sessions.as_ref().unwrap();
+    let created = futures_lite::future::block_on(sessions.create(
+        "reference",
+        "principal-operation-1",
+        "fingerprint-1",
+    ))
+    .unwrap();
+    let repeated = futures_lite::future::block_on(sessions.create(
+        "reference",
+        "principal-operation-1",
+        "fingerprint-1",
+    ))
+    .unwrap();
+    assert_eq!(created, repeated);
+    assert!(futures_lite::future::block_on(sessions.create(
+        "another-agent",
+        "principal-operation-1",
+        "fingerprint-1",
+    ))
+    .is_err());
+    assert!(futures_lite::future::block_on(sessions.create(
+        "reference",
+        "principal-operation-1",
+        "fingerprint-2",
+    ))
+    .is_err());
 }

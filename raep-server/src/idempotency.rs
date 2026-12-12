@@ -67,6 +67,31 @@ pub fn request_fingerprint(envelope: &Envelope<Value>) -> Result<String, Fingerp
     Ok(format!("sha256:{hex}"))
 }
 
+/// Produces the runtime idempotency identity for a session creation request.
+///
+/// Principal identity and operation identity are independently length
+/// prefixed before hashing, so arbitrary characters cannot make two pairs
+/// ambiguous. The request fingerprint is passed separately so the runtime can
+/// reject reuse of the same key with different semantics.
+pub fn session_creation_key(
+    principal: &str,
+    operation_id: &str,
+) -> Result<String, FingerprintError> {
+    let mut digest = Sha256::new();
+    for component in [principal, operation_id] {
+        let length =
+            u64::try_from(component.len()).map_err(|_| FingerprintError::Unrepresentable)?;
+        digest.update(length.to_be_bytes());
+        digest.update(component.as_bytes());
+    }
+    let hex: String = digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(format!("session-create:{hex}"))
+}
+
 fn frame_type(envelope: &Envelope<Value>) -> String {
     match &envelope.kind {
         raep_types::FrameType::Standard(kind) => format!("{kind:?}"),

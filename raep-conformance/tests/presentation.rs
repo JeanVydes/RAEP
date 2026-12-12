@@ -123,6 +123,7 @@ fn a_view_carries_no_authority_and_actions_use_the_operation_path() {
                 frame: &attach,
                 caller: &caller,
                 attachment: None,
+                attachment_generation: None,
                 mode: Some(AttachMode::Controller),
                 now_millis: 1,
             },
@@ -160,6 +161,7 @@ fn a_view_carries_no_authority_and_actions_use_the_operation_path() {
                 frame: &unsupported,
                 caller: &caller,
                 attachment: None,
+                attachment_generation: None,
                 mode: Some(AttachMode::Controller),
                 now_millis: 2,
             },
@@ -176,7 +178,7 @@ fn a_view_carries_no_authority_and_actions_use_the_operation_path() {
 #[test]
 fn a_configuration_change_is_conditional_on_its_revision() {
     use raep_ports::{Configuration, ConfigurationChange, ConfigurationOutcome};
-    let mut runtime = ReferenceRuntime::new();
+    let runtime = ReferenceRuntime::new();
     let session = raep_domain::EntityId::new("session-1").unwrap();
     let first = block_on(runtime.apply(
         &session,

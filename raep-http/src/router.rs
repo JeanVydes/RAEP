@@ -56,22 +56,23 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error when the fanout capacity is zero.
-pub fn shared_state<A, U>(
-    server: raep_server::ProtocolServer,
+/// Returns an error when the replay batch limit is zero.
+pub fn shared_state<A, U, S>(
+    server: S,
     authorizer: A,
     authenticator: U,
-    event_capacity: usize,
+    event_batch_limit: usize,
 ) -> Result<Arc<SharedState<A, U>>, &'static str>
 where
     A: raep_ports::Authorizer,
     U: raep_ports::Authenticator,
+    S: raep_server::CarrierProtocolServer + 'static,
 {
-    Ok(Arc::new(SharedState::new(
+    Ok(Arc::new(SharedState::with_server(
         server,
         authorizer,
         authenticator,
-        event_capacity,
+        event_batch_limit,
     )?))
 }
 
@@ -80,16 +81,17 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error when the fanout capacity is zero.
-pub fn reference_state<U>(
-    server: raep_server::ProtocolServer,
+/// Returns an error when the replay batch limit is zero.
+pub fn reference_state<U, S>(
+    server: S,
     authenticator: U,
-    event_capacity: usize,
+    event_batch_limit: usize,
 ) -> Result<Arc<SharedState<AllowAll, U>>, &'static str>
 where
     U: raep_ports::Authenticator,
+    S: raep_server::CarrierProtocolServer + 'static,
 {
-    shared_state(server, AllowAll, authenticator, event_capacity)
+    shared_state(server, AllowAll, authenticator, event_batch_limit)
 }
 
 async fn info<A, U>(State(state): State<Arc<SharedState<A, U>>>) -> Json<Value>

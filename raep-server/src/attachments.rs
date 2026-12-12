@@ -75,6 +75,8 @@ pub enum AttachmentError {
     SessionClosed,
     /// The reservation was superseded by a newer authority transition.
     StaleReservation,
+    /// The attachment generation counter is exhausted.
+    GenerationExhausted,
 }
 
 impl fmt::Display for AttachmentError {
@@ -90,6 +92,9 @@ impl fmt::Display for AttachmentError {
             Self::LimitReached { max } => write!(formatter, "at most {max} attachments"),
             Self::SessionClosed => formatter.write_str("the session is closed"),
             Self::StaleReservation => formatter.write_str("the reservation is stale"),
+            Self::GenerationExhausted => {
+                formatter.write_str("the attachment generation is exhausted")
+            }
         }
     }
 }
@@ -102,6 +107,7 @@ pub struct Attachment {
     id: AttachmentId,
     principal: String,
     mode: AttachMode,
+    generation: u64,
 }
 
 impl Attachment {
@@ -118,6 +124,11 @@ impl Attachment {
     /// Returns the attachment mode.
     pub fn mode(&self) -> AttachMode {
         self.mode.clone()
+    }
+
+    /// Returns the authority generation assigned when this attachment opened.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 }
 
@@ -178,6 +189,11 @@ impl AttachmentSet {
         self.attachments.values()
     }
 
+    /// Returns whether an attachment identity is currently registered.
+    pub fn contains(&self, id: &AttachmentId) -> bool {
+        self.attachments.contains_key(id)
+    }
+
     /// Returns the number of attachments.
     pub fn len(&self) -> usize {
         self.attachments.len()
@@ -198,10 +214,12 @@ impl AttachmentSet {
         id: AttachmentId,
         principal: impl Into<String>,
     ) -> Result<(), AttachmentError> {
+        let generation = self.next_generation()?;
         self.open(Attachment {
             id,
             principal: principal.into(),
             mode: AttachMode::Observer,
+            generation,
         })
     }
 
@@ -225,7 +243,7 @@ impl AttachmentSet {
         self.generation = self
             .generation
             .checked_add(1)
-            .ok_or(AttachmentError::TakeoverInProgress)?;
+            .ok_or(AttachmentError::GenerationExhausted)?;
         Ok(self.generation)
     }
 
@@ -274,6 +292,7 @@ impl AttachmentSet {
                 id,
                 principal: principal.into(),
                 mode: AttachMode::Controller,
+                generation,
             },
             generation,
             committed: false,
@@ -378,6 +397,56 @@ impl AttachmentSet {
     /// Returns whether the attachment holds control right now.
     pub fn holds_control(&self, id: &AttachmentId) -> bool {
         self.controller.as_ref() == Some(id)
+    }
+
+    /// Returns whether the attachment belongs to the principal and remains
+    /// registered in this session.
+    pub fn belongs_to(&self, id: &AttachmentId, principal: &str) -> bool {
+        self.attachments
+            .get(id)
+            .is_some_and(|item| item.principal() == principal)
+    }
+
+    /// Resolves a binding only when its principal and mode still match.
+    pub fn generation_for(
+        &self,
+        id: &AttachmentId,
+        principal: &str,
+        mode: &AttachMode,
+    ) -> Option<u64> {
+        self.attachments.get(id).and_then(|attachment| {
+            (attachment.principal() == principal && attachment.mode == *mode)
+                .then_some(attachment.generation)
+        })
+    }
+
+    /// Resolves the authoritative mode only for the matching principal and
+    /// attachment generation.
+    pub fn mode_for_generation(
+        &self,
+        id: &AttachmentId,
+        principal: &str,
+        generation: u64,
+    ) -> Option<AttachMode> {
+        self.attachments.get(id).and_then(|attachment| {
+            (attachment.principal() == principal && attachment.generation == generation)
+                .then(|| attachment.mode())
+        })
+    }
+
+    /// Removes an attachment only if the same authority generation is still
+    /// installed. A stale connection cannot detach its replacement.
+    pub fn detach_generation(&mut self, id: &AttachmentId, generation: u64) -> bool {
+        if self
+            .attachments
+            .get(id)
+            .is_some_and(|attachment| attachment.generation == generation)
+        {
+            self.detach(id);
+            true
+        } else {
+            false
+        }
     }
 
     /// Returns whether a takeover is negotiating.

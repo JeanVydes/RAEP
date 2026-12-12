@@ -1202,7 +1202,9 @@ name = "raep-http"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-lite",
  "futures-util",
+ "raep-core",
  "raep-domain",
  "raep-ports",
  "raep-server",
@@ -1210,6 +1212,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tower",
 ]
 
 [[package]]
@@ -1239,6 +1242,7 @@ dependencies = [
 name = "raep-server"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "raep-core",
  "raep-domain",
  "raep-memory",
@@ -1247,6 +1251,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]

@@ -43,10 +43,7 @@ impl SessionDelivery {
     pub fn reserve(&mut self) -> Result<u64, DeliveryError> {
         self.sequencer
             .allocate()
-            .map_err(|SequenceExhausted| DeliveryError::NonMonotonic {
-                sequence: u64::MAX,
-                last: u64::MAX,
-            })
+            .map_err(|SequenceExhausted| DeliveryError::SequenceExhausted)
     }
 
     /// Publishes one already-numbered event into the retained log.
@@ -76,10 +73,25 @@ impl SessionDelivery {
         payload: Value,
         timestamp: i64,
     ) -> Result<Envelope<Value>, DeliveryError> {
+        self.emit_correlated(session_id, kind, payload, None, None, timestamp)
+    }
+
+    /// Publishes one standard event correlated to the operation that caused it.
+    pub fn emit_correlated(
+        &mut self,
+        session_id: &str,
+        kind: StandardFrameType,
+        payload: Value,
+        turn_id: Option<raep_types::TurnId>,
+        reference: Option<raep_types::FrameId>,
+        timestamp: i64,
+    ) -> Result<Envelope<Value>, DeliveryError> {
         let sequence = self.reserve()?;
         let mut event = Envelope::new(FrameType::Standard(kind), payload, timestamp);
         event.session_id = session_id.to_owned();
+        event.turn_id = turn_id;
         event.seq = Some(sequence);
+        event.reference = reference;
         self.publish(event)
     }
 
@@ -94,6 +106,23 @@ impl SessionDelivery {
             .map(|items| items.into_iter().map(|(_, event)| event).collect())
     }
 
+    /// Reads a bounded batch of events after a cursor.
+    ///
+    /// The event count and serialized bytes are checked while traversing the
+    /// retained stream. Callers continue from `next_sequence` until
+    /// `has_more` is false.
+    pub fn replay_batch_after(
+        &self,
+        last_seen: u64,
+        max_items: usize,
+        max_bytes: usize,
+    ) -> Result<raep_core::ReplayBatch<Envelope<Value>>, DeliveryError> {
+        self.replay
+            .replay_batch_after(last_seen, max_items, max_bytes, |event| {
+                serde_json::to_vec(event).map_or(usize::MAX, |bytes| bytes.len())
+            })
+    }
+
     /// Registers a consumer that receives replay.
     ///
     /// # Errors
@@ -101,6 +130,15 @@ impl SessionDelivery {
     /// Returns [`DeliveryError::ConsumerLimit`] when the bound is reached.
     pub fn register_consumer(&mut self, consumer: &str) -> Result<(), DeliveryError> {
         self.replay.register_consumer(consumer)
+    }
+
+    /// Registers a consumer at its authenticated resume cursor.
+    pub fn register_consumer_at(
+        &mut self,
+        consumer: &str,
+        cursor: u64,
+    ) -> Result<(), DeliveryError> {
+        self.replay.register_consumer_at(consumer, cursor)
     }
 
     /// Records one consumer's progress.
@@ -115,6 +153,11 @@ impl SessionDelivery {
     /// Removes a disconnected consumer.
     pub fn unregister_consumer(&mut self, consumer: &str) {
         self.replay.unregister_consumer(consumer);
+    }
+
+    /// Returns the last acknowledged sequence for a registered consumer.
+    pub fn consumer_position(&self, consumer: &str) -> Option<u64> {
+        self.replay.consumer_position(consumer)
     }
 
     /// Returns the newest published sequence.

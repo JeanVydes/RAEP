@@ -249,8 +249,12 @@ pub fn run(scenario: &Scenario) -> Result<ScenarioResult, String> {
                     .map_err(|error| error.to_string())?;
             }
             Step::Submit(prompt) => {
-                let session = futures_lite_block_on(fixture.runtime.inner.create("reference"))
-                    .map_err(|error| error.to_string())?;
+                let session = futures_lite_block_on(fixture.runtime.inner.create(
+                    "reference",
+                    "scenario-create",
+                    "scenario-create-fingerprint",
+                ))
+                .map_err(|error| error.to_string())?;
                 let execution = futures_lite_block_on(
                     fixture
                         .runtime

@@ -5,7 +5,7 @@ use raep_ports::{
     SessionStore,
 };
 use raep_types::{CancelTurn, UserInput};
-use std::convert::Infallible;
+use std::{convert::Infallible, sync::Mutex};
 
 struct TestStore(Option<Session>);
 
@@ -70,29 +70,32 @@ fn the_core_storage_and_clock_contracts_need_no_framework_types() {
 /// A runtime that exposes sessions, execution and history but no jobs,
 /// approvals, delegation or model loop of its own.
 struct WorkflowRuntime {
-    sessions: Vec<EntityId>,
+    sessions: Mutex<Vec<EntityId>>,
 }
 
 impl SessionAccess for WorkflowRuntime {
     type Error = Infallible;
 
     fn create<'a>(
-        &'a mut self,
+        &'a self,
         _agent_id: &'a str,
+        _idempotency_key: &'a str,
+        _request_fingerprint: &'a str,
     ) -> BoxFuture<'a, Result<EntityId, Self::Error>> {
         Box::pin(async move {
-            let id = EntityId::new(format!("session-{}", self.sessions.len())).unwrap();
-            self.sessions.push(id.clone());
+            let mut sessions = self.sessions.lock().unwrap();
+            let id = EntityId::new(format!("session-{}", sessions.len())).unwrap();
+            sessions.push(id.clone());
             Ok(id)
         })
     }
 
     fn exists<'a>(&'a self, session: &'a EntityId) -> BoxFuture<'a, Result<bool, Self::Error>> {
-        Box::pin(async move { Ok(self.sessions.contains(session)) })
+        Box::pin(async move { Ok(self.sessions.lock().unwrap().contains(session)) })
     }
 
     fn close<'a>(
-        &'a mut self,
+        &'a self,
         _session: &'a EntityId,
         _purge: bool,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
@@ -104,7 +107,7 @@ impl ExecutionControl for WorkflowRuntime {
     type Error = Infallible;
 
     fn submit<'a>(
-        &'a mut self,
+        &'a self,
         _session: &'a EntityId,
         _input: UserInput,
     ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
@@ -112,7 +115,7 @@ impl ExecutionControl for WorkflowRuntime {
     }
 
     fn steer<'a>(
-        &'a mut self,
+        &'a self,
         _execution: &'a ExecutionId,
         _input: UserInput,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
@@ -120,7 +123,7 @@ impl ExecutionControl for WorkflowRuntime {
     }
 
     fn cancel<'a>(
-        &'a mut self,
+        &'a self,
         _execution: &'a ExecutionId,
         _request: CancelTurn,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
@@ -168,7 +171,7 @@ impl Configuration for WorkflowRuntime {
     }
 
     fn apply<'a>(
-        &'a mut self,
+        &'a self,
         _session: &'a EntityId,
         _change: ConfigurationChange,
     ) -> BoxFuture<'a, Result<ConfigurationOutcome, Self::Error>> {
@@ -182,10 +185,15 @@ impl Configuration for WorkflowRuntime {
 
 #[test]
 fn a_runtime_implements_only_the_capabilities_it_has() {
-    let mut runtime = WorkflowRuntime {
-        sessions: Vec::new(),
+    let runtime = WorkflowRuntime {
+        sessions: Mutex::new(Vec::new()),
     };
-    let session = futures_lite::future::block_on(runtime.create("deterministic-workflow")).unwrap();
+    let session = futures_lite::future::block_on(runtime.create(
+        "deterministic-workflow",
+        "contract-test-create",
+        "contract-test-fingerprint",
+    ))
+    .unwrap();
     assert!(futures_lite::future::block_on(runtime.exists(&session)).unwrap());
     let execution = futures_lite::future::block_on(
         runtime.submit(&session, UserInput::prompt("run the workflow").unwrap()),

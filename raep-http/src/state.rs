@@ -9,68 +9,97 @@
 //! acknowledgement.
 //!
 //! Authentication is composed here from a [`raep_ports::Authenticator`]: a
-//! carrier that has none configured has no anonymous fallback. The fanout is
-//! bounded and lossy by design: a slow consumer is told it lagged and resumes
-//! from replay instead of growing memory without limit.
+//! carrier that has none configured has no anonymous fallback. Event delivery
+//! reads bounded batches directly from each session's replay log, so a slow
+//! consumer cannot occupy capacity belonging to an unrelated session.
 
 use crate::auth::{bearer_credential, AuthError, Identity};
-use raep_server::ProtocolServer;
-use raep_types::Envelope;
-use serde_json::Value;
+use raep_server::CarrierProtocolServer;
 use std::sync::{Arc, Mutex, PoisonError};
-use tokio::sync::broadcast;
+
+/// Maximum serialized bytes in one replay batch delivered to a carrier.
+pub const MAX_REPLAY_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
 /// A reference-counted protocol server.
 pub type Shared<A, U> = Arc<SharedState<A, U>>;
 
 /// The HTTP composition root shared by every carrier.
 pub struct SharedState<A, U> {
-    server: Mutex<ProtocolServer>,
+    server: Arc<dyn CarrierProtocolServer>,
     authorizer: A,
     authenticator: U,
-    events: broadcast::Sender<Envelope<Value>>,
+    event_batch_limit: usize,
 }
 
 impl<A, U> std::fmt::Debug for SharedState<A, U> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("SharedState")
-            .field("event_receivers", &self.events.receiver_count())
+            .field("event_batch_limit", &self.event_batch_limit)
             .finish_non_exhaustive()
     }
 }
 
 impl<A, U> SharedState<A, U> {
-    /// Creates the shared state with a bounded fanout and a mandatory
+    /// Creates the shared state with bounded replay batches and a mandatory
     /// authenticator.
     ///
     /// # Errors
     ///
-    /// Returns an error when the fanout capacity is zero.
+    /// Returns an error when the replay batch limit is zero.
     pub fn new(
-        server: ProtocolServer,
+        server: raep_server::ErasedProtocolServer,
         authorizer: A,
         authenticator: U,
-        event_capacity: usize,
+        event_batch_limit: usize,
     ) -> Result<Self, &'static str> {
-        if event_capacity == 0 {
-            return Err("event capacity must be positive");
+        Self::build(server, authorizer, authenticator, event_batch_limit)
+    }
+
+    fn build<S>(
+        server: S,
+        authorizer: A,
+        authenticator: U,
+        event_batch_limit: usize,
+    ) -> Result<Self, &'static str>
+    where
+        S: CarrierProtocolServer + 'static,
+    {
+        if event_batch_limit == 0 {
+            return Err("event batch limit must be positive");
         }
-        let (events, _) = broadcast::channel(event_capacity);
         Ok(Self {
-            server: Mutex::new(server),
+            server: Arc::new(server),
             authorizer,
             authenticator,
-            events,
+            event_batch_limit,
         })
+    }
+
+    /// Creates shared carrier state from a server with installed runtime
+    /// capabilities. Runtime implementations are shared through their own
+    /// capability handles so concurrent handlers do not move capabilities in
+    /// and out of the server.
+    pub fn with_server(
+        server: impl CarrierProtocolServer + 'static,
+        authorizer: A,
+        authenticator: U,
+        event_batch_limit: usize,
+    ) -> Result<Self, &'static str> {
+        Self::build(server, authorizer, authenticator, event_batch_limit)
     }
 
     /// Locks the protocol server only for a bounded directory operation.
     ///
     /// Poisoning is recovered instead of panicking: a panic in another handler
     /// must not take down every session.
-    pub fn server(&self) -> std::sync::MutexGuard<'_, ProtocolServer> {
-        self.server.lock().unwrap_or_else(PoisonError::into_inner)
+    pub fn server(&self) -> &dyn CarrierProtocolServer {
+        self.server.as_ref()
+    }
+
+    /// Returns the maximum number of events read in one replay batch.
+    pub fn event_batch_limit(&self) -> usize {
+        self.event_batch_limit
     }
 
     /// Returns the authorizer.
@@ -105,16 +134,6 @@ impl<A, U> SharedState<A, U> {
             .await
             .map(Identity::from_authentication)
             .map_err(CredentialError::Adapter)
-    }
-
-    /// Subscribes to live events.
-    pub fn subscribe(&self) -> broadcast::Receiver<Envelope<Value>> {
-        self.events.subscribe()
-    }
-
-    /// Publishes one event to every live subscriber.
-    pub fn publish(&self, event: Envelope<Value>) {
-        let _ = self.events.send(event);
     }
 }
 
