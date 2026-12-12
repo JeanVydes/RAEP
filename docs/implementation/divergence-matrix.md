@@ -44,7 +44,7 @@ Implementation status: `done` (implemented and tested), `partial`, `deferred`
 
 | Area | RFC ref | Requirement | Before | Classification | Owner | Change |
 | --- | --- | --- | --- | --- | --- | --- |
-| Durable journal contract | §17.1 | durable log, reserved blocks, fencing | no port | missing implementation | `raep-ports` | `JournalStore`, `OwnershipPort`, `JournalWindow`, `JournalError` |
+| Durable journal contract | §17.1 | durable log, reserved blocks, fencing | no port | missing implementation | `raep-ports` | one `DurableSessionJournal` with atomic admission, replay, outcome, reconciliation and ownership semantics |
 | Durability claim | §17 | durable before delivery | in-memory only, presented generically | documentation divergence | `architecture/persistence.md` | explicit memory vs durable guarantees |
 | Recovery outcomes | §17.3 | lost/gap/corrupt/missing distinct | only truncation | missing implementation | `architecture/recovery.md` | documented taxonomy |
 | Client replay handling | §16, §52 | no silent discontinuity | no client crate | missing implementation | `raep-client` | `StreamTracker`, `Correlation` |
@@ -94,7 +94,7 @@ Implementation status: `done` (implemented and tested), `partial`, `deferred`
 | Gap | Why deferred |
 | --- | --- |
 | Full RFC rewrite of every section to the profile split | The normative text is 276 KB; the registry and core sections were updated in this pass, remaining sections are tracked in `docs/implementation/roadmap.md` |
-| Distributed journal adapter (SQLite/Postgres) | Contract exists (`JournalStore`); no production adapter in this pass |
+| Host durable journal implementation | RAEP defines a backend-neutral `DurableSessionJournal`; each host implements it with its own infrastructure and runs the reusable storage conformance suite. RAEP intentionally ships no production storage backend. |
 | Full HTTP resource catalogue from §4.7 | Out of this pass; tracked in the roadmap |
 | Independent non-Rust client | Required for stable conformance; not created (see `nortecode-integration.md` and `progress.md`) |
 | Norte Code integration | Explicitly out of scope and read-only |

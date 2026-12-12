@@ -269,6 +269,16 @@ impl ExecutionControl for Absent {
         Self::unsupported()
     }
 
+    fn submit_idempotent<'a>(
+        &'a self,
+        _session: &'a raep_domain::EntityId,
+        _input: raep_types::UserInput,
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<raep_ports::ExecutionId, Self::Error>> {
+        Self::unsupported()
+    }
+
     fn steer<'a>(
         &'a self,
         _execution: &'a raep_ports::ExecutionId,

@@ -67,6 +67,15 @@ impl ExecutionControl for Runtime {
             }
         })
     }
+    fn submit_idempotent<'a>(
+        &'a self,
+        session: &'a EntityId,
+        input: UserInput,
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
+        self.submit(session, input)
+    }
     fn steer<'a>(
         &'a self,
         _execution: &'a ExecutionId,

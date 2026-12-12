@@ -1,59 +1,86 @@
-# Persistence
+# Persistence contracts
 
-**Authoritative owner:** storage adapters implementing RAEP ports.
+**Authoritative owner:** each host that implements the RAEP ports.
 
-## What RAEP persists and what it does not
+RAEP specifies observable persistence guarantees. It does not provide a
+production storage backend or prescribe where a host stores its data.
 
-RAEP defines *what must survive*, not *how it is stored*:
+## Port boundaries
 
-| Data | Contract |
-| --- | --- |
-| Session aggregate and its events | `raep_ports::SessionStore` |
-| Detached job state and output | `raep_ports::JobStore` |
-| Artifacts | `raep_ports::ArtifactAccess` / `ArtifactStore` |
-| Operation receipts | `IdempotencyRegistry` retention (in-memory reference; durable in a deployment) |
-| Session event journal for replay | `JournalStore` port |
-| Server ownership leases | `raep_ports::LeaseStore` |
+| State | Port | Atomic boundary |
+| --- | --- | --- |
+| Domain session aggregate and domain events | `raep_ports::SessionStore` | Aggregate and events commit together. |
+| Protocol replay, operation outcome, pending-work indexes and ownership fence | `raep_ports::DurableSessionJournal` | The related records described below change in one mutation. |
+| Jobs, artifacts and other host-owned resources | Their specific RAEP ports | Defined by each port's observable contract. |
 
-A storage adapter may be a file, a table, an event log or a remote service.
-RAEP never assumes a filesystem path, a SQL schema or a key-value layout, and
-an opaque reference never reveals its backing store.
+`SessionStore` and `DurableSessionJournal` represent different aggregates.
+Hosts may implement them over shared infrastructure, but the port APIs do not
+pretend that a domain-session commit and a protocol event commit share a
+transaction.
 
-## Rules
+## Durable session journal guarantees
 
-- Commits are atomic: `SessionStore::commit` persists the aggregate and its
-  events as one logical commit or not at all.
-- Sequences in durable storage are contiguous per session and survive restart.
-- Durable state is the source of truth for replay; in-memory windows are a
-  bounded projection of it.
-- `raep-memory` is deterministic but explicitly not durable: it is for tests
-  and local development, and never presented as durable storage.
-- `raep-sqlite` is an opt-in partial deployment adapter for `JournalStore` and
-  `OwnershipPort`. It persists journal replay and fencing state only; it does
-  not make session lifecycle or runtime execution durable. See
-  `docs/implementation/sqlite-adapter.md` for its exact limits.
-- Retention and purge are explicit: a closed session's data is deleted when
-  the retention policy says so, and a purge is honored by every adapter.
-- A storage failure is reported as a storage failure: never as an empty
-  history, a missing session or a successful write.
+- A prepared submission stores its stable operation identity and bounded
+  input before the runtime call.
+- The runtime receives the `OperationKey` and `Fingerprint`; exact retries
+  return the original execution identity without repeating the effect.
+- `USER_INPUT_ACCEPTED`, its contiguous sequence, the pending-execution index
+  and the replayable operation outcome commit atomically.
+- Every event append advances the session high-water mark and updates pending
+  execution state atomically.
+- Every mutation validates the current fencing token in the same atomic
+  operation as its state change.
+- Recovery returns a bounded replay tail, durable high-water mark, outstanding
+  executions and prepared submissions. Recovery marks unfinished work
+  indeterminate without making it safe to repeat automatically.
+- Terminal outcomes remain replayable for the caller-specified retention
+  interval. In-flight and indeterminate work cannot be evicted to free
+  capacity. Expired terminal outcomes may be removed during admission.
+- Retained event order is contiguous within the retained window; the
+  high-water mark survives event eviction. A backend reports corruption,
+  capacity and storage errors instead of treating them as empty history.
+- Hosts may perform unrelated session operations concurrently. The port uses
+  `&self` and does not require a process-wide mutex around I/O. Each backend
+  provides its own per-resource serialization and cross-process fencing.
+
+## Synchronization and ownership
+
+Port implementations own synchronization. The server keeps publication order
+per session and carries the current fencing token into each mutation. A host
+backend must atomically compare that token with ownership state when it writes;
+checking ownership in a separate call is insufficient.
+
+Controller authority (who may operate a session) remains separate from
+storage ownership (which process may persist it). A stale process may not
+publish after a replacement owner obtains a higher fence.
+
+## Reference and test implementations
+
+`raep-memory` is a volatile reference implementation for tests and local
+development. It must not be advertised as process-durable storage.
+
+The OS-process crash/restart tests use a small file-backed fixture private to
+`raep-conformance` tests. It is not a public crate or storage API. External
+hosts can run the reusable, backend-neutral checks in
+`raep_conformance::storage::run_storage_conformance`; the suite asserts
+observable behavior and does not inspect SQL or file formats.
 
 ## Failure semantics
 
-| Failure | Outcome |
+| Failure | Required behavior |
 | --- | --- |
-| Commit fails | No partial state; the caller gets the error |
-| Read fails | Typed backend failure, not an empty result |
-| Journal append fails | The reserved sequence is burned and declared |
-| Lease lost | The writer stops immediately (fencing) |
-
-## Distributed ownership
-
-Controller authority (who may operate a session) and server ownership (which
-node may write) are separate. A single-process deployment needs no lease
-system; a multi-node one uses `LeaseStore` with fencing tokens and a stale
-owner must not write.
+| Atomic commit fails | No partial related state; return a storage failure. |
+| Read or recovery fails | Return a storage failure, never an empty success. |
+| Ownership fence is stale | Reject the mutation. |
+| Runtime acceptance is ambiguous | Preserve the prepared identity and reconcile with the runtime. |
+| Terminal observation is unavailable | Keep the execution pending and expose a retryable protocol outcome. |
+| Resource is retired | Remove its retained journal and idempotency state under the current fence. |
 
 ## Verification
 
-`raep-memory/tests/adapters.rs`, and the journal contract test in
-`raep-ports/tests/contracts.rs`.
+- `raep-ports/tests/contracts.rs` checks the domain session port shape.
+- `raep-conformance/tests/storage_conformance.rs` runs the reusable observable
+  suite against `raep-memory`.
+- `raep-conformance/tests/durable_process_restart.rs` verifies hard process
+  termination, restart, replay, reconciliation and deduplication.
+- `scripts/verify.sh` is the authoritative workspace gate.

@@ -8,6 +8,7 @@
 
 pub mod reference_runtime;
 pub mod scenarios;
+pub mod storage;
 
 use jsonschema::{Draft, JSONSchema, SchemaResolver};
 use raep_types::{Envelope, FrameType};

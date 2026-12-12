@@ -43,8 +43,9 @@ The replay contract distinguishes, explicitly:
 | `NonContiguous` | The stream has a hole |
 | Stream replacement | A generation changed: rebuild |
 
-The durable journal is a port (`JournalStore` in `raep-ports`); RAEP does not
-impose a database layout.
+The durable journal is the backend-independent
+`raep_ports::DurableSessionJournal` port. Hosts implement it using their own
+infrastructure; RAEP does not impose a database layout.
 
 ## Fanout
 

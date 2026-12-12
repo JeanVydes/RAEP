@@ -1,83 +1,93 @@
-# ADR-0027 - Integrated durable idempotency and execution recovery
+# ADR-0027 - Backend-independent durable session recovery
 
 **Status:** accepted
 
 ## Context
 
-The SQLite journal adapter existed separately from production dispatch. Event
-replay could survive restart while operation identity and accepted execution
-obligations did not. Restart recovery also scanned the retained event history,
-which could omit an execution whose acceptance event had been evicted.
+Runtime execution, protocol event publication and durable admission are
+separate systems. A process can stop after the runtime accepts work but before
+RAEP records `USER_INPUT_ACCEPTED`. If the runtime cannot identify the retry,
+recovery may duplicate a side effect or leave an accepted execution
+unobservable. The protocol also needs durable replay, fencing, bounded
+retention and reconciliation without selecting a storage technology.
 
 ## Decision
 
-Install the journal, ownership and durable idempotency ports on the same
-`ProtocolServer` used by HTTP, WebSocket and SSE commands. Reserve an
-idempotency record before a side effect, persist its settled result, and make an
-unfinished record indeterminate after fenced takeover. Exact retries replay a
-retained result; fingerprint conflicts fail; indeterminate operations never
-repeat their side effect automatically.
+RAEP defines one backend-independent `raep_ports::DurableSessionJournal`
+contract. A host implements it using its own infrastructure. RAEP ships no
+production storage implementation and exposes no schema, migration, path,
+transaction engine or database choice.
 
-Maintain a pending-execution index in the same SQLite transaction as accepted
-and terminal observation events. Restart and reconnect read this bounded index
-instead of rescanning all history. Observation failures emit a retryable
-`OBSERVATION_UNAVAILABLE` event, preserve the pending record and retry with
-bounded backoff. A later session open retries work that could not acquire a
-supervisor slot. The index stores the authenticated operation principal
-separately from the public event envelope so restart restores the same
-principal/turn/execution cancellation binding. Observation ports use independent
-monotonic cursors, so joined turns do not consume a shared destructive stream.
-Resource-generation identity is part of the in-process task key and guards
-publication and cleanup.
+The contract makes these atomic boundaries explicit:
+
+1. Reserve the operation identity and bounded input before invoking the
+   runtime.
+2. Have the runtime accept a stable `OperationKey` and `Fingerprint` that are
+   independent of storage. Runtime implementations must return the original
+   execution identity for an exact retry without repeating the effect.
+3. Commit `USER_INPUT_ACCEPTED`, its session sequence, pending-execution index
+   update and replayable operation outcome in one journal mutation.
+4. Append each event with its contiguous high-water mark and pending-execution
+   index update atomically.
+5. Validate the ownership fence in the same mutation as every write.
+
+The port uses shared `&self` receivers. Implementations own synchronization,
+may process independent sessions concurrently and preserve order within one
+session. RAEP does not put a global mutex around backend I/O. Terminal
+idempotency outcomes remain available for the caller-specified retention
+interval; in-flight and indeterminate work cannot be evicted to free capacity.
+
+Recovery returns a bounded retained journal tail, high-water mark, pending
+executions and prepared submissions. Restarted work is marked indeterminate
+and reconciled against the runtime using the same stable submission key.
+Observation failures remain pending and publish retryable protocol outcomes;
+resource generations prevent stale tasks from publishing into replacements.
+
+`raep-memory` is the volatile reference implementation. Process-crash tests use
+a minimal file-backed fixture private to `raep-conformance` tests. The public
+`raep-conformance::storage::run_storage_conformance` suite checks observable
+port guarantees and is reusable by external host implementations.
 
 ## Limits
 
-SQLite stores protocol events, operation outcomes, pending execution identity
-and ownership fences. Runtime session state and active execution state remain
-owned by the deployment runtime. The runtime must make accepted execution
-identities addressable after restart for reconciliation. SQLite WAL remains a
-single-host local-file solution, not distributed consensus.
+The runtime and journal cannot share a transaction. The stable runtime
+idempotency contract closes the acceptance-to-journal crash window only when a
+host runtime honors it. If the runtime loses its idempotency mapping or cannot
+reconcile an indeterminate result, RAEP reports indeterminate work and does
+not claim exactly-once execution.
 
-Terminal idempotency outcomes use bounded per-resource retention. The RFC
-therefore requires deployments to document their effective capacity and
-eviction policy instead of promising a fixed duration the store cannot
-guarantee under every load.
+Each host chooses its storage system, retention values, capacity, clock
+discipline, replication and failure recovery. RAEP does not know where or how
+the host persists data.
 
 ## Alternatives considered
 
-- Keep SQLite disconnected from production dispatch (rejected: durable event
-  replay without durable admission can repeat side effects).
-- Rebuild pending work by scanning all retained events (rejected: retention can
-  remove acceptance events and recovery cost grows with history length).
-- Mark every observation failure terminal and clear its pending record
-  (rejected: transient failures would lose reconciliation responsibility).
-- Claim exactly-once execution across runtime and journal writes (rejected:
-  there is no atomic transaction spanning those systems; ambiguous operations
-  remain indeterminate and require reconciliation).
+- Ship a database adapter in RAEP (rejected: storage technology belongs to the
+  host integration).
+- Keep journal, idempotency and ownership as independently mutable ports
+  (rejected: the required cross-record atomicity would be impossible to
+  express and global mutexes would serialize independent sessions).
+- Store the retry key only in the journal (rejected: the runtime must dedupe
+  the effect before the journal can record acceptance).
+- Rebuild pending work by scanning retained events (rejected: retention may
+  remove an acceptance event and recovery cost grows with history).
 
 ## Consequences
 
-Production carriers now share one durable event and operation path. Accepted
-work remains discoverable across journal retention and process restart. A
-durable operation reservation prevents automatic duplicate runtime effects
-after an ambiguous crash, but the deployment runtime must supply the actual
-reconciliation capability.
-
-## Compatibility impact
-
-The SQLite schema advances to version 4 with an additive pending-execution
-table and principal column. `USER_INPUT_ACCEPTED` now includes `execution_id`.
-The RFC idempotency
-section clarifies bounded retention and the per-session canonical admission
-order; no fixed retention duration is advertised by the protocol.
+Hosts implement one cohesive durable session boundary while retaining control
+of their infrastructure. RAEP can test real crash recovery privately without
+turning its fixture into a production API. Storage conformance no longer
+depends on backend internals.
 
 ## Verification
 
-- `raep-sqlite/tests/idempotency.rs` exercises persisted rejection replay,
-  conflict, in-flight recovery and bounded eviction.
-- `raep-sqlite/tests/restart.rs` exercises pending-index behavior after event
-  retention and terminal settlement.
-- `raep-conformance/tests/durable_process_restart.rs` uses two OS processes to
-  seed, terminate, reopen, replay, reconcile, deduplicate and acknowledge.
-- `raep-conformance/tests/black_box.rs` exercises the same production server
-  through a real WebSocket and slow replay consumer.
+- `raep-conformance::storage::run_storage_conformance` checks reservation,
+  conflict, recovery, atomic accepted-result replay, event order, terminal
+  reconciliation, bounded replay, ownership succession and stale-fence
+  rejection.
+- `raep-conformance/tests/durable_process_restart.rs` uses distinct OS
+  processes and a private durable fixture, including hard exit after runtime
+  acceptance and before journal acceptance.
+- `raep-conformance/tests/black_box.rs` exercises restart, reconnect, replay
+  and reconciliation through the production server and WebSocket carrier.
+- `scripts/verify.sh` is the authoritative full-workspace gate.

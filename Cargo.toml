@@ -5,7 +5,6 @@ members = [
     "raep-ports",
     "raep-application",
     "raep-memory", "raep-core",
-    "raep-sqlite",
     "raep-conformance",
     "raep-transport",
     "raep-server",

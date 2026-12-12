@@ -1,101 +1,75 @@
 # Progress
 
-Status as of 2026-12-12 on `fix/raep-production-composition`. The candidate is
-not complete and is not merged into `main`.
+Status as of 2026-12-12 on `fix/raep-production-composition`. The feature
+candidate is not complete and is not merged into `main`.
 
 ## Checkpoints
 
 - `22b9035` is the current `origin/main` base.
-- `8165fcd` is the last checkpoint already on the remote feature branch.
-- `69c5836` adds client delivery recovery and `063a2c9` adds the SQLite
-  journal/ownership adapter; these are local commits on this branch.
-- The current production-composition, persistence, carrier, recovery, tests and
-  documentation changes are an uncommitted checkpoint candidate. The complete
-  local verification gate has passed; the candidate still needs external audit.
+- `59841c1` is the last checkpoint on the remote feature branch.
+- Changes described below are local and not yet pushed; no candidate commit
+  has been created.
 
-## Integrated production path
+## Persistence boundary correction
 
-- HTTP commands, WebSocket commands and SSE delivery use the same
-  `ProtocolServer` session, admission, runtime and journal path. No command
-  carrier reports false success without reaching dispatch.
-- Runtime executions are identified by execution/turn/principal, observed via
-  per-subscriber cursors, and supervised with bounded concurrency. Retryable
-  observation failures remain in the pending index; reconciliation can resume
-  on reconnect, later session open or process restart.
-- `DurableJournalAdapter` composes the production server with SQLite journal,
-  ownership/fencing and durable idempotency. Schema v4 persists the accepted
-  execution principal and pending identity. Terminal observations clear the
-  durable pending index in the same append transaction.
-- The process-restart conformance case launches distinct operating-system
-  processes, reopens the same database, restores the cancel mapping, replays,
-  reconciles the terminal outcome, retries the exact command and acknowledges
-  it.
-- WebSocket commands use a bounded `JoinSet` (16 general commands, 4 reserved
-  cancellations), with bounded event batches and pending output. Replay of
-  5,000 events is exercised with delayed reads. Credential expiry and
-  authorization revocation discard pending replay and close the WebSocket with
-  distinct close codes. SSE has matching expiry/revocation coverage.
-- SSE and WebSocket check current attachment generations and reauthorize
-  pending delivery. Policy revocation is detected within 20 seconds while the
-  carrier task is scheduled (15-second interval plus a 5-second policy timeout).
-  Credential expiry is checked at its deadline and after a pending authorization
-  call before more data is sent.
+- Removed the former public storage backend, its dependency edges,
+  implementation, tests, schema, migrations, adapter documentation and ADR.
+- Replaced the independently mutable journal, idempotency, atomic submission
+  and ownership ports with one `raep_ports::DurableSessionJournal` contract.
+  Its `&self` methods make backend concurrency the host's responsibility;
+  fencing and cross-record atomicity are explicit.
+- Installed the host-supplied port directly into `ProtocolServer`; removed
+  `DurableJournalAdapter` and its global async mutexes. Per-session publication
+  order remains in the server, while storage backends can execute unrelated
+  session I/O concurrently.
+- Moved stable operation-key and fingerprint handling to the runtime contract.
+  Prepared input is stored before execution. Accepted event, operation outcome
+  and pending-execution index update commit through one port call.
+- Added terminal outcome retention to the port contract. Expired terminal
+  outcomes may be removed during admission; in-flight and indeterminate
+  operations cannot be evicted.
+- Changed the domain `SessionStore::commit` receiver to `&self`; the reference
+  memory store uses interior synchronization and still commits the aggregate
+  and its events together.
+- Added the public, backend-neutral
+  `raep_conformance::storage::run_storage_conformance` suite. It checks
+  observable reservation, replay, fencing, reconciliation, bounded recovery
+  and retirement behavior.
+- The actual OS-process crash test uses a minimal file-backed fixture private
+  to `raep-conformance` tests. It is not a published backend or API.
 
-## Evidence collected in this continuation
+## Verified in this continuation
 
-- `scripts/verify.sh` passed on the current candidate. It includes formatting,
-  all-feature check and Clippy, all-feature tests, doc tests, no-default-feature
-  tests, Rust 1.89 MSRV check, dependency graph, schemas and vectors, generated
-  frame index, registry consistency and links.
-- The WebSocket/SSE black-box suite passed 18/18. It covers bounded command
-  supervision and cancellation, out-of-order authorization with canonical
-  admission ordering, 5,000-event replay, credential expiry and revocation
-  during pending replay, and durable restart reconciliation.
-- The separate operating-system process restart suite passed 2/2. It reopens
-  the same SQLite database, reconnects, replays, reconciles a terminal result,
-  retries the exact operation and acknowledges it.
-- Replay and delivery passed 17/17; server acceptance passed 7/7; protocol
-  passed 17/17; HTTP production composition passed 3/3. SQLite idempotency
-  passed 2/2 and durable journal restart passed 5/5.
-- The generated frame index was refreshed. `registry_check.py` passes with
-  disclosed gaps: one RFC frame lacks a typed Rust payload, 32 RFC error codes
-  have no production path, and 38 RFC scopes are not named by the HTTP layer.
-- The new Criterion workload exercises 5,000-event durable replay at 1/4/16
-  observers, mixed 4-append loads across 1/8/32 sessions and 1/4/16 observers,
-  direct JSON encode/decode, and live durable publication with armed
-  `SessionHandle` observers. Raw estimates are in ignored `target/criterion/`;
-  hardware, timing ranges and interpretation are in
-  [`benchmarks.md`](benchmarks.md). No comparison with `main` is claimed.
+- `cargo check -p raep-server -p raep-memory --lib --offline` passed after the
+  direct-port server refactor.
+- `cargo check -p raep-conformance --tests --offline` passed with the private
+  recovery fixture.
+- `cargo test -p raep-conformance --test durable_process_restart --offline`
+  passed 3/3, including forced process exit after runtime acceptance and
+  before the accepted event was journaled.
+- `cargo test -p raep-conformance --test black_box
+  durable_restart_replays_and_reconciles_a_pending_terminal_observation
+  --offline` passed the integrated carrier restart path.
+- `cargo test -p raep-conformance --test storage_conformance --offline`
+  passed against `raep-memory`.
+- `cargo check --workspace --all-targets --offline` passed before the latest
+  retention API edits. It must be rerun as part of final verification.
+- The complete authoritative `scripts/verify.sh` has not been rerun on this
+  refactor. The revised Criterion workload has not yet been measured.
 
-## Remaining acceptance work (open)
+## Remaining acceptance work
 
-- The complete standard-profile handler surface is not implemented. In
-  particular, federation, realtime/multimodal, portability, scheduling,
-  approvals, artifacts, relationships, management and several history,
-  presentation and descriptor operations still need production handlers or a
-  precise RFC disposition. `HISTORY_GET`, `JOB_GET`, `JOB_LIST` and `CANCEL_JOB`
-  are now explicitly rejected by canonical command dispatch until handlers
-  exist; typed history retrieval is available through the HTTP resource.
-- A crash after `ExecutionControl::submit` accepts work but before
-  `USER_INPUT_ACCEPTED` is durably appended is not yet reconciled. The current
-  runtime port has no protocol idempotency key or lookup-by-operation contract,
-  so the durable row can only become indeterminate if that exact window is
-  hit. The process-restart test currently kills the server after acceptance
-  was journaled; it does not cover this earlier crash point.
-- Observation task capacity or observer failure publishes
-  `OBSERVATION_UNAVAILABLE` and retains pending work. Recovery retries on a
-  later session open/reconnect or process restart; an autonomous retry loop and
-  capacity-wait strategy are still absent.
-- The full RFC profile split and normative reconciliation are incomplete.
-- Independent interoperability evidence from two separately implemented
-  servers and two separately implemented clients is still missing.
-- Adversarial/fault-injection coverage beyond the current black-box, restart,
-  authorization and concurrency cases is incomplete, especially the
-  pre-acceptance-journal crash window, lease expiry/takeover and storage stalls.
-- A comparable pre-change benchmark on `main` is unavailable for the new durable
-  workload. No performance-improvement claim may be made from these runs.
-- Norte Code remains a read-only study; no integration or migration was
-  performed.
-
-Do not merge this candidate while any acceptance item above remains open. Push
-verified, reviewable checkpoints to the feature branch for external audit.
+- Rerun the complete `scripts/verify.sh` after the final port and documentation
+  changes, including dependency graph and registry checks.
+- Run the new backend-neutral journal benchmark and record its actual estimates,
+  hardware and toolchain. The reference workload measures port and protocol
+  overhead; each host must separately measure its chosen backend.
+- Complete the standard-profile handler surface and reconcile every RFC
+  operation, error code, scope, schema and profile with observed behavior.
+- Obtain interoperability evidence from independently implemented servers
+  and clients. The present conformance suite is reusable but does not itself
+  provide an independent implementation.
+- Expand fault injection for ambiguous port commits, lease expiry/takeover,
+  retention expiry, observation panic/restart and slow storage.
+- Push a coherent verified checkpoint for external audit after these local
+  changes pass the authoritative gate. Do not merge an incomplete candidate.

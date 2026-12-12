@@ -8,6 +8,8 @@
 //! public protocol paths, not to compete with real runtimes.
 //!
 //! It is a library type, never a dependency of the server infrastructure.
+//! Its idempotent-submission map is process-local; this fixture must not be
+//! used to claim the durable runtime contract across process restart.
 
 use raep_domain::{DomainError, EntityId};
 use raep_ports::{
@@ -30,6 +32,9 @@ pub enum ReferenceFailure {
     /// A session creation key was reused with different semantics.
     #[error("session creation key was reused for another agent")]
     CreationConflict,
+    /// An execution key was reused with different request semantics.
+    #[error("execution key was reused for another request")]
+    ExecutionConflict,
     /// A domain invariant rejected the value.
     #[error(transparent)]
     Domain(#[from] DomainError),
@@ -66,6 +71,7 @@ struct ReferenceState {
     sessions: BTreeMap<String, Vec<raep_types::PageItem>>,
     session_creations: BTreeMap<String, (String, String, EntityId)>,
     executions: BTreeMap<String, Vec<ScriptedStep>>,
+    idempotent_submissions: BTreeMap<String, (String, ExecutionId)>,
     configuration: BTreeMap<String, Value>,
     configuration_revision: BTreeMap<String, u64>,
     deferred_configuration: BTreeMap<String, Value>,
@@ -247,6 +253,49 @@ impl ExecutionControl for ReferenceRuntime {
                 .entry(session.as_str().to_owned())
                 .or_default()
                 .push(item);
+            Ok(execution)
+        })
+    }
+
+    fn submit_idempotent<'a>(
+        &'a self,
+        session: &'a EntityId,
+        input: UserInput,
+        key: &'a raep_core::OperationKey,
+        fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
+        Box::pin(async move {
+            let mut state = self.lock_state();
+            let identity = key.to_string();
+            if let Some((stored_fingerprint, execution)) =
+                state.idempotent_submissions.get(&identity)
+            {
+                if stored_fingerprint != fingerprint.as_str() {
+                    return Err(ReferenceFailure::ExecutionConflict);
+                }
+                return Ok(execution.clone());
+            }
+            let id = state.allocate("execution")?;
+            let execution =
+                ExecutionId::new(id.clone()).map_err(|_| ReferenceFailure::Exhausted)?;
+            state.executions.insert(id, default_script());
+            let prompt = input.prompt.unwrap_or_default();
+            let item = raep_types::PageItem {
+                id: state.allocate("item")?,
+                kind: "message".to_owned(),
+                content: json!({"role": "user", "text": prompt}),
+                created_at: 0,
+                truncated: false,
+            };
+            state
+                .sessions
+                .entry(session.as_str().to_owned())
+                .or_default()
+                .push(item);
+            state.idempotent_submissions.insert(
+                identity,
+                (fingerprint.as_str().to_owned(), execution.clone()),
+            );
             Ok(execution)
         })
     }

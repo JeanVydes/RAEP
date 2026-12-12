@@ -26,7 +26,7 @@ RAEP mechanisms can absorb.
 | --- | --- | --- |
 | `norte-code-raep/src/host/request_cache.rs` (+ `stores.rs` `CachedRequest`, `host/turns.rs`) | Request idempotency keyed by principal/session/frame with fingerprint and in-flight claims | `raep_core::{OperationKey, Fingerprint, IdempotencyRegistry, Admission}`, `raep_server::admission::AdmissionPipeline` |
 | `norte-code-raep/src/host/emission.rs` | One writer per session sequence, bounded queue, ordered publication | `raep_server::delivery::SessionDelivery`, `raep_core::{Sequencer, SequenceExhausted}` |
-| `norte-code-raep/src/host/replay_access.rs` + `norte-code-core/src/replay.rs` | Replay journal port and access | `raep_ports::{JournalStore, JournalEntry, JournalWindow, JournalError}` |
+| `norte-code-raep/src/host/replay_access.rs` + `norte-code-core/src/replay.rs` | Replay journal port and access | `raep_ports::DurableSessionJournal` |
 | `norte-code-raep/src/host/attachment_registry.rs` + `attachments.rs` | Controller leases, reservation before grant | `raep_server::attachments::{AttachmentSet, Reservation}` |
 | `norte-code-raep/src/http/seen_frames.rs` | Bounded delivery deduplication | `raep_client::delivery::StreamTracker` |
 | `norte-code-raep/src/host/capabilities.rs` | Capability discovery/negotiation | `raep_types::capabilities::{CapabilityRegistry, Capability, Profile}` |
@@ -48,7 +48,8 @@ Norte Code's to choose when it migrates.
 - Canonical admission with principal-bound idempotency.
 - Reservation-based controller takeover.
 - Per-consumer acknowledged replay with typed outcomes.
-- Fenced durable journal and ownership ports.
+- Fenced durable session journal contract, implemented by the host over its
+  chosen storage infrastructure.
 - Capability registry with profiles.
 - Discoverable operations and semantic presentation.
 - Reusable client delivery handling.
@@ -69,8 +70,9 @@ behavior:
 
 ## Required adapters
 
-- `raep_ports::JournalStore` over Norte Code's existing replay stores
-  (SQLite/JSONL/memory).
+- `raep_ports::DurableSessionJournal` over Norte Code's existing replay,
+  idempotency and ownership facilities. Norte Code remains responsible for
+  choosing and operating its storage infrastructure.
 - `raep_http::auth::Authenticator` over its existing token validation.
 - Runtime capability adapters (`SessionAccess`, `ExecutionControl`,
   `ExecutionObservationPort`, `HistoryAccess`, `Configuration`) over its

@@ -22,7 +22,7 @@ anyhow = "1"
 [dev-dependencies]
 serde.workspace = true
 serde_json.workspace = true
-raep-sqlite = { path = "../raep-sqlite" }
+raep-memory = { path = "../raep-memory" }
 # The black-box carrier driver serves the reference server and speaks to it
 # as a client would: real HTTP, WebSocket and SSE.
 raep-http = { path = "../raep-http" }

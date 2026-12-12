@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
 
+mod support;
+
 const STAGE: &str = "RAEP_DURABLE_PROCESS_STAGE";
 const DATABASE: &str = "RAEP_DURABLE_PROCESS_DATABASE";
 const RUNTIME_FILE: &str = "RAEP_DURABLE_PROCESS_RUNTIME";
@@ -20,6 +22,7 @@ struct RuntimeState {
     submit_count: u64,
     cancel_count: u64,
     executions: BTreeMap<String, String>,
+    idempotent_submissions: BTreeMap<String, (String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -153,6 +156,57 @@ impl raep_ports::ExecutionControl for FileRuntime {
         })
     }
 
+    fn submit_idempotent<'a>(
+        &'a self,
+        session: &'a raep_domain::EntityId,
+        _input: raep_types::UserInput,
+        key: &'a raep_core::OperationKey,
+        fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
+        Box::pin(async move {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|error| Self::runtime_error(error.to_string()))?;
+            if !state.sessions.contains(session.as_str()) {
+                return Err(raep_ports::RuntimeError::NotFound);
+            }
+            let identity = key.to_string();
+            if let Some((stored_fingerprint, execution)) =
+                state.idempotent_submissions.get(&identity)
+            {
+                if stored_fingerprint != fingerprint.as_str() {
+                    return Err(raep_ports::RuntimeError::Conflict {
+                        reason: "submission key reused with a different fingerprint".to_owned(),
+                    });
+                }
+                return ExecutionId::new(execution.clone())
+                    .map_err(|error| Self::runtime_error(error.to_string()));
+            }
+            state.next_execution = state
+                .next_execution
+                .checked_add(1)
+                .ok_or_else(|| Self::runtime_error("execution id space exhausted"))?;
+            state.submit_count = state
+                .submit_count
+                .checked_add(1)
+                .ok_or_else(|| Self::runtime_error("submit counter exhausted"))?;
+            let execution = format!("execution-{}", state.next_execution);
+            state
+                .executions
+                .insert(execution.clone(), session.as_str().to_owned());
+            state.idempotent_submissions.insert(
+                identity,
+                (fingerprint.as_str().to_owned(), execution.clone()),
+            );
+            self.persist(&state).map_err(Self::runtime_error)?;
+            if std::env::var("RAEP_CRASH_AFTER_RUNTIME_ACCEPT").as_deref() == Ok("1") {
+                std::process::exit(86);
+            }
+            ExecutionId::new(execution).map_err(|error| Self::runtime_error(error.to_string()))
+        })
+    }
+
     fn steer<'a>(
         &'a self,
         _execution: &'a ExecutionId,
@@ -277,26 +331,10 @@ async fn serve_process(
 ) -> (
     std::net::SocketAddr,
     tokio::task::JoinHandle<()>,
-    Arc<tokio::sync::Mutex<raep_sqlite::SqliteStore>>,
+    Arc<support::DurableFixture>,
 ) {
-    let store = Arc::new(tokio::sync::Mutex::new(
-        raep_sqlite::SqliteStore::open(database, raep_sqlite::SqliteLimits::default())
-            .await
-            .expect("open SQLite journal"),
-    ));
-    let journal = Arc::new(
-        raep_server::persistence::DurableJournalAdapter::new(
-            store.clone(),
-            store.clone(),
-            format!(
-                "process-{}-{}",
-                std::process::id(),
-                raep_types::FrameId::generate()
-            ),
-            5_000,
-        )
-        .expect("valid owner"),
-    );
+    let store =
+        Arc::new(support::DurableFixture::open(database).expect("open file journal fixture"));
     let capabilities = raep_server::runtime::RuntimeCapabilities::<
         FileRuntime,
         FileRuntime,
@@ -318,7 +356,7 @@ async fn serve_process(
         capabilities,
     )
     .expect("valid protocol server")
-    .with_durable_journal(journal);
+    .with_durable_journal(store.clone());
     let state = raep_http::shared_state(server, ProcessAuthorizer, ProcessAuthenticator, 32)
         .expect("valid carrier state");
     let app = raep_http::router(state);
@@ -391,19 +429,14 @@ fn frame(kind: &str, id: &str, payload: Value) -> Value {
     })
 }
 
-async fn close_store(store: Arc<tokio::sync::Mutex<raep_sqlite::SqliteStore>>) {
+async fn close_store(store: Arc<support::DurableFixture>) {
     for _ in 0..100 {
         if Arc::strong_count(&store) == 1 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    Arc::try_unwrap(store)
-        .expect("all server tasks release SQLite")
-        .into_inner()
-        .close()
-        .await
-        .expect("close SQLite before process exit");
+    drop(Arc::try_unwrap(store).expect("all server tasks release file fixture"));
 }
 
 async fn run_seed_process(database: &Path, runtime_path: &Path) {
@@ -449,12 +482,17 @@ async fn run_seed_process(database: &Path, runtime_path: &Path) {
     let mut receipt = None;
     while accepted.is_none() || receipt.is_none() {
         let response = receive(&mut client).await;
+        assert_ne!(response["type"], "ERROR", "input failed: {}", response);
         if response["type"] == "USER_INPUT_ACCEPTED" {
             accepted = response["seq"].as_u64();
         } else if response["type"] == "OPERATION_RESULT" && response["ref"] == "durable-input" {
             receipt = response["payload"]["result"]["execution_id"]
                 .as_str()
                 .map(str::to_owned);
+            assert!(
+                receipt.is_some(),
+                "input result has no execution id: {response}"
+            );
         }
     }
     assert_eq!(accepted, Some(1));
@@ -505,10 +543,14 @@ async fn run_recovery_process(database: &Path, runtime_path: &Path) {
         ),
     )
     .await;
+    let mut terminal_before_result = None;
     let cancellation = loop {
         let response = receive(&mut client).await;
         if response["type"] == "OPERATION_RESULT" && response["ref"] == "durable-cancel" {
             break response;
+        }
+        if response["type"] == "EXECUTION_OBSERVATION" {
+            terminal_before_result = Some(response);
         }
     };
     assert_eq!(
@@ -519,11 +561,18 @@ async fn run_recovery_process(database: &Path, runtime_path: &Path) {
         cancellation["payload"]["result"]["execution_id"],
         "execution-1"
     );
-    let terminal = loop {
-        let response = receive(&mut client).await;
-        if response["type"] == "EXECUTION_OBSERVATION" {
-            break response;
-        }
+    let terminal = match terminal_before_result {
+        Some(terminal) => terminal,
+        None => loop {
+            let response = receive(&mut client).await;
+            assert_ne!(
+                response["type"], "ERROR",
+                "terminal recovery failed: {response}"
+            );
+            if response["type"] == "EXECUTION_OBSERVATION" {
+                break response;
+            }
+        },
     };
     assert_eq!(terminal["seq"], 2);
     assert_eq!(terminal["payload"]["execution_id"], "execution-1");
@@ -579,6 +628,7 @@ async fn durable_process_child() {
     let runtime = PathBuf::from(std::env::var(RUNTIME_FILE).expect("runtime state path"));
     match stage.as_str() {
         "seed" => run_seed_process(&database, &runtime).await,
+        "crash-window" => run_seed_process(&database, &runtime).await,
         "recover" => run_recovery_process(&database, &runtime).await,
         other => panic!("unknown process stage {other}"),
     }
@@ -596,7 +646,7 @@ fn a_new_operating_system_process_replays_and_reconciles_durable_work() {
         .join("target")
         .join(format!("raep-process-restart-{nonce}"));
     std::fs::create_dir_all(&root).expect("create test directory");
-    let database = root.join("journal.sqlite");
+    let database = root.join("journal.json");
     let runtime = root.join("runtime.json");
     let binary = std::env::current_exe().expect("integration test executable");
     for stage in ["seed", "recover"] {
@@ -617,5 +667,52 @@ fn a_new_operating_system_process_replays_and_reconciles_durable_work() {
             String::from_utf8_lossy(&result.stderr)
         );
     }
+    std::fs::remove_dir_all(root).expect("remove test artifacts");
+}
+
+#[test]
+fn restart_recovers_runtime_acceptance_before_the_accepted_event_was_journaled() {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .join("target")
+        .join(format!("raep-process-crash-window-{nonce}"));
+    std::fs::create_dir_all(&root).expect("create test directory");
+    let database = root.join("journal.json");
+    let runtime = root.join("runtime.json");
+    let binary = std::env::current_exe().expect("integration test executable");
+    let crashed = std::process::Command::new(&binary)
+        .args(["--exact", "durable_process_child", "--nocapture"])
+        .env(STAGE, "crash-window")
+        .env(DATABASE, &database)
+        .env(RUNTIME_FILE, &runtime)
+        .env("RAEP_CRASH_AFTER_RUNTIME_ACCEPT", "1")
+        .output()
+        .expect("start crash-window process");
+    assert_eq!(
+        crashed.status.code(),
+        Some(86),
+        "child did not terminate at the requested runtime acceptance point:\n{}\n{}",
+        String::from_utf8_lossy(&crashed.stdout),
+        String::from_utf8_lossy(&crashed.stderr)
+    );
+    std::thread::sleep(Duration::from_millis(5_100));
+    let recovered = std::process::Command::new(&binary)
+        .args(["--exact", "durable_process_child", "--nocapture"])
+        .env(STAGE, "recover")
+        .env(DATABASE, &database)
+        .env(RUNTIME_FILE, &runtime)
+        .output()
+        .expect("start recovery process");
+    assert!(
+        recovered.status.success(),
+        "crash-window recovery failed:\n{}\n{}",
+        String::from_utf8_lossy(&recovered.stdout),
+        String::from_utf8_lossy(&recovered.stderr)
+    );
     std::fs::remove_dir_all(root).expect("remove test artifacts");
 }

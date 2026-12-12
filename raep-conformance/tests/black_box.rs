@@ -12,6 +12,8 @@ use std::{sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 
+mod support;
+
 const CREDENTIAL: &str = "alice";
 
 #[derive(Clone)]
@@ -418,26 +420,9 @@ async fn durable_server(
 ) -> (
     SocketAddr,
     tokio::task::JoinHandle<()>,
-    Arc<tokio::sync::Mutex<raep_sqlite::SqliteStore>>,
+    Arc<support::DurableFixture>,
 ) {
-    let store = Arc::new(tokio::sync::Mutex::new(
-        raep_sqlite::SqliteStore::open(path, raep_sqlite::SqliteLimits::default())
-            .await
-            .expect("open durable SQLite store"),
-    ));
-    let journal = Arc::new(
-        raep_server::persistence::DurableJournalAdapter::new(
-            store.clone(),
-            store.clone(),
-            format!(
-                "raep-conformance-{}-{}",
-                std::process::id(),
-                raep_types::FrameId::generate()
-            ),
-            5_000,
-        )
-        .expect("valid durable owner"),
-    );
+    let store = Arc::new(support::DurableFixture::open(path).expect("open durable test fixture"));
     let runtime = raep_server::runtime::RuntimeCapabilities::<
         raep_conformance::reference_runtime::ReferenceRuntime,
         raep_conformance::reference_runtime::ReferenceRuntime,
@@ -457,7 +442,7 @@ async fn durable_server(
     let server =
         raep_server::ProtocolServer::with_runtime(raep_server::ServerConfig::default(), runtime)
             .expect("valid server configuration")
-            .with_durable_journal(journal);
+            .with_durable_journal(store.clone());
     let state = raep_http::shared_state(server, TestAuthorizer, TestAuthenticator, 32)
         .expect("valid carrier state");
     let app = raep_http::router(state);
@@ -469,19 +454,14 @@ async fn durable_server(
     (address, task, store)
 }
 
-async fn close_sqlite(store: Arc<tokio::sync::Mutex<raep_sqlite::SqliteStore>>) {
+async fn close_fixture(store: Arc<support::DurableFixture>) {
     for _ in 0..100 {
         if Arc::strong_count(&store) == 1 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let store = Arc::try_unwrap(store).expect("server and observation tasks released SQLite");
-    store
-        .into_inner()
-        .close()
-        .await
-        .expect("close SQLite before restart");
+    drop(Arc::try_unwrap(store).expect("server and observation tasks released fixture"));
 }
 
 async fn websocket(
@@ -1025,7 +1005,7 @@ async fn durable_restart_replays_and_reconciles_a_pending_terminal_observation()
         .expect("workspace root")
         .join("target")
         .join(format!(
-            "raep-conformance-{}-{nonce}.sqlite",
+            "raep-conformance-{}-{nonce}.json",
             std::process::id()
         ));
     let reference = raep_conformance::reference_runtime::ReferenceRuntime::new();
@@ -1100,7 +1080,7 @@ async fn durable_restart_replays_and_reconciles_a_pending_terminal_observation()
     drop(client);
     first_task.abort();
     let _ = first_task.await;
-    close_sqlite(first_store).await;
+    close_fixture(first_store).await;
     tokio::time::sleep(Duration::from_millis(5_100)).await;
 
     let (address, second_task, second_store) =
@@ -1178,7 +1158,7 @@ async fn durable_restart_replays_and_reconciles_a_pending_terminal_observation()
     drop(resumed);
     second_task.abort();
     let _ = second_task.await;
-    close_sqlite(second_store).await;
+    close_fixture(second_store).await;
     tokio::time::sleep(Duration::from_millis(5_100)).await;
 
     let (address, third_task, third_store) =
@@ -1215,7 +1195,7 @@ async fn durable_restart_replays_and_reconciles_a_pending_terminal_observation()
     drop(caught_up);
     third_task.abort();
     let _ = third_task.await;
-    close_sqlite(third_store).await;
+    close_fixture(third_store).await;
     let _ = std::fs::remove_file(&database);
 }
 

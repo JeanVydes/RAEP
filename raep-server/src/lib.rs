@@ -57,6 +57,10 @@ pub struct ServerConfig {
     pub max_replay_consumers: usize,
     /// Maximum remembered operation outcomes.
     pub idempotency_capacity: usize,
+    /// How long terminal operation outcomes must remain replayable.
+    pub idempotency_retention_millis: i64,
+    /// Duration for which a durable session ownership lease is held.
+    pub ownership_lease_ttl_millis: i64,
     /// Maximum attachments per session.
     pub max_attachments_per_session: usize,
     /// Maximum active turn-to-execution identity mappings per session.
@@ -80,6 +84,8 @@ impl Default for ServerConfig {
             replay_capacity: 10_000,
             max_replay_consumers: 64,
             idempotency_capacity: 1024,
+            idempotency_retention_millis: 86_400_000,
+            ownership_lease_ttl_millis: 5_000,
             max_attachments_per_session: 8,
             max_execution_mappings_per_session: 256,
             max_sessions: 1024,
@@ -314,6 +320,15 @@ pub struct SessionHandle {
     journal_loaded: Arc<AtomicBool>,
     resource_generation: u64,
     generation_token: Arc<AtomicU64>,
+    storage_owner: Arc<str>,
+    lease_ttl_millis: i64,
+    idempotency_retention_millis: i64,
+}
+
+#[derive(Default)]
+struct RecoveredSessionWork {
+    pending_submissions: Vec<raep_ports::PendingSubmission>,
+    pending_executions: Vec<raep_ports::PendingExecution>,
 }
 
 /// Correlation identity attached to one published event.
@@ -550,6 +565,17 @@ impl SessionHandle {
         self.generation_token.load(Ordering::Acquire) == self.resource_generation
     }
 
+    pub(crate) async fn storage_fence(&self, resource: &str) -> Result<u64, ServerError> {
+        let Some(journal) = self.journal.as_ref() else {
+            return Ok(0);
+        };
+        journal
+            .acquire(resource, &self.storage_owner, self.lease_ttl_millis)
+            .await
+            .map(|lease| lease.fencing_token)
+            .map_err(|error| ServerError::Journal(error.to_string()))
+    }
+
     /// Locks this session only, never another.
     ///
     /// Poisoning is recovered instead of panicking: a panic in one handler must
@@ -677,6 +703,114 @@ impl SessionHandle {
         .await
     }
 
+    /// Atomically records an accepted input event and its idempotent outcome
+    /// before exposing the event to in-process observers.
+    pub(crate) async fn publish_accepted_submission(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        execution: &raep_ports::ExecutionId,
+        input: &raep_types::UserInput,
+        receipt: &crate::admission::OperationReceipt,
+        timestamp: i64,
+    ) -> Result<(Envelope<Value>, raep_types::OperationResult), ServerError> {
+        if !self.resource_is_current() {
+            return Err(ServerError::InvalidState(
+                "the session resource generation was replaced".to_owned(),
+            ));
+        }
+        if self.journal_failed.load(Ordering::Acquire) {
+            return Err(ServerError::Journal(
+                "the durable stream is unavailable after an ambiguous write".to_owned(),
+            ));
+        }
+        if !self.journal_loaded.load(Ordering::Acquire) {
+            return Err(ServerError::Journal(
+                "the durable session has not been recovered".to_owned(),
+            ));
+        }
+        let turn = raep_types::TurnId::new(turn_id.to_owned())
+            .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
+        let reference = raep_types::FrameId::new(receipt.key.operation().to_owned())
+            .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
+        let fingerprint =
+            raep_core::Fingerprint::new(receipt.fingerprint.clone()).map_err(|_| {
+                ServerError::InvalidState("the admitted fingerprint is invalid".to_owned())
+            })?;
+        let _writer = self.publish_lock.lock().await;
+        if !self.resource_is_current() {
+            return Err(ServerError::InvalidState(
+                "the session resource generation was replaced".to_owned(),
+            ));
+        }
+        let event = self.lock().delivery_mut().prepare_correlated(
+            session_id,
+            StandardFrameType::UserInputAccepted,
+            crate::dispatch::user_input_accepted_payload(turn.as_str(), execution.as_str(), input),
+            Some(turn.clone()),
+            Some(reference),
+            timestamp,
+        )?;
+        let sequence = event.seq.ok_or_else(|| {
+            ServerError::InvalidState("accepted input event has no sequence".to_owned())
+        })?;
+        let outcome = raep_types::OperationResult::UserInputAccepted {
+            turn_id: turn.as_str().to_owned(),
+            execution_id: execution.as_str().to_owned(),
+            sequence,
+        };
+        if let Some(journal) = self.journal.as_ref() {
+            let envelope = serde_json::to_value(&event)
+                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
+            let outcome_value = serde_json::to_value(&outcome)
+                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
+            let fencing_token = self.storage_fence(session_id).await?;
+            if let Err(error) = journal
+                .append_accepted_submission(
+                    raep_ports::JournalEntry {
+                        session: session_id.to_owned(),
+                        sequence,
+                        envelope,
+                        operation_principal: Some(receipt.key.principal().to_owned()),
+                    },
+                    &receipt.key,
+                    &fingerprint,
+                    &outcome_value,
+                    timestamp,
+                    fencing_token,
+                )
+                .await
+            {
+                self.journal_failed.store(true, Ordering::Release);
+                return Err(ServerError::Journal(error.to_string()));
+            }
+        }
+        if !self.resource_is_current() {
+            return Err(ServerError::InvalidState(
+                "the session resource generation was replaced".to_owned(),
+            ));
+        }
+        let published = self.lock().delivery_mut().publish(event)?;
+        self.notify_delivery();
+        Ok((published, outcome))
+    }
+
+    /// Settles the in-memory copy after the durable accepted event/outcome
+    /// transaction has committed.
+    pub(crate) fn settle_accepted_submission(
+        &self,
+        reservation: &raep_core::Reservation,
+        outcome: raep_types::OperationResult,
+        recorded_at_millis: i64,
+    ) -> Result<crate::dispatch::Outcome, ServerError> {
+        let value = serde_json::to_value(&outcome)
+            .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
+        self.lock()
+            .admission_mut()
+            .settle(reservation, value, true, recorded_at_millis)?;
+        Ok(crate::dispatch::Outcome::Executed { outcome })
+    }
+
     pub(crate) async fn publish_event_with_principal(
         &self,
         session_id: &str,
@@ -721,17 +855,21 @@ impl SessionHandle {
             })?;
             let envelope = serde_json::to_value(&event)
                 .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
+            let fencing_token = self.storage_fence(session_id).await?;
             if let Err(error) = journal
-                .append(raep_ports::JournalEntry {
-                    session: session_id.to_owned(),
-                    sequence,
-                    envelope,
-                    operation_principal: operation_principal.map(str::to_owned),
-                })
+                .append(
+                    raep_ports::JournalEntry {
+                        session: session_id.to_owned(),
+                        sequence,
+                        envelope,
+                        operation_principal: operation_principal.map(str::to_owned),
+                    },
+                    fencing_token,
+                )
                 .await
             {
                 self.journal_failed.store(true, Ordering::Release);
-                return Err(ServerError::Journal(error));
+                return Err(ServerError::Journal(error.to_string()));
             }
         }
         if !self.resource_is_current() {
@@ -796,6 +934,7 @@ pub struct ProtocolServer<
     runtime: Arc<runtime::RuntimeCapabilities<S, E, O, H, C, J>>,
     observation_tasks: Arc<observations::ExecutionObservationTasks>,
     journal: Option<Arc<dyn persistence::DurableSessionJournal>>,
+    storage_owner: Arc<str>,
 }
 
 /// Type-erased protocol server used by carrier composition roots. Runtime
@@ -851,6 +990,8 @@ where
     pub fn new(config: ServerConfig) -> Result<Self, raep_core::DeliveryError> {
         if config.replay_capacity == 0
             || config.idempotency_capacity == 0
+            || config.idempotency_retention_millis <= 0
+            || config.ownership_lease_ttl_millis <= 0
             || config.max_sessions == 0
             || config.max_observation_tasks == 0
             || config.limits.max_frame_bytes == Some(0)
@@ -858,6 +999,13 @@ where
             return Err(raep_core::DeliveryError::InvalidCapacity);
         }
         let max_observation_tasks = config.max_observation_tasks;
+        static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
+        let storage_owner: Arc<str> = format!(
+            "raep:{}:{}",
+            std::process::id(),
+            NEXT_OWNER.fetch_add(1, Ordering::Relaxed)
+        )
+        .into();
         Ok(Self {
             config,
             accepting: true,
@@ -870,6 +1018,7 @@ where
                 max_observation_tasks,
             )),
             journal: None,
+            storage_owner,
         })
     }
 
@@ -1021,6 +1170,9 @@ where
             journal_loaded: Arc::new(AtomicBool::new(self.journal.is_none())),
             resource_generation,
             generation_token,
+            storage_owner: Arc::clone(&self.storage_owner),
+            lease_ttl_millis: self.config.ownership_lease_ttl_millis,
+            idempotency_retention_millis: self.config.idempotency_retention_millis,
         };
         sessions.insert(session_id.to_owned(), handle.clone());
         Ok(handle)
@@ -1058,32 +1210,53 @@ where
         &self,
         session_id: &str,
         session: &SessionHandle,
-    ) -> Result<Vec<raep_ports::PendingExecution>, ServerError> {
+    ) -> Result<RecoveredSessionWork, ServerError> {
         let Some(journal) = self.journal.as_ref() else {
-            return Ok(Vec::new());
+            return Ok(RecoveredSessionWork::default());
         };
         if session.journal_loaded.load(Ordering::Acquire) {
-            return journal
-                .pending_executions(session_id, self.config.idempotency_capacity)
+            let fence = session.storage_fence(session_id).await?;
+            let pending_submissions = journal
+                .pending_submissions(session_id, self.config.idempotency_capacity, fence)
                 .await
-                .map_err(ServerError::Journal);
+                .map_err(|error| ServerError::Journal(error.to_string()))?;
+            let pending_executions = journal
+                .pending_executions(session_id, self.config.idempotency_capacity, fence)
+                .await
+                .map_err(|error| ServerError::Journal(error.to_string()))?;
+            return Ok(RecoveredSessionWork {
+                pending_submissions,
+                pending_executions,
+            });
         }
         let _recovery = session.recovery_lock.lock().await;
         if session.journal_loaded.load(Ordering::Acquire) {
-            return journal
-                .pending_executions(session_id, self.config.idempotency_capacity)
+            let fence = session.storage_fence(session_id).await?;
+            let pending_submissions = journal
+                .pending_submissions(session_id, self.config.idempotency_capacity, fence)
                 .await
-                .map_err(ServerError::Journal);
+                .map_err(|error| ServerError::Journal(error.to_string()))?;
+            let pending_executions = journal
+                .pending_executions(session_id, self.config.idempotency_capacity, fence)
+                .await
+                .map_err(|error| ServerError::Journal(error.to_string()))?;
+            return Ok(RecoveredSessionWork {
+                pending_submissions,
+                pending_executions,
+            });
         }
+        let fence = session.storage_fence(session_id).await?;
         let recovery = journal
             .recover(
                 session_id,
                 self.config.replay_capacity,
                 4 * 1024 * 1024,
                 self.config.idempotency_capacity,
+                fence,
             )
             .await
-            .map_err(ServerError::Journal)?;
+            .map_err(|error| ServerError::Journal(error.to_string()))?;
+        let pending_submissions = recovery.pending_submissions.clone();
         let pending_executions = recovery.pending_executions.clone();
         let mut state = session.lock();
         if state.delivery().high_water() != 0
@@ -1134,7 +1307,120 @@ where
             ));
         }
         session.journal_loaded.store(true, Ordering::Release);
-        Ok(pending_executions)
+        Ok(RecoveredSessionWork {
+            pending_submissions,
+            pending_executions,
+        })
+    }
+
+    async fn resume_pending_submissions(
+        &self,
+        session_id: &str,
+        session: &SessionHandle,
+        pending: Vec<raep_ports::PendingSubmission>,
+    ) -> Result<(), ServerError>
+    where
+        E: Send + Sync + 'static,
+    {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let Some(journal) = self.journal.as_ref() else {
+            return Err(ServerError::Journal(
+                "pending submissions require the durable journal".to_owned(),
+            ));
+        };
+        let Some(execution_control) = self.runtime.execution.clone() else {
+            return Err(ServerError::NotAccepting);
+        };
+        let addressed = raep_domain::EntityId::new(session_id.to_owned())
+            .map_err(|_| ServerError::InvalidFrame("invalid session identifier".to_owned()))?;
+        let mut recovery_incomplete = false;
+        for item in pending {
+            let turn_id = match raep_types::TurnId::new(item.turn_id.clone()) {
+                Ok(turn_id) => turn_id,
+                Err(_) => {
+                    recovery_incomplete = true;
+                    continue;
+                }
+            };
+            if item.input.validate().is_err() {
+                recovery_incomplete = true;
+                continue;
+            }
+            let result = raep_ports::ExecutionControl::submit_idempotent(
+                execution_control.as_ref(),
+                &addressed,
+                item.input.clone(),
+                &item.key,
+                &item.fingerprint,
+            )
+            .await;
+            match result {
+                Ok(execution) => {
+                    if !session.resource_is_current()
+                        || session
+                            .lock()
+                            .bind_execution(
+                                turn_id.as_str(),
+                                execution.clone(),
+                                item.key.principal(),
+                            )
+                            .is_err()
+                    {
+                        recovery_incomplete = true;
+                        continue;
+                    }
+                    let receipt = crate::admission::OperationReceipt {
+                        key: item.key.clone(),
+                        fingerprint: item.fingerprint.as_str().to_owned(),
+                        frame_type: "Standard(UserInput)".to_owned(),
+                    };
+                    if session
+                        .publish_accepted_submission(
+                            session_id,
+                            turn_id.as_str(),
+                            &execution,
+                            &item.input,
+                            &receipt,
+                            current_timestamp_millis(),
+                        )
+                        .await
+                        .is_err()
+                    {
+                        recovery_incomplete = true;
+                    }
+                }
+                Err(error) => {
+                    if let Some(outcome) = crate::dispatch::runtime_rejection(&error) {
+                        let value = serde_json::to_value(outcome)
+                            .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
+                        let fence = session.storage_fence(session_id).await?;
+                        if journal
+                            .settle_operation(
+                                &item.key,
+                                &item.fingerprint,
+                                &value,
+                                false,
+                                current_timestamp_millis(),
+                                fence,
+                            )
+                            .await
+                            .is_err()
+                        {
+                            recovery_incomplete = true;
+                        }
+                    } else {
+                        recovery_incomplete = true;
+                    }
+                }
+            }
+        }
+        if recovery_incomplete {
+            Err(ServerError::NotAccepting)
+        } else {
+            Ok(())
+        }
     }
 
     async fn resume_pending_observations(
@@ -1259,6 +1545,9 @@ where
             journal_loaded: Arc::new(AtomicBool::new(self.journal.is_none())),
             resource_generation: 1,
             generation_token: Arc::new(AtomicU64::new(1)),
+            storage_owner: Arc::clone(&self.storage_owner),
+            lease_ttl_millis: self.config.ownership_lease_ttl_millis,
+            idempotency_retention_millis: self.config.idempotency_retention_millis,
         })
     }
 
@@ -1302,10 +1591,24 @@ where
             None => None,
         };
         if let Some(journal) = &self.journal {
+            let fence = match handle.as_ref() {
+                Some(handle) => handle.storage_fence(session_id).await?,
+                None => {
+                    let lease = journal
+                        .acquire(
+                            session_id,
+                            &self.storage_owner,
+                            self.config.ownership_lease_ttl_millis,
+                        )
+                        .await
+                        .map_err(|error| ServerError::Journal(error.to_string()))?;
+                    lease.fencing_token
+                }
+            };
             journal
-                .remove(session_id)
+                .remove(session_id, fence)
                 .await
-                .map_err(ServerError::Journal)?;
+                .map_err(|error| ServerError::Journal(error.to_string()))?;
         }
         Ok(true)
     }
@@ -1387,8 +1690,11 @@ where
                 return Err(ServerError::SessionNotFound);
             }
             let session = ProtocolServer::session(self, id)?;
-            let pending = self.recover_session_journal(id, &session).await?;
-            self.resume_pending_observations(id, &session, pending)
+            let recovery = self.recover_session_journal(id, &session).await?;
+            self.resume_pending_submissions(id, &session, recovery.pending_submissions)
+                .await?;
+            let recovery = self.recover_session_journal(id, &session).await?;
+            self.resume_pending_observations(id, &session, recovery.pending_executions)
                 .await?;
             Ok(session)
         })
@@ -1493,11 +1799,24 @@ where
                             return Err(error);
                         }
                     };
-                    let pending = self
+                    let recovery = self
                         .recover_session_journal(created.as_str(), &created_session)
                         .await?;
-                    self.resume_pending_observations(created.as_str(), &created_session, pending)
+                    self.resume_pending_submissions(
+                        created.as_str(),
+                        &created_session,
+                        recovery.pending_submissions,
+                    )
+                    .await?;
+                    let recovery = self
+                        .recover_session_journal(created.as_str(), &created_session)
                         .await?;
+                    self.resume_pending_observations(
+                        created.as_str(),
+                        &created_session,
+                        recovery.pending_executions,
+                    )
+                    .await?;
                     frame_override = Some(frame);
                     target_session = Some(created_session);
                     created_id = Some(created);

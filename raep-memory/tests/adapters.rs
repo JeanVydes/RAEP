@@ -6,7 +6,7 @@ use raep_types::{JobResult, JobState, OutputChunk};
 #[test]
 fn memory_store_assigns_session_local_sequences() {
     let id = EntityId::new("session").unwrap();
-    let mut store = MemorySessionStore::default();
+    let store = MemorySessionStore::default();
     let event = || {
         DomainEvent::new(
             1,

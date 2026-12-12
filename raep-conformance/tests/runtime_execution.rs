@@ -246,6 +246,16 @@ impl raep_ports::ExecutionControl for JoinedExecution {
         })
     }
 
+    fn submit_idempotent<'a>(
+        &'a self,
+        session: &'a raep_domain::EntityId,
+        input: UserInput,
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
+        self.submit(session, input)
+    }
+
     fn steer<'a>(
         &'a self,
         _execution: &'a ExecutionId,
@@ -558,6 +568,16 @@ impl raep_ports::ExecutionControl for RejectingExecution {
                 retryable: false,
             })
         })
+    }
+
+    fn submit_idempotent<'a>(
+        &'a self,
+        session: &'a raep_domain::EntityId,
+        input: UserInput,
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
+        self.submit(session, input)
     }
 
     fn steer<'a>(

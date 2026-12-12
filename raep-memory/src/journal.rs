@@ -1,519 +1,675 @@
 #![warn(missing_docs)]
 
+//! Volatile reference implementation of the complete durable-session port.
+
+use raep_core::{Fingerprint, OperationKey};
 use raep_ports::{
-    JournalEntry, JournalError, JournalStore, JournalWindow, OwnershipLease, OwnershipPort,
+    BoxFuture, DurableAdmission, DurableSessionJournal, DurableStorageError, JournalEntry,
+    JournalRecovery, OwnershipLease, PendingExecution, PendingSubmission, SubmissionReservation,
 };
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use thiserror::Error;
+use std::sync::Mutex;
 
-/// Whether an adapter's state survives a process restart.
+/// Whether a reference store survives process restart.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Durability {
-    /// State lives in the process only and is lost on restart.
+    /// State is volatile and lost when its process exits.
     Volatile,
-    /// State survives a restart of the process.
-    Durable,
 }
 
-/// Failure of a [`MemoryJournal`] operation.
-#[derive(Clone, Debug, Error, PartialEq)]
-pub enum MemoryJournalError {
-    /// The journal contract rejected the operation.
-    #[error(transparent)]
-    Journal(#[from] JournalError),
-    /// The session sequence space is exhausted: no sequence remains.
-    #[error("the journal sequence space is exhausted")]
-    SequenceExhausted,
+#[derive(Clone, Debug)]
+struct OperationRecord {
+    fingerprint: Fingerprint,
+    state: OperationState,
+    recorded_at_millis: Option<i64>,
 }
 
-/// A volatile, bounded, in-memory journal with fenced appends.
+#[derive(Clone, Debug)]
+enum OperationState {
+    InFlight,
+    Indeterminate,
+    Terminal(Value),
+}
+
+#[derive(Debug, Default)]
+struct State {
+    entries: BTreeMap<String, Vec<JournalEntry>>,
+    high_water: BTreeMap<String, u64>,
+    pending_executions: BTreeMap<String, BTreeMap<(String, String, String), PendingExecution>>,
+    pending_submissions: BTreeMap<OperationKey, PendingSubmission>,
+    operations: BTreeMap<OperationKey, OperationRecord>,
+    leases: BTreeMap<String, OwnershipLease>,
+    next_fence: u64,
+}
+
+/// In-memory reference implementation of [`DurableSessionJournal`].
 ///
-/// It implements [`JournalStore`] for tests and local development only. Its
-/// state lives in process memory, so [`MemoryJournal::DURABILITY`] is
-/// [`Durability::Volatile`]: it provides no durable recovery and must not back
-/// a deployment that advertises it. A restart loses every session.
-///
-/// Each session retains at most the configured number of entries, while its
-/// high-water mark is tracked independently of eviction and survives it.
-/// Appends are fenced by an owner token installed from an ownership
-/// acquisition ([`MemoryJournal::set_owner_token`]); a batch append is
-/// validated in full before anything is written, so it is all-or-nothing.
-///
-/// [`JournalStore::remove`] purges a session completely: retained entries, the
-/// owner token and the high-water mark. A session appended to after removal
-/// starts again at sequence 1, which is why removal belongs to the end of a
-/// session's retention and not to ordinary cleanup.
-///
-/// Construction requires a positive capacity and there is no `Default`:
-///
-/// ```compile_fail
-/// # use raep_memory::MemoryJournal;
-/// let _ = MemoryJournal::default();
-/// ```
-///
-/// ```compile_fail
-/// # use raep_memory::MemoryJournal;
-/// let _ = MemoryJournal::with_capacity(0);
-/// ```
+/// It is deliberately volatile and intended for tests and local development.
+/// Its small internal critical sections demonstrate the contract; production
+/// hosts choose their own storage and concurrency strategy.
 #[derive(Debug)]
 pub struct MemoryJournal {
-    entries: BTreeMap<String, Vec<JournalEntry>>,
-    pending_executions:
-        BTreeMap<String, BTreeMap<(String, String, String), raep_ports::PendingExecution>>,
-    owner_token: BTreeMap<String, u64>,
-    high_water: BTreeMap<String, u64>,
+    state: Mutex<State>,
     max_entries: NonZeroUsize,
+    max_operations: NonZeroUsize,
 }
 
 impl MemoryJournal {
-    /// Declares that this adapter does not survive a process restart.
+    /// Declares the reference implementation's durability.
     pub const DURABILITY: Durability = Durability::Volatile;
 
-    /// Creates a journal retaining at most `max_entries` entries per session.
-    ///
-    /// The high-water mark of a session is not bounded by this retention: it
-    /// only bounds replayable history.
+    /// Creates a bounded reference journal.
     pub fn with_capacity(max_entries: NonZeroUsize) -> Self {
+        Self::with_limits(max_entries, max_entries)
+    }
+
+    /// Creates a bounded reference journal with separate event and operation limits.
+    pub fn with_limits(max_entries: NonZeroUsize, max_operations: NonZeroUsize) -> Self {
         Self {
-            entries: BTreeMap::new(),
-            pending_executions: BTreeMap::new(),
-            owner_token: BTreeMap::new(),
-            high_water: BTreeMap::new(),
+            state: Mutex::new(State::default()),
             max_entries,
+            max_operations,
         }
     }
 
-    /// Records the fencing token of a session's current owner.
-    ///
-    /// The token must come from an ownership acquisition; [`JournalStore::append`]
-    /// never establishes ownership by itself. Zero, and any token that is not
-    /// strictly greater than the recorded one, is rejected as
-    /// [`JournalError::StaleOwner`], so an older lease cannot regain
-    /// ownership of a session.
-    pub fn set_owner_token(&mut self, session: &str, token: u64) -> Result<(), JournalError> {
-        let current = self.owner_token.get(session).copied().unwrap_or(0);
-        if token <= current {
-            return Err(JournalError::StaleOwner { token });
-        }
-        self.owner_token.insert(session.to_owned(), token);
-        Ok(())
-    }
-
-    /// Returns the retained entries of a session.
-    pub fn entries(&self, session: &str) -> &[JournalEntry] {
-        self.entries.get(session).map_or(&[], Vec::as_slice)
+    /// Returns retained events for one session.
+    pub fn entries(&self, session: &str) -> Vec<JournalEntry> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .get(session)
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
-fn update_pending_executions(
-    index: &mut BTreeMap<String, BTreeMap<(String, String, String), raep_ports::PendingExecution>>,
-    entry: &JournalEntry,
-) {
-    let kind = entry
-        .envelope
-        .get("type")
-        .and_then(serde_json::Value::as_str);
-    let execution_id = entry.envelope["payload"]["execution_id"]
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(i64::MAX as u128) as i64
+}
+
+fn ensure_fence(state: &State, resource: &str, token: u64) -> Result<(), DurableStorageError> {
+    let valid = state.leases.get(resource).is_some_and(|lease| {
+        lease.fencing_token == token && lease.expires_at_millis > now_millis()
+    });
+    if valid {
+        Ok(())
+    } else {
+        Err(DurableStorageError::StaleOwner {
+            fencing_token: token,
+        })
+    }
+}
+
+fn update_pending(state: &mut State, entry: &JournalEntry) {
+    let kind = entry.envelope.get("type").and_then(Value::as_str);
+    let execution = entry.envelope["payload"]["execution_id"]
         .as_str()
         .map(str::to_owned);
-    let turn_id = entry.envelope["payload"]["turn_id"]
+    let turn = entry.envelope["payload"]["turn_id"]
         .as_str()
         .map(str::to_owned);
-    let (Some(kind), Some(execution_id), Some(turn_id)) = (kind, execution_id, turn_id) else {
+    let (Some(kind), Some(execution), Some(turn)) = (kind, execution, turn) else {
         return;
     };
-    let session = index.entry(entry.session.clone()).or_default();
     let principal = entry.operation_principal.clone().unwrap_or_default();
-    let key = (execution_id.clone(), turn_id.clone(), principal.clone());
+    let index = state
+        .pending_executions
+        .entry(entry.session.clone())
+        .or_default();
     match kind {
         "USER_INPUT_ACCEPTED" => {
-            session.insert(
-                key,
-                raep_ports::PendingExecution {
-                    execution_id,
-                    turn_id,
-                    principal,
-                },
-            );
+            let pending = PendingExecution {
+                execution_id: execution.clone(),
+                turn_id: turn.clone(),
+                principal: principal.clone(),
+            };
+            index.insert((execution, turn, principal), pending);
         }
         "EXECUTION_OBSERVATION" if terminal_observation(&entry.envelope) => {
-            session
-                .retain(|(execution, turn, _), _| execution != &execution_id || turn != &turn_id);
+            index.retain(|(exec, turn_id, _), _| exec != &execution || turn_id != &turn);
         }
         _ => {}
     }
-    if session.is_empty() {
-        index.remove(&entry.session);
+    if index.is_empty() {
+        state.pending_executions.remove(&entry.session);
     }
 }
 
-fn terminal_observation(envelope: &serde_json::Value) -> bool {
+fn terminal_observation(envelope: &Value) -> bool {
     let observation = &envelope["payload"]["observation"];
     observation["kind"].as_str() == Some("settled")
         || (observation["kind"].as_str() == Some("lifecycle")
             && observation["phase"].as_str() == Some("settled"))
 }
 
-impl JournalStore for MemoryJournal {
-    type Error = MemoryJournalError;
-
-    fn append<'a>(
-        &'a mut self,
-        entries: &'a [JournalEntry],
-        fencing_token: u64,
-    ) -> raep_ports::BoxFuture<'a, Result<(), Self::Error>> {
-        Box::pin(async move {
-            // Validate the whole batch against the prospective state first:
-            // a failure at any position leaves the journal unchanged.
-            let mut next_sequences: BTreeMap<&str, Option<u64>> = BTreeMap::new();
-            for entry in entries {
-                let session = entry.session.as_str();
-                let owner =
-                    self.owner_token
-                        .get(session)
-                        .copied()
-                        .ok_or(JournalError::StaleOwner {
-                            token: fencing_token,
-                        })?;
-                if owner != fencing_token {
-                    return Err(JournalError::StaleOwner {
-                        token: fencing_token,
-                    }
-                    .into());
-                }
-                let expected = match next_sequences.get(session) {
-                    Some(expected) => *expected,
-                    None => {
-                        let expected = self
-                            .high_water
-                            .get(session)
-                            .map_or(Some(1), |high| high.checked_add(1));
-                        next_sequences.insert(session, expected);
-                        expected
-                    }
-                };
-                let expected = expected.ok_or(MemoryJournalError::SequenceExhausted)?;
-                if entry.sequence != expected {
-                    return Err(JournalError::NonContiguous {
-                        sequence: entry.sequence,
-                        expected,
-                    }
-                    .into());
-                }
-                next_sequences.insert(session, expected.checked_add(1));
-            }
-            // Commit: this phase cannot fail.
-            let max = self.max_entries.get();
-            for entry in entries {
-                update_pending_executions(&mut self.pending_executions, entry);
-                let log = self.entries.entry(entry.session.clone()).or_default();
-                log.push(entry.clone());
-                if let Some(excess) = log.len().checked_sub(max).filter(|excess| *excess > 0) {
-                    log.drain(..excess);
-                }
-                self.high_water
-                    .insert(entry.session.clone(), entry.sequence);
-            }
-            Ok(())
-        })
+fn append_validated(state: &mut State, entry: JournalEntry, max_entries: usize) {
+    update_pending(state, &entry);
+    let log = state.entries.entry(entry.session.clone()).or_default();
+    log.push(entry.clone());
+    if log.len() > max_entries {
+        log.drain(..log.len() - max_entries);
     }
-
-    fn read_after<'a>(
-        &'a self,
-        session: &'a str,
-        after: u64,
-        max_items: usize,
-        max_bytes: usize,
-    ) -> raep_ports::BoxFuture<'a, Result<JournalWindow, Self::Error>> {
-        Box::pin(async move {
-            let log = self.entries.get(session).map_or(&[][..], Vec::as_slice);
-            let oldest = log.first().map(|entry| entry.sequence);
-            let newest = log.last().map(|entry| entry.sequence);
-            let truncated = oldest
-                .zip(after.checked_add(1))
-                .is_some_and(|(oldest, requested)| requested < oldest);
-            // Bound the work, not just the output: stop at the requested item
-            // and byte budgets while walking, never after building the page.
-            let mut bytes = 0usize;
-            let mut entries = Vec::new();
-            for entry in log.iter().filter(|entry| entry.sequence > after) {
-                if entries.len() >= max_items {
-                    break;
-                }
-                // `Value` formats itself; no extra dependency is needed.
-                let size = entry.envelope.to_string().len();
-                let Some(next_bytes) = bytes.checked_add(size) else {
-                    break;
-                };
-                if next_bytes > max_bytes {
-                    break;
-                }
-                bytes = next_bytes;
-                entries.push(entry.clone());
-            }
-            Ok(JournalWindow {
-                entries,
-                oldest,
-                newest,
-                truncated,
-            })
-        })
-    }
-
-    fn high_water<'a>(
-        &'a self,
-        session: &'a str,
-    ) -> raep_ports::BoxFuture<'a, Result<Option<u64>, Self::Error>> {
-        Box::pin(async move { Ok(self.high_water.get(session).copied()) })
-    }
-
-    fn pending_executions<'a>(
-        &'a mut self,
-        session: &'a str,
-        max_items: usize,
-        fencing_token: u64,
-    ) -> raep_ports::BoxFuture<'a, Result<Vec<raep_ports::PendingExecution>, Self::Error>> {
-        Box::pin(async move {
-            if self.owner_token.get(session).copied() != Some(fencing_token) {
-                return Err(JournalError::StaleOwner {
-                    token: fencing_token,
-                }
-                .into());
-            }
-            let pending = self.pending_executions.get(session);
-            if pending.is_some_and(|executions| executions.len() > max_items) {
-                return Err(JournalError::RecoveryLimit { max: max_items }.into());
-            }
-            Ok(self
-                .pending_executions
-                .get(session)
-                .into_iter()
-                .flat_map(|executions| executions.values())
-                .take(max_items)
-                .cloned()
-                .collect())
-        })
-    }
-
-    fn remove<'a>(
-        &'a mut self,
-        session: &'a str,
-    ) -> raep_ports::BoxFuture<'a, Result<(), Self::Error>> {
-        Box::pin(async move {
-            self.entries.remove(session);
-            self.pending_executions.remove(session);
-            self.owner_token.remove(session);
-            self.high_water.remove(session);
-            Ok(())
-        })
-    }
+    state.high_water.insert(entry.session, entry.sequence);
 }
 
-/// Failure of a [`MemoryOwnership`] operation.
-#[derive(Clone, Debug, Error, PartialEq)]
-pub enum MemoryOwnershipError {
-    /// Another owner holds an unexpired lease on the resource.
-    #[error("lease held by {owner} until {expires_at_millis}")]
-    LeaseHeld {
-        /// Current lease owner.
-        owner: String,
-        /// Absolute expiry of the current lease in Unix milliseconds.
-        expires_at_millis: i64,
-    },
-    /// The fencing token space is exhausted.
-    #[error("the fencing token space is exhausted")]
-    TokenExhausted,
-    /// The lease deadline does not fit the millisecond timeline.
-    #[error("the lease deadline overflows the millisecond timeline")]
-    DeadlineOverflow,
-    /// The requested lease duration is not positive.
-    #[error("lease ttl must be positive, got {ttl_millis}")]
-    InvalidTtl {
-        /// Requested duration in milliseconds.
-        ttl_millis: i64,
-    },
-    /// The clock was asked to move backwards, which would un-expire a lease.
-    #[error("the clock cannot move backwards from {current} to {requested}")]
-    ClockWentBackwards {
-        /// Current timestamp.
-        current: i64,
-        /// Requested timestamp.
-        requested: i64,
-    },
+fn expected_sequence(state: &State, resource: &str) -> Result<u64, DurableStorageError> {
+    state
+        .high_water
+        .get(resource)
+        .copied()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| DurableStorageError::Integrity("journal sequence exhausted".to_owned()))
 }
 
-/// A single-process ownership adapter with monotonically increasing tokens.
-///
-/// Leases are held in process memory and expire against an explicit clock that
-/// the caller advances with [`MemoryOwnership::advance_to`]. An unexpired lease
-/// held by another owner cannot be acquired; an expired lease can be taken over
-/// by any owner, and every acquisition or renewal returns a strictly greater
-/// fencing token. A non-positive `ttl_millis` is rejected: a lease that is
-/// already expired would grant no exclusivity while still consuming a token.
-#[derive(Debug, Default)]
-pub struct MemoryOwnership {
-    leases: BTreeMap<String, OwnershipLease>,
-    next_token: u64,
-    now_millis: i64,
-}
-
-impl MemoryOwnership {
-    /// Returns the timestamp leases are evaluated against.
-    pub fn now_millis(&self) -> i64 {
-        self.now_millis
-    }
-
-    /// Moves the clock forward to `now_millis`.
-    ///
-    /// Returns [`MemoryOwnershipError::ClockWentBackwards`] when the requested
-    /// timestamp precedes the current one: moving time backwards would revive
-    /// an expired lease.
-    pub fn advance_to(&mut self, now_millis: i64) -> Result<(), MemoryOwnershipError> {
-        if now_millis < self.now_millis {
-            return Err(MemoryOwnershipError::ClockWentBackwards {
-                current: self.now_millis,
-                requested: now_millis,
-            });
+fn admission(record: &OperationRecord) -> DurableAdmission {
+    if let OperationState::Terminal(outcome) = &record.state {
+        DurableAdmission::Replayed {
+            outcome: outcome.clone(),
         }
-        self.now_millis = now_millis;
-        Ok(())
+    } else if matches!(record.state, OperationState::InFlight) {
+        DurableAdmission::InFlight
+    } else {
+        DurableAdmission::Indeterminate
     }
 }
 
-impl OwnershipPort for MemoryOwnership {
-    type Error = MemoryOwnershipError;
+fn expire_terminal_operations(
+    state: &mut State,
+    resource: &str,
+    now: i64,
+    retention: i64,
+) -> Result<(), DurableStorageError> {
+    if retention <= 0 {
+        return Err(DurableStorageError::Backend(
+            "operation retention must be positive".to_owned(),
+        ));
+    }
+    let cutoff = now.saturating_sub(retention);
+    let expired: Vec<_> = state
+        .operations
+        .iter()
+        .filter(|(key, record)| {
+            key.resource() == resource
+                && matches!(record.state, OperationState::Terminal(_))
+                && record.recorded_at_millis.is_some_and(|time| time < cutoff)
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in expired {
+        state.operations.remove(&key);
+        state.pending_submissions.remove(&key);
+    }
+    Ok(())
+}
 
+impl DurableSessionJournal for MemoryJournal {
     fn acquire<'a>(
-        &'a mut self,
+        &'a self,
         resource: &'a str,
         owner: &'a str,
         ttl_millis: i64,
-    ) -> raep_ports::BoxFuture<'a, Result<OwnershipLease, Self::Error>> {
+    ) -> BoxFuture<'a, Result<OwnershipLease, DurableStorageError>> {
         Box::pin(async move {
-            if ttl_millis <= 0 {
-                return Err(MemoryOwnershipError::InvalidTtl { ttl_millis });
+            if ttl_millis <= 0 || owner.is_empty() {
+                return Err(DurableStorageError::Backend(
+                    "owner and positive lease duration are required".to_owned(),
+                ));
             }
-            let now = self.now_millis;
-            let expires_at_millis = now
-                .checked_add(ttl_millis)
-                .ok_or(MemoryOwnershipError::DeadlineOverflow)?;
-            let blocked = self
-                .leases
-                .get(resource)
-                .filter(|held| held.is_valid_at(now) && held.owner != owner);
-            if let Some(held) = blocked {
-                return Err(MemoryOwnershipError::LeaseHeld {
-                    owner: held.owner.clone(),
-                    expires_at_millis: held.expires_at_millis,
-                });
+            let now = now_millis();
+            let expires_at_millis = now.checked_add(ttl_millis).ok_or_else(|| {
+                DurableStorageError::Backend("lease deadline overflow".to_owned())
+            })?;
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(current) = state.leases.get(resource) {
+                if current.expires_at_millis > now && current.owner != owner {
+                    return Err(DurableStorageError::LeaseHeld);
+                }
+                if current.expires_at_millis > now && current.owner == owner {
+                    let mut renewed = current.clone();
+                    renewed.expires_at_millis = expires_at_millis;
+                    state.leases.insert(resource.to_owned(), renewed.clone());
+                    return Ok(renewed);
+                }
             }
-            let fencing_token = self
-                .next_token
-                .checked_add(1)
-                .ok_or(MemoryOwnershipError::TokenExhausted)?;
-            self.next_token = fencing_token;
+            state.next_fence = state.next_fence.checked_add(1).ok_or_else(|| {
+                DurableStorageError::Integrity("fencing token space exhausted".to_owned())
+            })?;
             let lease = OwnershipLease {
                 resource: resource.to_owned(),
                 owner: owner.to_owned(),
-                fencing_token,
+                fencing_token: state.next_fence,
                 expires_at_millis,
             };
-            self.leases.insert(resource.to_owned(), lease.clone());
+            state.leases.insert(resource.to_owned(), lease.clone());
             Ok(lease)
         })
     }
 
     fn release<'a>(
-        &'a mut self,
+        &'a self,
         lease: &'a OwnershipLease,
-    ) -> raep_ports::BoxFuture<'a, Result<(), Self::Error>> {
+    ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
         Box::pin(async move {
-            if self
-                .leases
-                .get(&lease.resource)
-                .is_some_and(|held| held.fencing_token == lease.fencing_token)
-            {
-                self.leases.remove(&lease.resource);
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.leases.get(&lease.resource).is_some_and(|current| {
+                current.owner == lease.owner && current.fencing_token == lease.fencing_token
+            }) {
+                state.leases.remove(&lease.resource);
             }
             Ok(())
         })
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use futures_lite::future::block_on;
-    use serde_json::Value;
-
-    fn entry(session: &str, sequence: u64) -> JournalEntry {
-        JournalEntry {
-            session: session.to_owned(),
-            sequence,
-            envelope: Value::Null,
-            operation_principal: None,
-        }
+    fn recover<'a>(
+        &'a self,
+        session: &'a str,
+        max_entries: usize,
+        max_bytes: usize,
+        max_operations: usize,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<JournalRecovery, DurableStorageError>> {
+        Box::pin(async move {
+            if max_entries == 0 || max_bytes == 0 || max_operations == 0 {
+                return Err(DurableStorageError::RecoveryLimit { max: 0 });
+            }
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ensure_fence(&state, session, fencing_token)?;
+            for (key, record) in state
+                .operations
+                .iter_mut()
+                .filter(|(key, _)| key.resource() == session)
+            {
+                if matches!(record.state, OperationState::InFlight) {
+                    record.state = OperationState::Indeterminate;
+                }
+                let _ = key;
+            }
+            let operation_count = state
+                .operations
+                .keys()
+                .filter(|key| key.resource() == session)
+                .count();
+            if operation_count > max_operations {
+                return Err(DurableStorageError::RecoveryLimit {
+                    max: max_operations,
+                });
+            }
+            let high_water = state.high_water.get(session).copied().unwrap_or(0);
+            let mut entries = Vec::new();
+            let mut bytes = 0usize;
+            let mut selected = state.entries.get(session).map_or_else(Vec::new, |entries| {
+                entries.iter().rev().take(max_entries).collect::<Vec<_>>()
+            });
+            selected.reverse();
+            for entry in selected {
+                let size = serde_json::to_vec(&entry.envelope)
+                    .map_err(|error| DurableStorageError::Integrity(error.to_string()))?
+                    .len();
+                if bytes.saturating_add(size) > max_bytes {
+                    if entries.is_empty() {
+                        return Err(DurableStorageError::RecoveryLimit { max: max_bytes });
+                    }
+                    break;
+                }
+                bytes += size;
+                entries.push(entry.clone());
+            }
+            let pending_executions = state
+                .pending_executions
+                .get(session)
+                .into_iter()
+                .flat_map(|items| items.values())
+                .take(max_operations)
+                .cloned()
+                .collect();
+            let pending_submissions = state
+                .pending_submissions
+                .values()
+                .filter(|item| item.key.resource() == session)
+                .take(max_operations)
+                .cloned()
+                .collect();
+            Ok(JournalRecovery {
+                high_water,
+                entries,
+                pending_executions,
+                pending_submissions,
+            })
+        })
     }
 
-    #[test]
-    fn sequence_exhaustion_at_the_high_water_mark_is_typed() {
-        let mut journal = MemoryJournal::with_capacity(NonZeroUsize::MIN);
-        journal.set_owner_token("s", 1).unwrap();
-        journal.high_water.insert("s".to_owned(), u64::MAX);
-        assert_eq!(
-            block_on(journal.append(&[entry("s", u64::MAX)], 1)),
-            Err(MemoryJournalError::SequenceExhausted)
-        );
-        assert!(journal.entries("s").is_empty());
-        assert_eq!(journal.high_water.get("s"), Some(&u64::MAX));
+    fn pending_executions<'a>(
+        &'a self,
+        session: &'a str,
+        max_operations: usize,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<Vec<PendingExecution>, DurableStorageError>> {
+        Box::pin(async move {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ensure_fence(&state, session, fencing_token)?;
+            let values = state
+                .pending_executions
+                .get(session)
+                .into_iter()
+                .flat_map(|items| items.values())
+                .cloned()
+                .collect::<Vec<_>>();
+            if values.len() > max_operations {
+                return Err(DurableStorageError::RecoveryLimit {
+                    max: max_operations,
+                });
+            }
+            Ok(values)
+        })
     }
 
-    #[test]
-    fn sequence_exhaustion_inside_a_batch_leaves_no_partial_state() {
-        let mut journal = MemoryJournal::with_capacity(NonZeroUsize::MIN);
-        journal.set_owner_token("s", 1).unwrap();
-        journal.high_water.insert("s".to_owned(), u64::MAX - 1);
-        assert_eq!(
-            block_on(journal.append(&[entry("s", u64::MAX), entry("s", u64::MAX)], 1)),
-            Err(MemoryJournalError::SequenceExhausted)
-        );
-        assert!(journal.entries("s").is_empty());
-        assert_eq!(journal.high_water.get("s"), Some(&(u64::MAX - 1)));
+    fn pending_submissions<'a>(
+        &'a self,
+        session: &'a str,
+        max_operations: usize,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<Vec<PendingSubmission>, DurableStorageError>> {
+        Box::pin(async move {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ensure_fence(&state, session, fencing_token)?;
+            let values = state
+                .pending_submissions
+                .values()
+                .filter(|item| item.key.resource() == session)
+                .cloned()
+                .collect::<Vec<_>>();
+            if values.len() > max_operations {
+                return Err(DurableStorageError::RecoveryLimit {
+                    max: max_operations,
+                });
+            }
+            Ok(values)
+        })
     }
 
-    #[test]
-    fn fencing_token_exhaustion_is_typed() {
-        let mut ownership = MemoryOwnership {
-            next_token: u64::MAX,
-            ..MemoryOwnership::default()
-        };
-        assert_eq!(
-            block_on(ownership.acquire("session", "node-a", 10)),
-            Err(MemoryOwnershipError::TokenExhausted)
-        );
-        assert!(ownership.leases.is_empty());
+    fn append<'a>(
+        &'a self,
+        entry: JournalEntry,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
+        Box::pin(async move {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ensure_fence(&state, &entry.session, fencing_token)?;
+            let expected = expected_sequence(&state, &entry.session)?;
+            if entry.sequence != expected {
+                return Err(DurableStorageError::NonContiguous {
+                    sequence: entry.sequence,
+                    expected,
+                });
+            }
+            append_validated(&mut state, entry, self.max_entries.get());
+            Ok(())
+        })
     }
 
-    #[test]
-    fn a_non_positive_lease_duration_is_rejected() {
-        let mut ownership = MemoryOwnership::default();
-        for ttl in [0, -1] {
-            assert_eq!(
-                block_on(ownership.acquire("session", "node-a", ttl)),
-                Err(MemoryOwnershipError::InvalidTtl { ttl_millis: ttl })
+    fn append_accepted_submission<'a>(
+        &'a self,
+        entry: JournalEntry,
+        key: &'a OperationKey,
+        fingerprint: &'a Fingerprint,
+        outcome: &'a Value,
+        recorded_at_millis: i64,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
+        Box::pin(async move {
+            if entry.session != key.resource() {
+                return Err(DurableStorageError::Integrity(
+                    "accepted event and operation resource differ".to_owned(),
+                ));
+            }
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ensure_fence(&state, key.resource(), fencing_token)?;
+            let expected = expected_sequence(&state, &entry.session)?;
+            if entry.sequence != expected {
+                return Err(DurableStorageError::NonContiguous {
+                    sequence: entry.sequence,
+                    expected,
+                });
+            }
+            let record = state.operations.get(key).ok_or_else(|| {
+                DurableStorageError::Integrity("accepted operation was not reserved".to_owned())
+            })?;
+            if &record.fingerprint != fingerprint {
+                return Err(DurableStorageError::Integrity(
+                    "operation fingerprint changed".to_owned(),
+                ));
+            }
+            state.pending_submissions.remove(key);
+            state.operations.insert(
+                key.clone(),
+                OperationRecord {
+                    fingerprint: fingerprint.clone(),
+                    state: OperationState::Terminal(outcome.clone()),
+                    recorded_at_millis: Some(recorded_at_millis),
+                },
             );
-        }
-        assert!(ownership.leases.is_empty());
+            append_validated(&mut state, entry, self.max_entries.get());
+            Ok(())
+        })
     }
 
-    #[test]
-    fn a_lease_deadline_overflow_is_typed() {
-        let mut ownership = MemoryOwnership::default();
-        ownership.advance_to(i64::MAX).unwrap();
-        assert_eq!(
-            block_on(ownership.acquire("session", "node-a", 1)),
-            Err(MemoryOwnershipError::DeadlineOverflow)
-        );
+    fn reserve_operation<'a>(
+        &'a self,
+        key: &'a OperationKey,
+        fingerprint: &'a Fingerprint,
+        now_millis: i64,
+        retention_millis: i64,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<DurableAdmission, DurableStorageError>> {
+        Box::pin(async move {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ensure_fence(&state, key.resource(), fencing_token)?;
+            expire_terminal_operations(&mut state, key.resource(), now_millis, retention_millis)?;
+            if let Some(record) = state.operations.get(key) {
+                return Ok(if &record.fingerprint == fingerprint {
+                    admission(record)
+                } else {
+                    DurableAdmission::Conflict
+                });
+            }
+            let count = state
+                .operations
+                .keys()
+                .filter(|candidate| candidate.resource() == key.resource())
+                .count();
+            if count >= self.max_operations.get() {
+                return Err(DurableStorageError::Capacity {
+                    max: self.max_operations.get(),
+                });
+            }
+            state.operations.insert(
+                key.clone(),
+                OperationRecord {
+                    fingerprint: fingerprint.clone(),
+                    state: OperationState::InFlight,
+                    recorded_at_millis: None,
+                },
+            );
+            Ok(DurableAdmission::Reserved)
+        })
+    }
+
+    fn reserve_submission<'a>(
+        &'a self,
+        submission: &'a SubmissionReservation,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<DurableAdmission, DurableStorageError>> {
+        Box::pin(async move {
+            let key = &submission.key;
+            let fingerprint = &submission.fingerprint;
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ensure_fence(&state, key.resource(), fencing_token)?;
+            expire_terminal_operations(
+                &mut state,
+                key.resource(),
+                submission.now_millis,
+                submission.retention_millis,
+            )?;
+            if let Some(record) = state.operations.get(key) {
+                return Ok(if &record.fingerprint == fingerprint {
+                    admission(record)
+                } else {
+                    DurableAdmission::Conflict
+                });
+            }
+            let count = state
+                .operations
+                .keys()
+                .filter(|candidate| candidate.resource() == key.resource())
+                .count();
+            if count >= self.max_operations.get() {
+                return Err(DurableStorageError::Capacity {
+                    max: self.max_operations.get(),
+                });
+            }
+            state.operations.insert(
+                key.clone(),
+                OperationRecord {
+                    fingerprint: fingerprint.clone(),
+                    state: OperationState::InFlight,
+                    recorded_at_millis: None,
+                },
+            );
+            state.pending_submissions.insert(
+                key.clone(),
+                PendingSubmission {
+                    key: key.clone(),
+                    fingerprint: fingerprint.clone(),
+                    turn_id: submission.turn_id.clone(),
+                    input: submission.input.clone(),
+                },
+            );
+            Ok(DurableAdmission::Reserved)
+        })
+    }
+
+    fn settle_operation<'a>(
+        &'a self,
+        key: &'a OperationKey,
+        fingerprint: &'a Fingerprint,
+        outcome: &'a Value,
+        _accepted: bool,
+        recorded_at_millis: i64,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
+        Box::pin(async move {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ensure_fence(&state, key.resource(), fencing_token)?;
+            let record = state.operations.get(key).ok_or_else(|| {
+                DurableStorageError::Integrity("operation was not reserved".to_owned())
+            })?;
+            if &record.fingerprint != fingerprint {
+                return Err(DurableStorageError::Integrity(
+                    "operation fingerprint changed".to_owned(),
+                ));
+            }
+            state.operations.insert(
+                key.clone(),
+                OperationRecord {
+                    fingerprint: fingerprint.clone(),
+                    state: OperationState::Terminal(outcome.clone()),
+                    recorded_at_millis: Some(recorded_at_millis),
+                },
+            );
+            state.pending_submissions.remove(key);
+            Ok(())
+        })
+    }
+
+    fn mark_operation_indeterminate<'a>(
+        &'a self,
+        key: &'a OperationKey,
+        fingerprint: &'a Fingerprint,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
+        Box::pin(async move {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ensure_fence(&state, key.resource(), fencing_token)?;
+            let record = state.operations.get(key).ok_or_else(|| {
+                DurableStorageError::Integrity("operation was not reserved".to_owned())
+            })?;
+            if &record.fingerprint != fingerprint {
+                return Err(DurableStorageError::Integrity(
+                    "operation fingerprint changed".to_owned(),
+                ));
+            }
+            state.operations.insert(
+                key.clone(),
+                OperationRecord {
+                    fingerprint: fingerprint.clone(),
+                    state: OperationState::Indeterminate,
+                    recorded_at_millis: None,
+                },
+            );
+            Ok(())
+        })
+    }
+
+    fn remove<'a>(
+        &'a self,
+        session: &'a str,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
+        Box::pin(async move {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ensure_fence(&state, session, fencing_token)?;
+            state.entries.remove(session);
+            state.high_water.remove(session);
+            state.pending_executions.remove(session);
+            state
+                .pending_submissions
+                .retain(|key, _| key.resource() != session);
+            state.operations.retain(|key, _| key.resource() != session);
+            Ok(())
+        })
     }
 }

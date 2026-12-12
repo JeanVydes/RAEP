@@ -1,0 +1,301 @@
+//! Reusable black-box conformance checks for host implementations of the
+//! durable session journal port.
+
+use raep_core::{Fingerprint, OperationKey};
+use raep_ports::{
+    BoxFuture, DurableAdmission, DurableSessionJournal, DurableStorageError, JournalEntry,
+    SubmissionReservation,
+};
+use raep_types::UserInput;
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A failed observable guarantee in the reusable storage suite.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StorageConformanceError {
+    /// Guarantee that failed.
+    pub requirement: &'static str,
+    /// Backend result or mismatch detail.
+    pub detail: String,
+}
+
+impl std::fmt::Display for StorageConformanceError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.requirement, self.detail)
+    }
+}
+
+impl std::error::Error for StorageConformanceError {}
+
+fn failure(requirement: &'static str, detail: impl std::fmt::Display) -> StorageConformanceError {
+    StorageConformanceError {
+        requirement,
+        detail: detail.to_string(),
+    }
+}
+
+fn expect(
+    passed: bool,
+    requirement: &'static str,
+    detail: impl Into<String>,
+) -> Result<(), StorageConformanceError> {
+    if passed {
+        Ok(())
+    } else {
+        Err(failure(requirement, detail.into()))
+    }
+}
+
+fn event(session: &str, sequence: u64, kind: &str, payload: Value) -> JournalEntry {
+    JournalEntry {
+        session: session.to_owned(),
+        sequence,
+        envelope: json!({
+            "version": "1.0",
+            "id": format!("storage-conformance-{sequence}"),
+            "session_id": session,
+            "seq": sequence,
+            "type": kind,
+            "timestamp": sequence,
+            "payload": payload
+        }),
+        operation_principal: Some("conformance-principal".to_owned()),
+    }
+}
+
+/// Runs black-box persistence checks against any host implementation.
+///
+/// The namespace must be unique for each invocation. The suite creates and
+/// removes a private resource beneath it. Configure the implementation with
+/// retention for at least four journal events and four outstanding operation
+/// records before running the suite.
+pub fn run_storage_conformance<'a>(
+    journal: &'a dyn DurableSessionJournal,
+    namespace: &'a str,
+) -> BoxFuture<'a, Result<(), StorageConformanceError>> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let resource = format!(
+        "raep-conformance:{}:{}:{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
+        namespace
+    );
+    Box::pin(async move {
+        const ADMISSION_NOW: i64 = 1_000_000;
+        const RETENTION_MILLIS: i64 = 1_000;
+        let owner = format!("conformance-owner:{}", std::process::id());
+        let lease = journal
+            .acquire(&resource, &owner, 120_000)
+            .await
+            .map_err(|error| failure("ownership acquisition", error))?;
+        let token = lease.fencing_token;
+        let blocked = journal.acquire(&resource, "competing-owner", 120_000).await;
+        expect(
+            matches!(blocked, Err(DurableStorageError::LeaseHeld)),
+            "exclusive ownership",
+            format!("a competing owner was accepted: {blocked:?}"),
+        )?;
+
+        let key = OperationKey::new("conformance-principal", &resource, "submission-1")
+            .map_err(|error| failure("operation identity", error))?;
+        let fingerprint = Fingerprint::new("conformance-input-v1")
+            .map_err(|error| failure("operation fingerprint", error))?;
+        let input = UserInput::prompt("conformance input")
+            .map_err(|error| failure("recoverable submission", error))?;
+        let submission = SubmissionReservation {
+            key: key.clone(),
+            fingerprint: fingerprint.clone(),
+            turn_id: "turn-1".to_owned(),
+            input: input.clone(),
+            now_millis: ADMISSION_NOW,
+            retention_millis: RETENTION_MILLIS,
+        };
+        let reserved = journal
+            .reserve_submission(&submission, token)
+            .await
+            .map_err(|error| failure("atomic operation and input reservation", error))?;
+        expect(
+            reserved == DurableAdmission::Reserved,
+            "atomic operation and input reservation",
+            format!("expected Reserved, received {reserved:?}"),
+        )?;
+        let duplicate = journal
+            .reserve_submission(&submission, token)
+            .await
+            .map_err(|error| failure("idempotent in-flight admission", error))?;
+        expect(
+            duplicate == DurableAdmission::InFlight,
+            "idempotent in-flight admission",
+            format!("expected InFlight, received {duplicate:?}"),
+        )?;
+        let conflict_fingerprint = Fingerprint::new("different-input-v1")
+            .map_err(|error| failure("conflict fingerprint", error))?;
+        let conflict = journal
+            .reserve_operation(
+                &key,
+                &conflict_fingerprint,
+                ADMISSION_NOW,
+                RETENTION_MILLIS,
+                token,
+            )
+            .await
+            .map_err(|error| failure("operation-key conflict", error))?;
+        expect(
+            conflict == DurableAdmission::Conflict,
+            "operation-key conflict",
+            format!("expected Conflict, received {conflict:?}"),
+        )?;
+
+        let recovered = journal
+            .recover(&resource, 4, 64 * 1024, 4, token)
+            .await
+            .map_err(|error| failure("prepared operation recovery", error))?;
+        expect(
+            recovered.pending_submissions.len() == 1
+                && recovered.pending_submissions[0].key == key
+                && recovered.pending_submissions[0].input == input,
+            "prepared operation recovery",
+            "the exact bounded input and operation identity were not recoverable",
+        )?;
+        let indeterminate = journal
+            .reserve_operation(&key, &fingerprint, ADMISSION_NOW, RETENTION_MILLIS, token)
+            .await
+            .map_err(|error| failure("interrupted operation fencing", error))?;
+        expect(
+            indeterminate == DurableAdmission::Indeterminate,
+            "interrupted operation fencing",
+            format!("expected Indeterminate after recovery, received {indeterminate:?}"),
+        )?;
+
+        let outcome = json!({"status": "accepted", "execution_id": "execution-1"});
+        journal
+            .append_accepted_submission(
+                event(
+                    &resource,
+                    1,
+                    "USER_INPUT_ACCEPTED",
+                    json!({"turn_id": "turn-1", "execution_id": "execution-1"}),
+                ),
+                &key,
+                &fingerprint,
+                &outcome,
+                ADMISSION_NOW,
+                token,
+            )
+            .await
+            .map_err(|error| failure("atomic accepted-event and outcome commit", error))?;
+        let replayed = journal
+            .reserve_operation(&key, &fingerprint, ADMISSION_NOW, RETENTION_MILLIS, token)
+            .await
+            .map_err(|error| failure("settled outcome replay", error))?;
+        expect(
+            replayed
+                == DurableAdmission::Replayed {
+                    outcome: outcome.clone(),
+                },
+            "settled outcome replay",
+            format!("accepted event and operation result did not replay together: {replayed:?}"),
+        )?;
+        let pending = journal
+            .pending_executions(&resource, 4, token)
+            .await
+            .map_err(|error| failure("terminal observation reconciliation", error))?;
+        expect(
+            pending.len() == 1 && pending[0].execution_id == "execution-1",
+            "accepted execution reconciliation",
+            format!("accepted execution missing from pending work index: {pending:?}"),
+        )?;
+
+        for sequence in 2..=4 {
+            let (kind, payload) = if sequence == 2 {
+                (
+                    "EXECUTION_OBSERVATION",
+                    json!({"turn_id": "turn-1", "execution_id": "execution-1", "observation": {"kind": "settled"}}),
+                )
+            } else {
+                ("SESSION_STATE", json!({"revision": sequence}))
+            };
+            journal
+                .append(event(&resource, sequence, kind, payload), token)
+                .await
+                .map_err(|error| failure("ordered journal append", error))?;
+        }
+        let pending = journal
+            .pending_executions(&resource, 4, token)
+            .await
+            .map_err(|error| failure("terminal observation reconciliation", error))?;
+        expect(
+            pending.is_empty(),
+            "terminal observation reconciliation",
+            format!("terminal execution remains pending: {pending:?}"),
+        )?;
+        let tail = journal
+            .recover(&resource, 2, 64 * 1024, 4, token)
+            .await
+            .map_err(|error| failure("bounded ordered replay", error))?;
+        expect(
+            tail.high_water == 4
+                && tail.entries.len() == 2
+                && tail.entries[0].sequence == 3
+                && tail.entries[1].sequence == 4,
+            "bounded ordered replay",
+            format!("expected high-water 4 and ordered tail [3, 4], received {tail:?}"),
+        )?;
+
+        let expired = journal
+            .reserve_operation(
+                &key,
+                &fingerprint,
+                ADMISSION_NOW + RETENTION_MILLIS + 1,
+                RETENTION_MILLIS,
+                token,
+            )
+            .await
+            .map_err(|error| failure("terminal outcome retention", error))?;
+        expect(
+            expired == DurableAdmission::Reserved,
+            "terminal outcome retention",
+            format!("expired terminal outcome was not released: {expired:?}"),
+        )?;
+
+        journal
+            .release(&lease)
+            .await
+            .map_err(|error| failure("ownership release", error))?;
+        let next_lease = journal
+            .acquire(&resource, "successor-owner", 120_000)
+            .await
+            .map_err(|error| failure("ownership succession", error))?;
+        expect(
+            next_lease.fencing_token > token,
+            "monotonic ownership fencing",
+            "successor received a non-increasing fence",
+        )?;
+        let stale = journal
+            .append(event(&resource, 5, "SESSION_STATE", json!({})), token)
+            .await;
+        expect(
+            matches!(stale, Err(DurableStorageError::StaleOwner { .. })),
+            "stale-owner rejection",
+            format!("old fence was accepted: {stale:?}"),
+        )?;
+        journal
+            .remove(&resource, next_lease.fencing_token)
+            .await
+            .map_err(|error| failure("resource retirement", error))?;
+        let cleared = journal
+            .recover(&resource, 4, 64 * 1024, 4, next_lease.fencing_token)
+            .await
+            .map_err(|error| failure("resource retirement", error))?;
+        expect(
+            cleared.high_water == 0 && cleared.entries.is_empty(),
+            "resource retirement",
+            "retired resource retained replayable state",
+        )?;
+        journal
+            .release(&next_lease)
+            .await
+            .map_err(|error| failure("successor ownership release", error))?;
+        Ok(())
+    })
+}

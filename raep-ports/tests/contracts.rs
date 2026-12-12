@@ -7,7 +7,7 @@ use raep_ports::{
 use raep_types::{CancelTurn, UserInput};
 use std::{convert::Infallible, sync::Mutex};
 
-struct TestStore(Option<Session>);
+struct TestStore(Mutex<Option<Session>>);
 
 impl SessionStore for TestStore {
     type Error = Infallible;
@@ -15,13 +15,15 @@ impl SessionStore for TestStore {
     fn load(&self, id: &EntityId) -> Result<Option<Session>, Self::Error> {
         Ok(self
             .0
+            .lock()
+            .unwrap()
             .as_ref()
             .filter(|session| session.id() == id)
             .cloned())
     }
 
     fn commit(
-        &mut self,
+        &self,
         session: Session,
         events: Vec<DomainEvent>,
     ) -> Result<Vec<raep_ports::RecordedEvent>, Self::Error> {
@@ -30,7 +32,7 @@ impl SessionStore for TestStore {
             events[0].kind(),
             DomainEventKind::SessionCreated { .. }
         ));
-        self.0 = Some(session);
+        *self.0.lock().unwrap() = Some(session);
         Ok(Vec::new())
     }
 
@@ -55,7 +57,7 @@ impl Clock for TestClock {
 #[test]
 fn the_core_storage_and_clock_contracts_need_no_framework_types() {
     let id = EntityId::new("session").unwrap();
-    let mut store = TestStore(None);
+    let store = TestStore(Mutex::new(None));
     let clock = TestClock;
     let event = DomainEvent::new(
         clock.now_millis(),
@@ -112,6 +114,16 @@ impl ExecutionControl for WorkflowRuntime {
         _input: UserInput,
     ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
         Box::pin(async { Ok(ExecutionId::new("execution-1").unwrap()) })
+    }
+
+    fn submit_idempotent<'a>(
+        &'a self,
+        session: &'a EntityId,
+        input: UserInput,
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
+        self.submit(session, input)
     }
 
     fn steer<'a>(

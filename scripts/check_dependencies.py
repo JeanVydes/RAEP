@@ -9,6 +9,7 @@ checker cannot pass.
 Usage: python3 scripts/check_dependencies.py [--self-test]
 """
 import json
+from pathlib import Path
 import subprocess
 import sys
 
@@ -40,6 +41,10 @@ NO_REFERENCE_CONSUMERS = [
     "raep-conformance",
 ]
 REFERENCE_REPOS = ["norte-code", "norte", "norte_code", "faceta", "terminalui"]
+FORBIDDEN_STORAGE_PACKAGES = {
+    "raep-sqlite", "rusqlite", "tokio-rusqlite", "sqlx", "diesel",
+    "sled", "rocksdb", "redb",
+}
 
 
 def metadata():
@@ -92,7 +97,18 @@ def violations(edges):
             lowered = name.lower()
             if any(ref in lowered for ref in REFERENCE_REPOS):
                 failures.append(f"{crate} must not depend on reference consumer {name}")
+    for name in sorted(set(edges) & FORBIDDEN_STORAGE_PACKAGES):
+        failures.append(f"RAEP must not ship a production storage backend dependency: {name}")
     return failures
+
+
+def storage_files():
+    """Reject checked-in SQL migrations/schemas in the RAEP workspace."""
+    root = Path(__file__).resolve().parent.parent
+    return [
+        path for path in root.rglob("*.sql")
+        if ".git" not in path.parts and "target" not in path.parts
+    ]
 
 
 def self_test(edges):
@@ -111,6 +127,10 @@ def self_test(edges):
 def main():
     edges = graph(metadata())
     failures = violations(edges)
+    failures.extend(
+        f"RAEP must not ship SQL schema or migration files: {path.relative_to(Path(__file__).resolve().parent.parent)}"
+        for path in storage_files()
+    )
     if "--self-test" in sys.argv:
         status = self_test(edges)
         if status:

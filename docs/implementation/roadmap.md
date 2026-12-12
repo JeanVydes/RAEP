@@ -1,33 +1,30 @@
 # Roadmap
 
-Status is recorded in [`progress.md`](progress.md). This table tracks the
-original correction and the active work required before merge.
+Current state and verification evidence are in [`progress.md`](progress.md).
 
 | Phase | Work | Status |
 | --- | --- | --- |
-| A | Independent baseline audit | Done; the published implementation gaps were confirmed. |
-| B | Shared contracts: identity, admission, runtime and delivery ownership | Done for the production core path. |
-| C | Replay, idempotency, client recovery, ownership and durable journal | Integrated; the complete fault/restart matrix is still open. |
-| D | Production runtime and HTTP/SSE/WebSocket composition | Integrated for supported core operations; bounded execution, backpressure and auth checks have targeted coverage. |
-| E | Standard profile handlers | Open; many RFC profiles remain unimplemented. |
-| F | Independent conformance, adversarial testing and benchmarks | Partial; black-box and restart tests exist, benchmark workload exists, but independent implementations and broad fault injection are missing. |
-| G | RFC reconciliation, generated contracts and verified checkpoint | Partial; the core contract and generated frame index are current and the full local verification gate passes, but normative/profile reconciliation remains open. |
-| H | Norte Code consumer study | Read-only study documented; no integration was requested or performed. |
+| A | Independent baseline audit | Complete. |
+| B | Identity, admission, runtime and delivery contracts | Integrated for the supported core path. |
+| C | Replay, idempotency, client recovery and durable session contract | Backend-neutral port refactor in progress; process crash recovery and conformance checks pass, full gate pending. |
+| D | Production HTTP, SSE and WebSocket composition | Core supported operations integrated; targeted command supervision, replay and authorization checks exist. |
+| E | Standard profile handlers | Open. Several advertised profiles still need handlers or precise RFC dispositions. |
+| F | Independent conformance, adversarial coverage and benchmarks | Partial. Private process fixture and reusable port suite exist; independent peers, broad fault injection and new benchmark measurements remain. |
+| G | RFC reconciliation, generated contracts and verified checkpoint | Partial. Final registry/RFC audit and authoritative verification remain. |
+| H | Norte Code consumer study | Read-only study documented; no integration or migration was requested. |
 
 ## Open requirements
 
-- Implement or explicitly disposition each advertised standard profile and
-  operation; do not advertise capabilities without handlers.
-- Reconcile the full RFC against the actual conformance behavior, schemas,
-  vectors and generated frame index.
-- Obtain interoperability reports from two independently implemented servers
-  and clients.
-- Expand adversarial and fault-injection coverage for crash points, lease
-  expiry/takeover, ambiguous writes, observer failures, slow consumers and
-  authority changes.
-- Close the crash-after-runtime-acceptance-before-journal gap and add its
-  process-failure test.
-- Obtain external interoperability reports from independently implemented
-  peers, then rerun `scripts/verify.sh` on the final candidate.
-- Keep the candidate on its feature branch until these acceptance requirements
-  pass; a green existing suite alone does not authorize merging.
+- Implement or explicitly disposition every advertised standard profile and
+  operation. Do not advertise capabilities without handlers.
+- Reconcile the full RFC against server behavior, schemas, vectors and the
+  generated frame index.
+- Obtain interoperability reports from independently implemented peers.
+- Expand fault injection for crash boundaries, lease takeover, ambiguous
+  writes, retention expiry, observer failures, slow storage and authority
+  changes.
+- Run and record the backend-neutral journal and multi-observer benchmarks.
+  Host deployments must also measure their own storage implementation.
+- Run `scripts/verify.sh` after the final edits and push a reviewable feature
+  checkpoint. Keep the candidate out of `main` until all acceptance criteria
+  are closed.

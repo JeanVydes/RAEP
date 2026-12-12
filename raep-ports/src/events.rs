@@ -65,7 +65,7 @@ pub trait SessionStore {
 
     /// Persists the aggregate and its events as one logical commit.
     fn commit(
-        &mut self,
+        &self,
         session: Session,
         events: Vec<DomainEvent>,
     ) -> Result<Vec<RecordedEvent>, Self::Error>;

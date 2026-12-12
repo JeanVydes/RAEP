@@ -230,6 +230,25 @@ pub trait ExecutionControl {
         input: UserInput,
     ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>>;
 
+    /// Starts or returns the execution associated with a stable protocol
+    /// operation identity.
+    ///
+    /// A runtime used with durable server recovery must persist the outcome
+    /// associated with `(key, fingerprint)` before returning, whether it is
+    /// an accepted execution or a definite rejection. Repeating the call
+    /// after a timeout or process crash must return that same outcome without
+    /// starting the input twice. The runtime must reject the same key with a
+    /// different fingerprint. This method is the recovery half of the
+    /// journal's prepared submission record; implementing it by calling
+    /// [`Self::submit`] is not sufficient for a durable deployment.
+    fn submit_idempotent<'a>(
+        &'a self,
+        session: &'a EntityId,
+        input: UserInput,
+        key: &'a raep_core::OperationKey,
+        fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>>;
+
     /// Applies an amendment to a running execution.
     ///
     /// Acceptance is not proof that the runtime consumed the content; the

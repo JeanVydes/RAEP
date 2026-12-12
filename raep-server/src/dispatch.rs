@@ -195,44 +195,110 @@ impl SessionHandle {
         &self,
         decision: Decision,
     ) -> Result<Decision, ServerError> {
+        self.reconcile_durable_operation(decision, None).await
+    }
+
+    async fn reconcile_durable_submission_decision(
+        &self,
+        decision: Decision,
+        turn_id: &str,
+        input: &raep_types::UserInput,
+    ) -> Result<Decision, ServerError> {
+        self.reconcile_durable_operation(decision, Some((turn_id, input)))
+            .await
+    }
+
+    async fn reconcile_durable_operation(
+        &self,
+        decision: Decision,
+        submission: Option<(&str, &raep_types::UserInput)>,
+    ) -> Result<Decision, ServerError> {
         let Some(journal) = self.journal.as_ref() else {
             return Ok(decision);
         };
-        let Decision::Execute(receipt, reservation) = decision else {
-            return Ok(decision);
+        let (receipt, reservation) = match decision {
+            Decision::Execute(receipt, reservation) => (receipt, Some(reservation)),
+            Decision::Indeterminate { receipt } => (receipt, None),
+            other => return Ok(other),
         };
         let fingerprint =
             raep_core::Fingerprint::new(receipt.fingerprint.clone()).map_err(|_| {
                 ServerError::InvalidState("the admitted fingerprint is invalid".to_owned())
             })?;
-        let durable = journal.reserve_operation(&receipt.key, &fingerprint).await;
+        let durable = match submission {
+            Some((turn_id, input)) => match self.storage_fence(receipt.key.resource()).await {
+                Ok(fence) => {
+                    journal
+                        .reserve_submission(
+                            &raep_ports::SubmissionReservation {
+                                key: receipt.key.clone(),
+                                fingerprint: fingerprint.clone(),
+                                turn_id: turn_id.to_owned(),
+                                input: input.clone(),
+                                now_millis: super::current_timestamp_millis(),
+                                retention_millis: self.idempotency_retention_millis,
+                            },
+                            fence,
+                        )
+                        .await
+                }
+                Err(error) => Err(raep_ports::DurableStorageError::Backend(error.to_string())),
+            },
+            None => match self.storage_fence(receipt.key.resource()).await {
+                Ok(fence) => {
+                    journal
+                        .reserve_operation(
+                            &receipt.key,
+                            &fingerprint,
+                            super::current_timestamp_millis(),
+                            self.idempotency_retention_millis,
+                            fence,
+                        )
+                        .await
+                }
+                Err(error) => Err(raep_ports::DurableStorageError::Backend(error.to_string())),
+            },
+        };
         match durable {
-            Ok(raep_ports::DurableAdmission::Reserved) => {
-                Ok(Decision::Execute(receipt, reservation))
-            }
+            Ok(raep_ports::DurableAdmission::Reserved) => match reservation {
+                Some(reservation) => Ok(Decision::Execute(receipt, reservation)),
+                None => Ok(Decision::Indeterminate { receipt }),
+            },
             Ok(raep_ports::DurableAdmission::InFlight) => {
-                self.lock().admission_mut().abandon(reservation);
-                Ok(Decision::Duplicate)
+                if let Some(reservation) = reservation {
+                    self.lock().admission_mut().abandon(reservation);
+                    Ok(Decision::Duplicate)
+                } else {
+                    Ok(Decision::Indeterminate { receipt })
+                }
             }
             Ok(raep_ports::DurableAdmission::Replayed { outcome }) => {
-                self.lock().admission_mut().abandon(reservation);
+                if let Some(reservation) = reservation {
+                    self.lock().admission_mut().abandon(reservation);
+                }
                 Ok(Decision::Replay {
                     receipt,
                     outcome: Some(outcome),
                 })
             }
             Ok(raep_ports::DurableAdmission::Indeterminate) => {
-                self.lock().admission_mut().abandon(reservation);
+                if let Some(reservation) = reservation {
+                    self.lock().admission_mut().abandon(reservation);
+                }
                 Ok(Decision::Indeterminate { receipt })
             }
             Ok(raep_ports::DurableAdmission::Conflict) => {
-                self.lock().admission_mut().abandon(reservation);
+                if let Some(reservation) = reservation {
+                    self.lock().admission_mut().abandon(reservation);
+                }
                 Err(ServerError::IdempotencyConflict)
             }
             Err(error) => {
-                self.lock().admission_mut().abandon(reservation);
+                if let Some(reservation) = reservation {
+                    self.lock().admission_mut().abandon(reservation);
+                }
                 self.journal_failed.store(true, Ordering::Release);
-                Err(ServerError::Journal(error))
+                Err(ServerError::Journal(error.to_string()))
             }
         }
     }
@@ -250,13 +316,21 @@ impl SessionHandle {
                 raep_core::Fingerprint::new(receipt.fingerprint.clone()).map_err(|_| {
                     ServerError::InvalidState("the admitted fingerprint is invalid".to_owned())
                 })?;
+            let fence = self.storage_fence(receipt.key.resource()).await?;
             if let Err(error) = journal
-                .settle_operation(&receipt.key, &fingerprint, &outcome, accepted, recorded_at)
+                .settle_operation(
+                    &receipt.key,
+                    &fingerprint,
+                    &outcome,
+                    accepted,
+                    recorded_at,
+                    fence,
+                )
                 .await
             {
                 self.lock().admission_mut().abandon(reservation.clone());
                 self.journal_failed.store(true, Ordering::Release);
-                return Err(ServerError::Journal(error));
+                return Err(ServerError::Journal(error.to_string()));
             }
         }
         self.lock()
@@ -294,8 +368,9 @@ impl SessionHandle {
                 raep_core::Fingerprint::new(receipt.fingerprint.clone()).map_err(|_| {
                     ServerError::InvalidState("the admitted fingerprint is invalid".to_owned())
                 })?;
+            let fence = self.storage_fence(receipt.key.resource()).await?;
             journal
-                .mark_operation_indeterminate(&receipt.key, &fingerprint)
+                .mark_operation_indeterminate(&receipt.key, &fingerprint, fence)
                 .await
         } else {
             Ok(())
@@ -303,7 +378,7 @@ impl SessionHandle {
         self.lock().admission_mut().abandon(reservation);
         if let Err(error) = persisted {
             self.journal_failed.store(true, Ordering::Release);
-            return Err(ServerError::Journal(error));
+            return Err(ServerError::Journal(error.to_string()));
         }
         Ok(())
     }
@@ -797,7 +872,9 @@ impl SessionHandle {
             session.admission_mut().admit(frame, &subject, resource)?
         };
         drop(order_guard);
-        let decision = self.reconcile_durable_decision(decision).await?;
+        let decision = self
+            .reconcile_durable_submission_decision(decision, &turn_id, &input)
+            .await?;
         if let Some(barrier) = admission_barrier.as_mut() {
             barrier.release();
         }
@@ -807,14 +884,26 @@ impl SessionHandle {
                 // before the runtime call: no lock survives an await.
                 let runtime_outcome = match runtime {
                     Some(runtime) => match runtime.capabilities.execution.as_ref() {
-                        Some(execution) => Some(
-                            ExecutionControl::submit(
-                                execution.as_ref(),
-                                &entity_id(resource)?,
-                                input.clone(),
+                        Some(execution) => {
+                            let fingerprint = raep_core::Fingerprint::new(
+                                receipt.fingerprint.clone(),
                             )
-                            .await,
-                        ),
+                            .map_err(|_| {
+                                ServerError::InvalidState(
+                                    "the admitted fingerprint is invalid".to_owned(),
+                                )
+                            })?;
+                            Some(
+                                ExecutionControl::submit_idempotent(
+                                    execution.as_ref(),
+                                    &entity_id(resource)?,
+                                    input.clone(),
+                                    &receipt.key,
+                                    &fingerprint,
+                                )
+                                .await,
+                            )
+                        }
                         None => None,
                     },
                     None => None,
@@ -829,38 +918,19 @@ impl SessionHandle {
                             let _ = self.abandon_operation(&receipt, reservation).await;
                             return Ok(Outcome::Indeterminate);
                         }
-                        let event = match self
-                            .publish_event_with_principal(
-                                resource,
-                                StandardFrameType::UserInputAccepted,
-                                user_input_accepted_payload(&turn_id, execution.as_str(), &input),
-                                crate::PublicationCorrelation {
-                                    turn_id: frame.turn_id.clone(),
-                                    reference: Some(frame.id.clone()),
-                                },
-                                now_millis,
-                                Some(&subject),
+                        let (_, outcome) = match self
+                            .publish_accepted_submission(
+                                resource, &turn_id, &execution, &input, &receipt, now_millis,
                             )
                             .await
                         {
-                            Ok(event) => event,
+                            Ok(published) => published,
                             Err(_) => {
                                 let _ = self.abandon_operation(&receipt, reservation).await;
                                 return Ok(Outcome::Indeterminate);
                             }
                         };
-                        let sequence = event.seq.ok_or_else(|| {
-                            ServerError::InvalidState(
-                                "accepted input event has no sequence".to_owned(),
-                            )
-                        })?;
-                        let outcome = OperationResult::UserInputAccepted {
-                            turn_id,
-                            execution_id: execution.as_str().to_owned(),
-                            sequence,
-                        };
-                        self.settle_result(&receipt, &reservation, outcome, true, now_millis)
-                            .await
+                        self.settle_accepted_submission(&reservation, outcome, now_millis)
                     }
                     Some(Err(error)) => {
                         if let Some(outcome) = runtime_rejection(&error) {
@@ -1057,7 +1127,7 @@ fn user_input(frame: &Envelope<Value>) -> Result<raep_types::UserInput, ServerEr
     Ok(input)
 }
 
-fn user_input_accepted_payload(
+pub(crate) fn user_input_accepted_payload(
     turn_id: &str,
     execution_id: &str,
     input: &raep_types::UserInput,
@@ -1087,7 +1157,7 @@ fn decode_operation_result(outcome: Option<Value>) -> Result<Option<OperationRes
 /// An opaque adapter error is classified as requiring reconciliation by the
 /// port contract; it must never be presented as a rejection that invites a
 /// caller to repeat an effect that may already have happened.
-fn runtime_rejection(error: &impl raep_ports::AdapterError) -> Option<OperationResult> {
+pub(crate) fn runtime_rejection(error: &impl raep_ports::AdapterError) -> Option<OperationResult> {
     let (code, retryable) = match error.recovery() {
         raep_ports::Recovery::Reconcile => return None,
         raep_ports::Recovery::Retry => ("RUNTIME_UNAVAILABLE", true),
