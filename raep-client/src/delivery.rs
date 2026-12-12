@@ -45,6 +45,56 @@ pub enum ClientError {
     /// from a snapshot instead of reusing a generation.
     #[error("the stream generation counter is exhausted")]
     GenerationExhausted,
+    /// The application attempted to confirm a sequence not yet received.
+    #[error("cannot confirm sequence {requested}; received cursor is {received}")]
+    ConfirmationAhead {
+        /// Sequence requested by the application.
+        requested: u64,
+        /// Last contiguous sequence received.
+        received: u64,
+    },
+    /// The application attempted to confirm past an unconfirmed sequence.
+    #[error("cannot confirm sequence {requested}; next contiguous confirmation is {expected}")]
+    ConfirmationGap {
+        /// Sequence requested by the application.
+        requested: u64,
+        /// Next sequence that can be confirmed.
+        expected: u64,
+    },
+    /// The application tried to confirm a frame that was not delivered.
+    #[error("the sequence is not pending application confirmation")]
+    NotPendingConfirmation,
+    /// An ACK omitted its unsigned `last_seq` or stable `consumer_id`.
+    #[error("ACK requires an unsigned last_seq and a nonempty consumer_id")]
+    InvalidAcknowledgement,
+    /// An ACK tried to advance past the application-confirmed cursor.
+    #[error("cannot acknowledge sequence {requested}; confirmed cursor is {confirmed}")]
+    AcknowledgementAhead {
+        /// Sequence requested by the ACK.
+        requested: u64,
+        /// Last application-confirmed sequence.
+        confirmed: u64,
+    },
+    /// The client must process or confirm pending events before receiving more.
+    #[error("the application confirmation window is full")]
+    ConfirmationBackpressure,
+    /// A snapshot attempted to move the sequence cursor backwards.
+    #[error("snapshot cursor {requested} is older than confirmed cursor {confirmed}")]
+    CursorRegression {
+        /// Sequence represented by the supplied snapshot.
+        requested: u64,
+        /// Current application-confirmed sequence.
+        confirmed: u64,
+    },
+    /// A connection is shut down or not ready for I/O.
+    #[error("the client has no open carrier")]
+    NotConnected,
+    /// The client was permanently shut down and cannot reconnect.
+    #[error("the client has been shut down")]
+    Shutdown,
+    /// A typed wire payload could not be encoded as JSON.
+    #[error("wire payload serialization failed: {0}")]
+    Serialization(String),
     /// Every correlation slot is occupied by an unanswered request.
     #[error("all {capacity} pending request slots are in use")]
     CorrelationFull {
@@ -82,20 +132,29 @@ pub enum Delivery {
     Unsequenced,
     /// The stream has a hole; resume from the returned cursor.
     Gap {
-        /// Last coherently held sequence.
+        /// Last application-confirmed sequence.
         resume_from: u64,
         /// The sequence that arrived.
         next: u64,
     },
+    /// The server reported that the requested replay range has expired.
+    /// The application must rebuild from an authoritative snapshot.
+    ReplayExpired {
+        /// Last application-confirmed sequence to use for recovery.
+        resume_from: u64,
+    },
 }
 
-/// Bounded client-side deduplication and ordering state for one stream.
+/// Bounded client-side receive, application-confirmation and deduplication
+/// state for one stream.
 #[derive(Clone, Debug)]
 pub struct StreamTracker {
     generation: u64,
-    last: u64,
+    received: u64,
+    confirmed: u64,
     seen: BTreeMap<u64, u64>,
     order: VecDeque<u64>,
+    pending: VecDeque<u64>,
     capacity: usize,
 }
 
@@ -112,9 +171,11 @@ impl StreamTracker {
         }
         Ok(Self {
             generation: 0,
-            last,
+            received: last,
+            confirmed: last,
             seen: BTreeMap::new(),
             order: VecDeque::new(),
+            pending: VecDeque::new(),
             capacity,
         })
     }
@@ -142,21 +203,25 @@ impl StreamTracker {
             return Ok(Delivery::Unsequenced);
         };
         let digest = content_digest(frame);
-        if sequence <= self.last {
+        if sequence <= self.received {
             return match self.seen.get(&sequence) {
                 Some(seen) if *seen == digest => Ok(Delivery::Duplicate { sequence }),
                 Some(_) => Err(ClientError::ConflictingDuplicate { sequence }),
                 None => Ok(Delivery::Expired { sequence }),
             };
         }
-        let expected = self.last.checked_add(1);
+        let expected = self.received.checked_add(1);
         if expected != Some(sequence) {
             return Ok(Delivery::Gap {
-                resume_from: self.last,
+                resume_from: self.confirmed,
                 next: sequence,
             });
         }
-        self.last = sequence;
+        if self.pending.len() >= self.capacity {
+            return Err(ClientError::ConfirmationBackpressure);
+        }
+        self.received = sequence;
+        self.pending.push_back(sequence);
         self.remember(sequence, digest);
         Ok(Delivery::Deliver { sequence })
     }
@@ -172,9 +237,63 @@ impl StreamTracker {
         }
     }
 
-    /// Returns the last coherently delivered sequence, the resume cursor.
+    /// Confirms that the application has applied `sequence`.
+    ///
+    /// Only the next contiguous received sequence may be confirmed. Repeating
+    /// an already confirmed value is idempotent. This cursor is the one safe
+    /// to acknowledge to a server or include in a reconnect request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError::ConfirmationAhead`] for a sequence not received,
+    /// [`ClientError::ConfirmationGap`] when an earlier delivery remains
+    /// unconfirmed, or [`ClientError::NotPendingConfirmation`] for a sequence
+    /// that was not offered to the application.
+    pub fn confirm(&mut self, sequence: u64) -> Result<(), ClientError> {
+        if sequence <= self.confirmed {
+            return Ok(());
+        }
+        if sequence > self.received {
+            return Err(ClientError::ConfirmationAhead {
+                requested: sequence,
+                received: self.received,
+            });
+        }
+        let expected = self
+            .confirmed
+            .checked_add(1)
+            .ok_or(ClientError::ConfirmationAhead {
+                requested: sequence,
+                received: self.received,
+            })?;
+        if sequence != expected {
+            return Err(ClientError::ConfirmationGap {
+                requested: sequence,
+                expected,
+            });
+        }
+        if self.pending.front().copied() != Some(sequence) {
+            return Err(ClientError::NotPendingConfirmation);
+        }
+        self.pending.pop_front();
+        self.confirmed = sequence;
+        Ok(())
+    }
+
+    /// Returns the last contiguous sequence received from the carrier.
+    pub fn received_cursor(&self) -> u64 {
+        self.received
+    }
+
+    /// Returns the last contiguous sequence applied and confirmed by the
+    /// application. Use this for ACK and reconnect.
     pub fn cursor(&self) -> u64 {
-        self.last
+        self.confirmed
+    }
+
+    /// Returns the last application-confirmed sequence.
+    pub fn confirmed_cursor(&self) -> u64 {
+        self.confirmed
     }
 
     /// Returns the stream generation.
@@ -184,8 +303,9 @@ impl StreamTracker {
 
     /// Starts a new stream generation after a server restart or replacement.
     ///
-    /// The cursor is kept: the next frame must continue the sequence or the
-    /// client detects a gap and reloads.
+    /// Unconfirmed deliveries are discarded and the cursor returns to the
+    /// application-confirmed sequence. The next frame must continue after it
+    /// or the client detects a gap and reloads.
     ///
     /// # Errors
     ///
@@ -197,7 +317,38 @@ impl StreamTracker {
             .ok_or(ClientError::GenerationExhausted)?;
         self.seen.clear();
         self.order.clear();
+        self.pending.clear();
+        self.received = self.confirmed;
         Ok(())
+    }
+
+    /// Drops unconfirmed deliveries after an explicit replay discontinuity.
+    /// The application-confirmed cursor remains authoritative.
+    pub fn mark_discontinuity(&mut self) {
+        self.received = self.confirmed;
+        self.pending.clear();
+    }
+
+    /// Rebuilds the client projection from an application-applied snapshot.
+    /// The snapshot sequence becomes both the received and confirmed cursor.
+    pub fn rebuild_at(&mut self, sequence: u64) -> Result<(), ClientError> {
+        if sequence < self.confirmed {
+            return Err(ClientError::CursorRegression {
+                confirmed: self.confirmed,
+                requested: sequence,
+            });
+        }
+        self.received = sequence;
+        self.confirmed = sequence;
+        self.pending.clear();
+        self.seen.clear();
+        self.order.clear();
+        Ok(())
+    }
+
+    /// Returns how many received sequences await application confirmation.
+    pub fn pending_confirmations(&self) -> usize {
+        self.pending.len()
     }
 
     /// Returns how many sequences are remembered for deduplication.
@@ -240,7 +391,7 @@ impl StreamTracker {
     /// Builds the resume request for a reconnect.
     pub fn resume_request(&self) -> ResumeRequest {
         ResumeRequest {
-            from_sequence: self.last,
+            from_sequence: self.confirmed,
             generation: self.generation,
         }
     }

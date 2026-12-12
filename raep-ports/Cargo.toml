@@ -7,6 +7,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+raep-core = { path = "../raep-core" }
 raep-domain = { path = "../raep-domain" }
 raep-types = { path = "../raep-types" }
 serde_json.workspace = true

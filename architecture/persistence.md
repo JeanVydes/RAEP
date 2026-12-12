@@ -28,6 +28,10 @@ an opaque reference never reveals its backing store.
   bounded projection of it.
 - `raep-memory` is deterministic but explicitly not durable: it is for tests
   and local development, and never presented as durable storage.
+- `raep-sqlite` is an opt-in partial deployment adapter for `JournalStore` and
+  `OwnershipPort`. It persists journal replay and fencing state only; it does
+  not make session lifecycle or runtime execution durable. See
+  `docs/implementation/sqlite-adapter.md` for its exact limits.
 - Retention and purge are explicit: a closed session's data is deleted when
   the retention policy says so, and a purge is honored by every adapter.
 - A storage failure is reported as a storage failure: never as an empty

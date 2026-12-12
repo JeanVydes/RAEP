@@ -55,6 +55,44 @@ held across an await - is verified structurally
 (`raep-http/tests/security.rs::sessions_do_not_share_a_lock`) and by code
 review, not by these numbers.
 
+## Durable journal workload
+
+`durable_journal_delivery` exercises `raep-sqlite::SqliteStore` with the
+production `JournalStore` append and replay methods. It uses an on-disk WAL
+database, `synchronous=FULL`, a two-thread Tokio runtime, and the same single
+SQLite worker/serialized handle used by the durable adapter. The cold-replay
+case reads 5,000 retained events in bounded pages concurrently for 1, 4 and 16
+observers. Its measured tuple also records total rows and page reads; each
+observer should read 5,000 rows in 21 pages (20 full/partial pages plus the
+empty high-water check). The mixed cases commit four individual events per
+iteration across 1, 8 or 32 sessions, with half of the writes directed to one
+hot session and the rest spread over lower-rate sessions; 1, 4 or 16 observers
+then read the hot stream and assigned lower-rate streams. The intentionally
+small iteration keeps this FULL-sync workload practical while preserving
+per-append durability cost. Page and row counts are included in the benchmark
+result to expose read amplification as the observer count grows. Separate
+encode/decode cases serialize or parse 5,000 representative envelopes in
+memory, while `integrated_live_wake` calls the production `SessionHandle`
+durable publish path after 1, 4 or 16 observers have armed their event waits.
+It counts successful deliveries and includes journal serialization, commit,
+projection update and observer wakeup in the measured publication.
+
+These are durable adapter costs, not a whole network-carrier benchmark. Live
+HTTP/WebSocket observers consume the bounded in-process session projection;
+SQLite reads occur on initial journal recovery and pending-execution
+reconciliation. This workload measures the backing journal's cold recovery,
+per-observer read cost and contention with mixed session writes. Run only this
+group with:
+
+```bash
+cargo bench -p raep-benches --bench delivery -- durable_journal_delivery
+```
+
+No performance conclusion is valid until the resulting Criterion estimates,
+raw data, hardware, OS and Rust toolchain are recorded together. The durable
+results are intentionally kept separate from the older in-memory measurements
+above.
+
 ## Interpreting
 
 - These are protocol mechanism costs, not agent inference performance.

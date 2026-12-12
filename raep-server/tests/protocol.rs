@@ -96,7 +96,7 @@ fn acknowledgements_use_the_attachment_consumer_not_frame_ids() {
     let alice = caller("alice");
     let attachment = AttachmentId::new("consumer-alice").unwrap();
     let mut attach = envelope(StandardFrameType::SessionAttach, "session-ack");
-    attach.payload = json!({"mode":"observer"});
+    attach.payload = json!({"agent_id":"demo","mode":"observer"});
     let attached = dispatch(
         &server,
         Request {

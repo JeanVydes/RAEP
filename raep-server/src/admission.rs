@@ -148,6 +148,12 @@ impl AdmissionPipeline {
             .map_err(|error| ServerError::InvalidFrame(error.to_string()))
     }
 
+    /// Marks a reserved operation indeterminate after its caller cannot
+    /// establish a terminal result.
+    pub fn abandon(&mut self, reservation: Reservation) {
+        self.registry.abandon(reservation);
+    }
+
     /// Drops settled outcomes older than a timestamp.
     pub fn expire(&mut self, before: i64) {
         self.registry.expire(before);

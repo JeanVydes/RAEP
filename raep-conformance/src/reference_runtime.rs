@@ -66,7 +66,6 @@ struct ReferenceState {
     sessions: BTreeMap<String, Vec<raep_types::PageItem>>,
     session_creations: BTreeMap<String, (String, String, EntityId)>,
     executions: BTreeMap<String, Vec<ScriptedStep>>,
-    positions: BTreeMap<String, usize>,
     configuration: BTreeMap<String, Value>,
     configuration_revision: BTreeMap<String, u64>,
     deferred_configuration: BTreeMap<String, Value>,
@@ -235,7 +234,6 @@ impl ExecutionControl for ReferenceRuntime {
             let execution =
                 ExecutionId::new(id.clone()).map_err(|_| ReferenceFailure::Exhausted)?;
             state.executions.insert(id.clone(), default_script());
-            state.positions.insert(id.clone(), 0);
             let prompt = input.prompt.unwrap_or_default();
             let item = raep_types::PageItem {
                 id: state.allocate("item")?,
@@ -268,11 +266,11 @@ impl ExecutionControl for ReferenceRuntime {
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
         Box::pin(async move {
             let mut state = self.lock_state();
-            state.executions.insert(
-                execution.as_str().to_owned(),
-                vec![ScriptedStep::Settled("cancelled".to_owned())],
-            );
-            state.positions.insert(execution.as_str().to_owned(), 0);
+            state
+                .executions
+                .entry(execution.as_str().to_owned())
+                .or_default()
+                .push(ScriptedStep::Settled("cancelled".to_owned()));
             Ok(())
         })
     }
@@ -284,20 +282,27 @@ impl ExecutionObservationPort for ReferenceRuntime {
     fn next<'a>(
         &'a self,
         execution: &'a ExecutionId,
-    ) -> BoxFuture<'a, Result<Option<ExecutionObservation>, Self::Error>> {
+        after_cursor: u64,
+    ) -> raep_ports::ExecutionObservationFuture<'a, Self::Error> {
         Box::pin(async move {
-            let mut state = self.lock_state();
+            let state = self.lock_state();
             let key = execution.as_str().to_owned();
-            let position = state.positions.get(&key).copied().unwrap_or(0);
+            let position =
+                usize::try_from(after_cursor).map_err(|_| ReferenceFailure::Exhausted)?;
             let step = state
                 .executions
                 .get(&key)
                 .and_then(|steps| steps.get(position))
                 .cloned();
-            let next = position.checked_add(1).ok_or(ReferenceFailure::Exhausted)?;
-            let index = u64::try_from(position).map_err(|_| ReferenceFailure::Exhausted)?;
-            state.positions.insert(key.clone(), next);
-            Ok(step.map(|step| project(step, index)))
+            let cursor = after_cursor
+                .checked_add(1)
+                .ok_or(ReferenceFailure::Exhausted)?;
+            Ok(step.map(|step| {
+                (
+                    cursor,
+                    project(step, u64::try_from(position).unwrap_or(u64::MAX)),
+                )
+            }))
         })
     }
 }

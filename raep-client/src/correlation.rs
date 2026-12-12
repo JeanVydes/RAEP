@@ -119,4 +119,10 @@ impl Correlation {
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty()
     }
+
+    /// Removes and returns every unanswered request when a carrier is
+    /// replaced. Their outcomes are unknown and must be reconciled explicitly.
+    pub fn drain(&mut self) -> Vec<FrameId> {
+        std::mem::take(&mut self.pending).into_iter().collect()
+    }
 }

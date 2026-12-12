@@ -109,6 +109,7 @@ pub struct Fixture {
     admission: AdmissionPipeline,
     runtime: Runtime,
     last_execution: Option<raep_ports::ExecutionId>,
+    observation_cursor: u64,
     last_reservation: Option<raep_core::Reservation>,
     observed: Option<ExecutionObservation>,
     history_items: usize,
@@ -137,6 +138,7 @@ impl Fixture {
                 inner: ReferenceRuntime::new(),
             },
             last_execution: None,
+            observation_cursor: 0,
             last_reservation: None,
             observed: None,
             history_items: 0,
@@ -263,14 +265,27 @@ pub fn run(scenario: &Scenario) -> Result<ScenarioResult, String> {
                 )
                 .map_err(|error| error.to_string())?;
                 fixture.last_execution = Some(execution);
+                fixture.observation_cursor = 0;
             }
             Step::Observe => {
                 let execution = fixture
                     .last_execution
                     .clone()
                     .ok_or_else(|| "no execution".to_owned())?;
-                fixture.observed = futures_lite_block_on(fixture.runtime.inner.next(&execution))
-                    .map_err(|error| error.to_string())?;
+                match futures_lite_block_on(
+                    fixture
+                        .runtime
+                        .inner
+                        .next(&execution, fixture.observation_cursor),
+                )
+                .map_err(|error| error.to_string())?
+                {
+                    Some((cursor, observation)) => {
+                        fixture.observation_cursor = cursor;
+                        fixture.observed = Some(observation);
+                    }
+                    None => fixture.observed = None,
+                }
             }
             Step::AdmitExtension(name) => {
                 let mut frame = fixture.retried_frame.clone();

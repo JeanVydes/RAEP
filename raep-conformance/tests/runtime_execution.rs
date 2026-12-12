@@ -12,6 +12,10 @@ use raep_server::runtime::{Absent, RuntimeCapabilities};
 use raep_server::{ProtocolServer, ServerConfig};
 use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType, UserInput};
 use serde_json::json;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 
 fn caller() -> Authenticated {
     Authenticated {
@@ -28,6 +32,7 @@ fn frame(kind: StandardFrameType, session: &str, id: &str) -> Envelope<serde_jso
     let payload = match &kind {
         StandardFrameType::SessionAttach => json!({"agent_id": "demo", "mode": "controller"}),
         StandardFrameType::UserInput => json!({"prompt": "hello"}),
+        StandardFrameType::CancelTurn => json!({"reason": "test cancellation"}),
         _ => json!({}),
     };
     let mut frame = Envelope::new(FrameType::Standard(kind), payload, 1);
@@ -131,6 +136,275 @@ fn an_exposed_runtime_executes_the_admitted_input() {
             assert!(!items.is_empty(), "the runtime recorded the input");
         }
         other => panic!("expected a page, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_settled_cancel_retry_replays_before_turn_mapping_lookup() {
+    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
+    let mut handle = server.session("session-1").unwrap();
+    let mut runtime = runtime();
+    let caller = caller();
+    let attach = frame(StandardFrameType::SessionAttach, "session-1", "attach-1");
+    block_on(
+        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            &raep_types::OperationCatalog::new(1),
+            Request {
+                frame: &attach,
+                caller: &caller,
+                attachment: None,
+                attachment_generation: None,
+                mode: Some(AttachMode::Controller),
+                now_millis: 1,
+            },
+            None,
+        ),
+    )
+    .unwrap();
+
+    let attachment = controller_attachment();
+    let input = frame(StandardFrameType::UserInput, "session-1", "input-cancel");
+    let accepted = block_on(handle.dispatch(
+        &raep_types::OperationCatalog::new(1),
+        Request {
+            frame: &input,
+            caller: &caller,
+            attachment: Some(&attachment),
+            attachment_generation: Some(1),
+            mode: Some(AttachMode::Controller),
+            now_millis: 2,
+        },
+        Some(Runtime::new(&mut runtime)),
+    ))
+    .unwrap();
+    let Outcome::Executed {
+        outcome: raep_types::OperationResult::UserInputAccepted { execution_id, .. },
+    } = accepted
+    else {
+        panic!("input was accepted");
+    };
+
+    let cancel = frame(StandardFrameType::CancelTurn, "session-1", "cancel-exact");
+    let request = || Request {
+        frame: &cancel,
+        caller: &caller,
+        attachment: Some(&attachment),
+        attachment_generation: Some(1),
+        mode: Some(AttachMode::Controller),
+        now_millis: 3,
+    };
+    let cancelled = block_on(handle.dispatch(
+        &raep_types::OperationCatalog::new(1),
+        request(),
+        Some(Runtime::new(&mut runtime)),
+    ))
+    .unwrap();
+    assert!(matches!(
+        cancelled,
+        Outcome::Executed {
+            outcome: raep_types::OperationResult::CancellationRequested { .. }
+        }
+    ));
+
+    let execution = ExecutionId::new(execution_id).unwrap();
+    assert!(handle.lock().finish_execution_mapping("turn-1", &execution));
+    let replay = block_on(handle.dispatch(
+        &raep_types::OperationCatalog::new(1),
+        request(),
+        Some(Runtime::new(&mut runtime)),
+    ))
+    .unwrap();
+    assert!(matches!(
+        replay,
+        Outcome::Replayed {
+            outcome: Some(raep_types::OperationResult::CancellationRequested { .. })
+        }
+    ));
+}
+
+#[derive(Clone)]
+struct JoinedExecution {
+    submissions: Arc<AtomicUsize>,
+    ready: Arc<tokio::sync::Notify>,
+}
+
+impl raep_ports::ExecutionControl for JoinedExecution {
+    type Error = raep_ports::RuntimeError;
+
+    fn submit<'a>(
+        &'a self,
+        _session: &'a raep_domain::EntityId,
+        _input: UserInput,
+    ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
+        self.submissions.fetch_add(1, Ordering::SeqCst);
+        self.ready.notify_waiters();
+        Box::pin(async {
+            ExecutionId::new("joined-execution").map_err(|error| raep_ports::RuntimeError::Failed {
+                message: error.to_string(),
+                retryable: false,
+            })
+        })
+    }
+
+    fn steer<'a>(
+        &'a self,
+        _execution: &'a ExecutionId,
+        _input: UserInput,
+    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        Box::pin(async { Err(raep_ports::RuntimeError::Unsupported) })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        _execution: &'a ExecutionId,
+        _request: raep_types::CancelTurn,
+    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        Box::pin(async { Err(raep_ports::RuntimeError::Unsupported) })
+    }
+}
+
+impl raep_ports::ExecutionObservationPort for JoinedExecution {
+    type Error = raep_ports::RuntimeError;
+
+    fn next<'a>(
+        &'a self,
+        _execution: &'a ExecutionId,
+        after_cursor: u64,
+    ) -> raep_ports::ExecutionObservationFuture<'a, Self::Error> {
+        Box::pin(async move {
+            if after_cursor == 0 {
+                loop {
+                    let ready = self.ready.notified();
+                    tokio::pin!(ready);
+                    ready.as_mut().enable();
+                    if self.submissions.load(Ordering::SeqCst) >= 2 {
+                        break;
+                    }
+                    ready.await;
+                }
+                return Ok(Some((
+                    1,
+                    raep_ports::ExecutionObservation::Lifecycle(
+                        raep_types::ExecutionLifecycle::Active,
+                    ),
+                )));
+            }
+            if after_cursor == 1 {
+                return Ok(Some((
+                    2,
+                    raep_ports::ExecutionObservation::Settled(
+                        raep_types::ExecutionOutcome::Completed {
+                            stop_reason: Some("joined work completed".to_owned()),
+                        },
+                    ),
+                )));
+            }
+            Ok(None)
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn joined_execution_turns_observe_independent_replayable_cursors() {
+    use raep_server::CarrierProtocolServer;
+
+    let reference = ReferenceRuntime::new();
+    raep_ports::SessionAccess::create(&reference, "demo", "join-seed", "join-fingerprint")
+        .await
+        .unwrap();
+    let joined = JoinedExecution {
+        submissions: Arc::new(AtomicUsize::new(0)),
+        ready: Arc::new(tokio::sync::Notify::new()),
+    };
+    let capabilities = RuntimeCapabilities::<
+        ReferenceRuntime,
+        JoinedExecution,
+        JoinedExecution,
+        Absent,
+        Absent,
+        Absent,
+    >::shared(
+        Some(reference),
+        Some(joined.clone()),
+        Some(joined),
+        None,
+        None,
+        None,
+        None,
+    );
+    let server = ProtocolServer::with_runtime(ServerConfig::default(), capabilities).unwrap();
+    let mut handle = server.open_session("session-1").await.unwrap();
+    let caller = caller();
+    let attachment = controller_attachment();
+    let attach = frame(StandardFrameType::SessionAttach, "session-1", "attach-1");
+    let attached = server
+        .dispatch(
+            &mut handle,
+            Request {
+                frame: &attach,
+                caller: &caller,
+                attachment: None,
+                attachment_generation: None,
+                mode: Some(AttachMode::Controller),
+                now_millis: 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(attached, Outcome::Attached { .. }));
+
+    for (id, turn) in [("join-input-1", "turn-1"), ("join-input-2", "turn-2")] {
+        let mut input = frame(StandardFrameType::UserInput, "session-1", id);
+        input.turn_id = Some(raep_types::TurnId::new(turn).unwrap());
+        let outcome = server
+            .dispatch(
+                &mut handle,
+                Request {
+                    frame: &input,
+                    caller: &caller,
+                    attachment: Some(&attachment),
+                    attachment_generation: Some(1),
+                    mode: Some(AttachMode::Controller),
+                    now_millis: 2,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(outcome, Outcome::Executed { .. }));
+    }
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if handle.lock().delivery().high_water() >= 6 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both joined turns receive both observations");
+    let observations: Vec<_> = handle
+        .events_after(0, 8, 16_384)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == FrameType::Standard(StandardFrameType::ExecutionObservation))
+        .collect();
+    assert_eq!(observations.len(), 4);
+    for turn in ["turn-1", "turn-2"] {
+        let matching: Vec<_> = observations
+            .iter()
+            .filter(|event| {
+                event
+                    .turn_id
+                    .as_ref()
+                    .is_some_and(|value| value.as_str() == turn)
+            })
+            .collect();
+        assert_eq!(matching.len(), 2, "both events belong to {turn}");
+        assert_eq!(matching[0].payload["observation"]["kind"], "lifecycle");
+        assert_eq!(matching[1].payload["observation"]["kind"], "settled");
     }
 }
 
@@ -318,6 +592,23 @@ fn an_unregistered_extension_is_unsupported_but_a_registered_one_is_checked() {
     let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
     let mut handle = server.session("session-1").unwrap();
     let caller = caller();
+    let attach_frame = frame(StandardFrameType::SessionAttach, "session-1", "attach-1");
+    block_on(
+        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
+            &raep_types::OperationCatalog::new(1),
+            Request {
+                frame: &attach_frame,
+                caller: &caller,
+                attachment: None,
+                attachment_generation: None,
+                mode: Some(AttachMode::Controller),
+                now_millis: 1,
+            },
+            None,
+        ),
+    )
+    .unwrap();
+    let attachment = controller_attachment();
     let mut extension = frame(StandardFrameType::SessionAttach, "session-1", "ext-1");
     extension.kind = FrameType::Extension("acme.echo".to_owned());
     extension.payload = json!({});
@@ -329,9 +620,9 @@ fn an_unregistered_extension_is_unsupported_but_a_registered_one_is_checked() {
             Request {
                 frame: &extension,
                 caller: &caller,
-                attachment: None,
-                attachment_generation: None,
-                mode: None,
+                attachment: Some(&attachment),
+                attachment_generation: Some(1),
+                mode: Some(AttachMode::Controller),
                 now_millis: 1,
             },
             None,
@@ -369,9 +660,9 @@ fn an_unregistered_extension_is_unsupported_but_a_registered_one_is_checked() {
             Request {
                 frame: &extension,
                 caller: &caller,
-                attachment: None,
-                attachment_generation: None,
-                mode: None,
+                attachment: Some(&attachment),
+                attachment_generation: Some(1),
+                mode: Some(AttachMode::Controller),
                 now_millis: 1,
             },
             None,
@@ -389,9 +680,9 @@ fn an_unregistered_extension_is_unsupported_but_a_registered_one_is_checked() {
             Request {
                 frame: &extension,
                 caller: &caller,
-                attachment: None,
-                attachment_generation: None,
-                mode: None,
+                attachment: Some(&attachment),
+                attachment_generation: Some(1),
+                mode: Some(AttachMode::Controller),
                 now_millis: 1,
             },
             None,

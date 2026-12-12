@@ -135,7 +135,7 @@ where
     );
     let attachment_binding = match attachment_binding(&headers, !is_attach) {
         Ok(binding) => binding,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let attachment = attachment_binding.as_ref().map(|(id, _)| id);
     let attachment_generation = attachment_binding
@@ -157,6 +157,7 @@ where
                         mode: None,
                         now_millis,
                     },
+                    None,
                 )
                 .await
         }
@@ -199,7 +200,7 @@ where
 pub(crate) fn attachment_binding(
     headers: &HeaderMap,
     required: bool,
-) -> Result<Option<(AttachmentId, u64)>, Response> {
+) -> Result<Option<(AttachmentId, u64)>, Box<Response>> {
     let id = headers.get("x-raep-attachment-id");
     let generation = headers.get("x-raep-attachment-generation");
     match (id, generation) {
@@ -210,11 +211,11 @@ pub(crate) fn attachment_binding(
                 .ok()
                 .and_then(|value| AttachmentId::new(value.to_owned()).ok())
                 .ok_or_else(|| {
-                    error_response(
+                    Box::new(error_response(
                         StatusCode::BAD_REQUEST,
                         "INVALID_FRAME",
                         "X-RAEP-Attachment-ID is invalid",
-                    )
+                    ))
                 })?;
             let generation = generation
                 .to_str()
@@ -222,19 +223,19 @@ pub(crate) fn attachment_binding(
                 .and_then(|value| value.parse::<u64>().ok())
                 .filter(|value| *value > 0)
                 .ok_or_else(|| {
-                    error_response(
+                    Box::new(error_response(
                         StatusCode::BAD_REQUEST,
                         "INVALID_FRAME",
                         "X-RAEP-Attachment-Generation is invalid",
-                    )
+                    ))
                 })?;
             Ok(Some((id, generation)))
         }
-        _ => Err(error_response(
+        _ => Err(Box::new(error_response(
             StatusCode::BAD_REQUEST,
             "ATTACHMENT_REQUIRED",
             "commands require both X-RAEP-Attachment-ID and X-RAEP-Attachment-Generation",
-        )),
+        ))),
     }
 }
 
@@ -407,7 +408,7 @@ pub fn server_error_response(error: &ServerError) -> Response {
         ServerError::UnsupportedOperation(_) => StatusCode::UNPROCESSABLE_ENTITY,
         ServerError::IdempotencyConflict => StatusCode::CONFLICT,
         ServerError::OperationInFlight => StatusCode::CONFLICT,
-        ServerError::NotAccepting => StatusCode::SERVICE_UNAVAILABLE,
+        ServerError::NotAccepting | ServerError::Journal(_) => StatusCode::SERVICE_UNAVAILABLE,
         ServerError::SessionNotFound => StatusCode::NOT_FOUND,
         ServerError::SessionLimit { .. } => StatusCode::SERVICE_UNAVAILABLE,
         ServerError::CapabilityRequired(_) => StatusCode::PRECONDITION_FAILED,

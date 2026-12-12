@@ -26,9 +26,11 @@ use raep_server::{
 use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType};
 use serde_json::Value;
 use std::{collections::VecDeque, convert::Infallible, sync::Arc, time::Duration};
-use tokio::time::{Instant, Interval};
+use tokio::time::Instant;
 
 const AUTHORIZATION_RECHECK: Duration = Duration::from_secs(15);
+const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(5);
+const SSE_EVENT_BATCH_ITEMS: usize = 32;
 
 /// Opens the event stream for a session and resumes from `Last-Event-ID`.
 pub async fn events<A, U>(
@@ -124,6 +126,7 @@ where
                 mode: Some(AttachMode::Observer),
                 now_millis: now,
             },
+            None,
         )
         .await;
     let generation = match attached {
@@ -143,17 +146,20 @@ where
         generation,
     };
 
-    let replay =
-        match handle.events_after(last_seen, state.event_batch_limit(), MAX_REPLAY_BATCH_BYTES) {
-            Ok(events) => events,
-            Err(raep_core::DeliveryError::CursorInFuture { .. }) => {
-                return bad_cursor("Last-Event-ID is ahead of this session's event stream")
-            }
-            Err(raep_core::DeliveryError::ReplayTruncated { .. }) => {
-                vec![recovery_required(&session_id)]
-            }
-            Err(_) => return bad_cursor("Last-Event-ID cannot be replayed"),
-        };
+    let replay = match handle.events_after(
+        last_seen,
+        state.event_batch_limit().min(SSE_EVENT_BATCH_ITEMS),
+        MAX_REPLAY_BATCH_BYTES,
+    ) {
+        Ok(events) => events,
+        Err(raep_core::DeliveryError::CursorInFuture { .. }) => {
+            return bad_cursor("Last-Event-ID is ahead of this session's event stream")
+        }
+        Err(raep_core::DeliveryError::ReplayTruncated { .. }) => {
+            vec![recovery_required(&session_id)]
+        }
+        Err(_) => return bad_cursor("Last-Event-ID cannot be replayed"),
+    };
     let truncated = replay.first().is_some_and(|frame| {
         frame.seq.is_none() && error_code(frame) == Some("REPLAY_UNAVAILABLE")
     });
@@ -166,28 +172,34 @@ where
         let remaining = expires.saturating_sub(identity_now()).max(0) as u64;
         Instant::now() + Duration::from_millis(remaining)
     });
-    let mut authorization_checks = tokio::time::interval_at(
-        Instant::now() + AUTHORIZATION_RECHECK,
-        AUTHORIZATION_RECHECK,
-    );
-    authorization_checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let stream_state = StreamState {
         state,
         identity,
         scope,
         session_id,
         handle,
-        attachment_id,
+        attachment_id: attachment_id.clone(),
         attachment_generation: generation,
         seen: last_seen,
         pending,
         _subscription: subscription,
         terminal: truncated,
-        authorization_checks,
+        next_authorization_check: Instant::now() + AUTHORIZATION_RECHECK,
         expires_at,
     };
     let stream = futures_util::stream::unfold(stream_state, |mut current| async move {
         loop {
+            if !current.terminal
+                && (current.identity.is_expired(identity_now())
+                    || Instant::now() >= current.next_authorization_check)
+            {
+                current.next_authorization_check = Instant::now() + AUTHORIZATION_RECHECK;
+                if let Some(error) = revalidate(&current).await {
+                    current.pending.clear();
+                    current.pending.push_back(error);
+                    current.terminal = true;
+                }
+            }
             if let Some(frame) = current.pending.pop_front() {
                 if let Some(sequence) = frame.seq {
                     current.seen = sequence;
@@ -200,7 +212,7 @@ where
 
             let next = current.handle.wait_for_events_after(
                 current.seen,
-                current.state.event_batch_limit(),
+                current.state.event_batch_limit().min(SSE_EVENT_BATCH_ITEMS),
                 MAX_REPLAY_BATCH_BYTES,
             );
             tokio::pin!(next);
@@ -212,35 +224,16 @@ where
                         current.terminal = true;
                     }
                 },
-                _ = current.authorization_checks.tick() => {
-                    if current.identity.is_expired(identity_now()) {
-                        current.pending.push_back(error_frame(&current.session_id, "UNAUTHENTICATED", "the credential expired"));
+                _ = tokio::time::sleep_until(current.next_authorization_check) => {
+                    current.next_authorization_check = Instant::now() + AUTHORIZATION_RECHECK;
+                    if let Some(error) = revalidate(&current).await {
+                        current.pending.clear();
+                        current.pending.push_back(error);
                         current.terminal = true;
-                        continue;
-                    }
-                    let attachment_is_current = current.handle.lock().attachments().generation_for(
-                        &current.attachment_id,
-                        &current.identity.subject(),
-                        &AttachMode::Observer,
-                    ) == Some(current.attachment_generation);
-                    if !attachment_is_current {
-                        current.pending.push_back(error_frame(&current.session_id, "FORBIDDEN", "the attachment generation was revoked"));
-                        current.terminal = true;
-                        continue;
-                    }
-                    match current.state.authorizer().authorize(&current.identity.subject(), &current.scope).await {
-                        Ok(raep_ports::Authorization::Allowed) => continue,
-                        Ok(raep_ports::Authorization::Denied { reason }) => {
-                            current.pending.push_back(error_frame(&current.session_id, "FORBIDDEN", &reason));
-                            current.terminal = true;
-                        }
-                        Err(_) => {
-                            current.pending.push_back(error_frame(&current.session_id, "UNAVAILABLE", "the policy could not be evaluated"));
-                            current.terminal = true;
-                        }
                     }
                 },
                 _ = expiry_sleep(current.expires_at) => {
+                    current.pending.clear();
                     current.pending.push_back(error_frame(&current.session_id, "UNAUTHENTICATED", "the credential expired"));
                     current.terminal = true;
                 },
@@ -279,8 +272,60 @@ struct StreamState<A, U> {
     pending: VecDeque<Envelope<Value>>,
     _subscription: SubscriptionGuard,
     terminal: bool,
-    authorization_checks: Interval,
+    next_authorization_check: Instant,
     expires_at: Option<Instant>,
+}
+
+async fn revalidate<A, U>(current: &StreamState<A, U>) -> Option<Envelope<Value>>
+where
+    A: raep_ports::Authorizer,
+    U: raep_ports::Authenticator,
+{
+    if current.identity.is_expired(identity_now()) {
+        return Some(error_frame(
+            &current.session_id,
+            "UNAUTHENTICATED",
+            "the credential expired",
+        ));
+    }
+    let attachment_is_current = current.handle.lock().attachments().generation_for(
+        &current.attachment_id,
+        &current.identity.subject(),
+        &AttachMode::Observer,
+    ) == Some(current.attachment_generation);
+    if !attachment_is_current {
+        return Some(error_frame(
+            &current.session_id,
+            "FORBIDDEN",
+            "the attachment generation was revoked",
+        ));
+    }
+    let authorization = tokio::time::timeout(
+        AUTHORIZATION_TIMEOUT,
+        current
+            .state
+            .authorizer()
+            .authorize(&current.identity.subject(), &current.scope),
+    )
+    .await;
+    if current.identity.is_expired(identity_now()) {
+        return Some(error_frame(
+            &current.session_id,
+            "UNAUTHENTICATED",
+            "the credential expired",
+        ));
+    }
+    match authorization {
+        Ok(Ok(raep_ports::Authorization::Allowed)) => None,
+        Ok(Ok(raep_ports::Authorization::Denied { reason })) => {
+            Some(error_frame(&current.session_id, "FORBIDDEN", &reason))
+        }
+        Ok(Err(_)) | Err(_) => Some(error_frame(
+            &current.session_id,
+            "UNAVAILABLE",
+            "the policy could not be evaluated",
+        )),
+    }
 }
 
 struct SubscriptionGuard {

@@ -24,16 +24,22 @@ pub mod delivery;
 pub mod dispatch;
 pub mod idempotency;
 pub mod observations;
+pub mod persistence;
 pub mod runtime;
 
 use admission::AdmissionPipeline;
 use delivery::SessionDelivery;
+use futures_util::FutureExt;
 use raep_ports::BoxFuture;
 use raep_types::{Envelope, FrameType, Hello, HelloLimits, StandardFrameType, WIRE_VERSION};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::panic::AssertUnwindSafe;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Mutex, MutexGuard, PoisonError, Weak,
+};
 use thiserror::Error;
 
 /// Configuration advertised during the RAEP handshake.
@@ -139,6 +145,9 @@ pub enum ServerError {
     /// The runtime failed.
     #[error("runtime failed: {0}")]
     Runtime(String),
+    /// Durable journal publication or recovery failed.
+    #[error("durable journal failed: {0}")]
+    Journal(String),
 }
 
 impl ServerError {
@@ -162,6 +171,7 @@ impl ServerError {
             Self::Unauthenticated | Self::Expired => "UNAUTHENTICATED",
             Self::NotAuthorizedAttachment => "FORBIDDEN",
             Self::Runtime(_) => "INTERNAL",
+            Self::Journal(_) => "UNAVAILABLE",
         }
     }
 
@@ -296,6 +306,20 @@ pub struct SessionHandle {
     inner: Arc<Mutex<SessionState>>,
     delivery_notify: Arc<tokio::sync::Notify>,
     max_frame_bytes: usize,
+    journal: Option<Arc<dyn persistence::DurableSessionJournal>>,
+    publish_lock: Arc<tokio::sync::Mutex<()>>,
+    admission_order: Arc<tokio::sync::Mutex<()>>,
+    recovery_lock: Arc<tokio::sync::Mutex<()>>,
+    journal_failed: Arc<AtomicBool>,
+    journal_loaded: Arc<AtomicBool>,
+    resource_generation: u64,
+    generation_token: Arc<AtomicU64>,
+}
+
+/// Correlation identity attached to one published event.
+pub(crate) struct PublicationCorrelation {
+    pub turn_id: Option<raep_types::TurnId>,
+    pub reference: Option<raep_types::FrameId>,
 }
 
 /// Object-safe server boundary for HTTP and WebSocket carriers. It erases
@@ -312,6 +336,9 @@ pub trait CarrierProtocolServer: Send + Sync {
     fn new_session_context(&self) -> Result<SessionHandle, ServerError>;
     /// Removes an uncommitted runtime session from the protocol directory.
     fn remove_session(&self, id: &str) -> bool;
+    /// Retires a session after stopping stale publication and removing durable
+    /// journal state when a journal is installed.
+    fn retire_session<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<bool, ServerError>>;
     /// Returns the handshake payload.
     fn hello(&self, timestamp: i64) -> Result<Envelope<Value>, ServerError>;
     /// Returns server discovery metadata.
@@ -329,6 +356,7 @@ pub trait CarrierProtocolServer: Send + Sync {
         &'a self,
         session: &'a mut SessionHandle,
         request: dispatch::Request<'a>,
+        admission_barrier: Option<dispatch::AdmissionBarrier>,
     ) -> BoxFuture<'a, Result<dispatch::Outcome, ServerError>>;
     /// Reads bounded history when the deployment exposes it.
     fn history_page<'a>(
@@ -356,29 +384,98 @@ fn runtime_failure(error: impl std::fmt::Display) -> raep_ports::RuntimeError {
     }
 }
 
-fn publish_indeterminate(
+async fn publish_observation_failure(
     session: &SessionHandle,
     session_id: &str,
     execution_id: &str,
     turn_id: &str,
     reason: &str,
-) -> observations::ObservationTaskOutcome {
-    let observation =
-        raep_ports::ExecutionObservation::Settled(raep_types::ExecutionOutcome::Indeterminate {
-            reason: reason.to_owned(),
-        });
-    match session.publish_observation(
-        session_id,
-        raep_types::ExecutionObservationPayload {
-            execution_id: execution_id.to_owned(),
-            turn_id: Some(turn_id.to_owned()),
-            observation,
-        },
-        current_timestamp_millis(),
-    ) {
-        Ok(_) => observations::ObservationTaskOutcome::Indeterminate,
-        Err(_) => observations::ObservationTaskOutcome::DeliveryFailed,
+) -> bool {
+    let turn_id = match raep_types::TurnId::new(turn_id.to_owned()) {
+        Ok(turn_id) => turn_id,
+        Err(_) => return false,
+    };
+    session
+        .publish_event(
+            session_id,
+            StandardFrameType::Error,
+            json!({
+                "code": "OBSERVATION_UNAVAILABLE",
+                "message": reason,
+                "retryable": true,
+                "details": {
+                    "execution_id": execution_id,
+                    "turn_id": turn_id.as_str(),
+                    "reconciliation": "pending"
+                }
+            }),
+            Some(turn_id),
+            None,
+            current_timestamp_millis(),
+        )
+        .await
+        .is_ok()
+}
+
+async fn supervise_execution<O>(
+    observation_port: Arc<O>,
+    session: SessionHandle,
+    session_id: String,
+    execution: raep_ports::ExecutionId,
+    turn_id: String,
+) -> observations::ObservationTaskOutcome
+where
+    O: raep_ports::ExecutionObservationPort + Send + Sync + 'static,
+{
+    const MAX_ATTEMPTS: usize = 8;
+    let mut backoff = std::time::Duration::from_millis(250);
+    let mut failure_reported = false;
+    for _ in 0..MAX_ATTEMPTS {
+        let attempt = AssertUnwindSafe(follow_execution(
+            Arc::clone(&observation_port),
+            session.clone(),
+            session_id.clone(),
+            execution.clone(),
+            turn_id.clone(),
+        ))
+        .catch_unwind()
+        .await;
+        let panicked = attempt.is_err();
+        match attempt {
+            Ok(observations::ObservationTaskOutcome::Settled) => {
+                return observations::ObservationTaskOutcome::Settled;
+            }
+            Ok(observations::ObservationTaskOutcome::DeliveryFailed) => {
+                return observations::ObservationTaskOutcome::DeliveryFailed;
+            }
+            Ok(observations::ObservationTaskOutcome::Indeterminate) | Err(_) => {
+                if !failure_reported {
+                    let message = if panicked {
+                        "the execution observation task panicked"
+                    } else {
+                        "the runtime observation stream failed before a terminal result"
+                    };
+                    if !publish_observation_failure(
+                        &session,
+                        &session_id,
+                        execution.as_str(),
+                        &turn_id,
+                        message,
+                    )
+                    .await
+                    {
+                        return observations::ObservationTaskOutcome::DeliveryFailed;
+                    }
+                    failure_reported = true;
+                }
+                tokio::time::sleep(backoff).await;
+                backoff = backoff
+                    .saturating_mul(2)
+                    .min(std::time::Duration::from_secs(30));
+            }
+        }
     }
+    observations::ObservationTaskOutcome::Indeterminate
 }
 
 async fn follow_execution<O>(
@@ -392,26 +489,19 @@ where
     O: raep_ports::ExecutionObservationPort + Send + Sync + 'static,
 {
     let mut lifecycle = raep_types::ExecutionLifecycle::Admitted;
+    let mut cursor = 0u64;
     loop {
-        let observation = match observation_port.next(&execution).await {
-            Ok(Some(observation)) => observation,
+        let observation = match observation_port.next(&execution, cursor).await {
+            Ok(Some((next_cursor, observation))) if cursor.checked_add(1) == Some(next_cursor) => {
+                cursor = next_cursor;
+                observation
+            }
+            Ok(Some(_)) => return observations::ObservationTaskOutcome::Indeterminate,
             Ok(None) => {
-                return publish_indeterminate(
-                    &session,
-                    &session_id,
-                    execution.as_str(),
-                    &turn_id,
-                    "the runtime observation stream ended without a terminal result",
-                );
+                return observations::ObservationTaskOutcome::Indeterminate;
             }
             Err(_) => {
-                return publish_indeterminate(
-                    &session,
-                    &session_id,
-                    execution.as_str(),
-                    &turn_id,
-                    "the runtime observation stream failed before a terminal result",
-                );
+                return observations::ObservationTaskOutcome::Indeterminate;
             }
         };
         if let raep_ports::ExecutionObservation::Lifecycle(next) = &observation {
@@ -419,13 +509,7 @@ where
                 continue;
             }
             if !lifecycle.can_transition_to(next) {
-                return publish_indeterminate(
-                    &session,
-                    &session_id,
-                    execution.as_str(),
-                    &turn_id,
-                    "the runtime emitted an invalid execution lifecycle transition",
-                );
+                return observations::ObservationTaskOutcome::Indeterminate;
             }
             lifecycle = next.clone();
         }
@@ -437,6 +521,7 @@ where
         };
         if session
             .publish_observation(&session_id, payload, current_timestamp_millis())
+            .await
             .is_err()
         {
             return observations::ObservationTaskOutcome::DeliveryFailed;
@@ -456,6 +541,15 @@ fn current_timestamp_millis() -> i64 {
 }
 
 impl SessionHandle {
+    /// Returns the generation assigned to the current session resource.
+    pub fn resource_generation(&self) -> u64 {
+        self.resource_generation
+    }
+
+    fn resource_is_current(&self) -> bool {
+        self.generation_token.load(Ordering::Acquire) == self.resource_generation
+    }
+
     /// Locks this session only, never another.
     ///
     /// Poisoning is recovered instead of panicking: a panic in one handler must
@@ -515,7 +609,7 @@ impl SessionHandle {
     /// The observation is serialized and checked against the configured
     /// outbound frame bound before a sequence is allocated. Once appended,
     /// all carriers observe the same journaled, sequenced event.
-    pub fn publish_observation(
+    pub async fn publish_observation(
         &self,
         session_id: &str,
         payload: raep_types::ExecutionObservationPayload,
@@ -550,16 +644,104 @@ impl SessionHandle {
                 self.max_frame_bytes
             )));
         }
-        let event = self.lock().delivery_mut().emit_correlated(
+        self.publish_event(
             session_id,
             StandardFrameType::ExecutionObservation,
             payload,
             turn_id,
             None,
             timestamp,
+        )
+        .await
+    }
+
+    /// Publishes one correlated event through the durable journal, then makes
+    /// it visible to in-process replay and live subscribers.
+    pub async fn publish_event(
+        &self,
+        session_id: &str,
+        kind: StandardFrameType,
+        payload: Value,
+        turn_id: Option<raep_types::TurnId>,
+        reference: Option<raep_types::FrameId>,
+        timestamp: i64,
+    ) -> Result<Envelope<Value>, ServerError> {
+        self.publish_event_with_principal(
+            session_id,
+            kind,
+            payload,
+            PublicationCorrelation { turn_id, reference },
+            timestamp,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn publish_event_with_principal(
+        &self,
+        session_id: &str,
+        kind: StandardFrameType,
+        payload: Value,
+        correlation: PublicationCorrelation,
+        timestamp: i64,
+        operation_principal: Option<&str>,
+    ) -> Result<Envelope<Value>, ServerError> {
+        if !self.resource_is_current() {
+            return Err(ServerError::InvalidState(
+                "the session resource generation was replaced".to_owned(),
+            ));
+        }
+        if self.journal_failed.load(Ordering::Acquire) {
+            return Err(ServerError::Journal(
+                "the durable stream is unavailable after an ambiguous write".to_owned(),
+            ));
+        }
+        if !self.journal_loaded.load(Ordering::Acquire) {
+            return Err(ServerError::Journal(
+                "the durable session has not been recovered".to_owned(),
+            ));
+        }
+        let _writer = self.publish_lock.lock().await;
+        if !self.resource_is_current() {
+            return Err(ServerError::InvalidState(
+                "the session resource generation was replaced".to_owned(),
+            ));
+        }
+        let event = self.lock().delivery_mut().prepare_correlated(
+            session_id,
+            kind,
+            payload,
+            correlation.turn_id,
+            correlation.reference,
+            timestamp,
         )?;
+        if let Some(journal) = self.journal.as_ref() {
+            let sequence = event.seq.ok_or_else(|| {
+                ServerError::InvalidState("prepared journal event has no sequence".to_owned())
+            })?;
+            let envelope = serde_json::to_value(&event)
+                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
+            if let Err(error) = journal
+                .append(raep_ports::JournalEntry {
+                    session: session_id.to_owned(),
+                    sequence,
+                    envelope,
+                    operation_principal: operation_principal.map(str::to_owned),
+                })
+                .await
+            {
+                self.journal_failed.store(true, Ordering::Release);
+                return Err(ServerError::Journal(error));
+            }
+        }
+        if !self.resource_is_current() {
+            return Err(ServerError::InvalidState(
+                "the session resource generation was replaced".to_owned(),
+            ));
+        }
+        let published = self.lock().delivery_mut().publish(event)?;
         self.notify_delivery();
-        Ok(event)
+        Ok(published)
     }
 }
 
@@ -608,9 +790,12 @@ pub struct ProtocolServer<
     config: ServerConfig,
     accepting: bool,
     sessions: Mutex<BTreeMap<String, SessionHandle>>,
+    session_open_locks: Mutex<BTreeMap<String, Weak<tokio::sync::Mutex<()>>>>,
+    session_generations: Mutex<BTreeMap<String, Weak<AtomicU64>>>,
     operations: raep_types::OperationCatalog,
     runtime: Arc<runtime::RuntimeCapabilities<S, E, O, H, C, J>>,
     observation_tasks: Arc<observations::ExecutionObservationTasks>,
+    journal: Option<Arc<dyn persistence::DurableSessionJournal>>,
 }
 
 /// Type-erased protocol server used by carrier composition roots. Runtime
@@ -677,11 +862,14 @@ where
             config,
             accepting: true,
             sessions: Mutex::new(BTreeMap::new()),
+            session_open_locks: Mutex::new(BTreeMap::new()),
+            session_generations: Mutex::new(BTreeMap::new()),
             operations: raep_types::OperationCatalog::new(256),
             runtime: Arc::new(runtime::RuntimeCapabilities::default()),
             observation_tasks: Arc::new(observations::ExecutionObservationTasks::new(
                 max_observation_tasks,
             )),
+            journal: None,
         })
     }
 
@@ -700,6 +888,16 @@ where
         let mut server = Self::new(config)?;
         server.runtime = Arc::new(runtime);
         Ok(server)
+    }
+
+    /// Installs a durable session journal and ownership adapter on this
+    /// server before it begins serving requests.
+    pub fn with_durable_journal(
+        mut self,
+        journal: Arc<dyn persistence::DurableSessionJournal>,
+    ) -> Self {
+        self.journal = Some(journal);
+        self
     }
 
     /// Returns the configured capability names.
@@ -808,14 +1006,237 @@ where
                 max: self.config.max_sessions,
             });
         }
+        let generation_token = self.session_generation_token(session_id);
+        let resource_generation = generation_token.load(Ordering::Acquire);
         let state = SessionState::new(&self.config, high_water)?;
         let handle = SessionHandle {
             inner: Arc::new(Mutex::new(state)),
             delivery_notify: Arc::new(tokio::sync::Notify::new()),
             max_frame_bytes: self.max_frame_bytes(),
+            journal: self.journal.clone(),
+            publish_lock: Arc::new(tokio::sync::Mutex::new(())),
+            admission_order: Arc::new(tokio::sync::Mutex::new(())),
+            recovery_lock: Arc::new(tokio::sync::Mutex::new(())),
+            journal_failed: Arc::new(AtomicBool::new(false)),
+            journal_loaded: Arc::new(AtomicBool::new(self.journal.is_none())),
+            resource_generation,
+            generation_token,
         };
         sessions.insert(session_id.to_owned(), handle.clone());
         Ok(handle)
+    }
+
+    fn session_generation_token(&self, session_id: &str) -> Arc<AtomicU64> {
+        let mut generations = self
+            .session_generations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        generations.retain(|_, generation| generation.strong_count() > 0);
+        if let Some(generation) = generations.get(session_id).and_then(Weak::upgrade) {
+            return generation;
+        }
+        let generation = Arc::new(AtomicU64::new(1));
+        generations.insert(session_id.to_owned(), Arc::downgrade(&generation));
+        generation
+    }
+
+    fn session_open_lock(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .session_open_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(session_id).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(session_id.to_owned(), Arc::downgrade(&lock));
+        lock
+    }
+
+    async fn recover_session_journal(
+        &self,
+        session_id: &str,
+        session: &SessionHandle,
+    ) -> Result<Vec<raep_ports::PendingExecution>, ServerError> {
+        let Some(journal) = self.journal.as_ref() else {
+            return Ok(Vec::new());
+        };
+        if session.journal_loaded.load(Ordering::Acquire) {
+            return journal
+                .pending_executions(session_id, self.config.idempotency_capacity)
+                .await
+                .map_err(ServerError::Journal);
+        }
+        let _recovery = session.recovery_lock.lock().await;
+        if session.journal_loaded.load(Ordering::Acquire) {
+            return journal
+                .pending_executions(session_id, self.config.idempotency_capacity)
+                .await
+                .map_err(ServerError::Journal);
+        }
+        let recovery = journal
+            .recover(
+                session_id,
+                self.config.replay_capacity,
+                4 * 1024 * 1024,
+                self.config.idempotency_capacity,
+            )
+            .await
+            .map_err(ServerError::Journal)?;
+        let pending_executions = recovery.pending_executions.clone();
+        let mut state = session.lock();
+        if state.delivery().high_water() != 0
+            && state.delivery().high_water() != recovery.high_water
+        {
+            return Err(ServerError::Journal(
+                "in-memory and durable session cursors disagree".to_owned(),
+            ));
+        }
+        let memory_oldest = state.delivery().oldest_retained();
+        if let Some(first) = memory_oldest {
+            let memory = state.delivery().replay_after(first.saturating_sub(1))?;
+            if memory.len() != recovery.entries.len()
+                || memory.iter().zip(&recovery.entries).any(|(event, entry)| {
+                    event.seq != Some(entry.sequence)
+                        || serde_json::to_value(event).ok().as_ref() != Some(&entry.envelope)
+                })
+            {
+                return Err(ServerError::Journal(
+                    "in-memory replay differs from the durable journal".to_owned(),
+                ));
+            }
+        } else {
+            *state.delivery_mut() = SessionDelivery::new(
+                self.config.replay_capacity,
+                self.config.max_replay_consumers,
+                recovery.high_water,
+            )?;
+            for entry in recovery.entries {
+                if entry.session != session_id {
+                    return Err(ServerError::Journal(
+                        "journal returned an entry for a different session".to_owned(),
+                    ));
+                }
+                let event: Envelope<Value> = serde_json::from_value(entry.envelope)
+                    .map_err(|error| ServerError::Journal(error.to_string()))?;
+                if event.session_id != session_id || event.seq != Some(entry.sequence) {
+                    return Err(ServerError::Journal(
+                        "journal entry identity does not match its envelope".to_owned(),
+                    ));
+                }
+                state.delivery_mut().restore(event)?;
+            }
+        }
+        if state.delivery().high_water() != recovery.high_water {
+            return Err(ServerError::Journal(
+                "recovered replay window has a different durable cursor".to_owned(),
+            ));
+        }
+        session.journal_loaded.store(true, Ordering::Release);
+        Ok(pending_executions)
+    }
+
+    async fn resume_pending_observations(
+        &self,
+        session_id: &str,
+        session: &SessionHandle,
+        pending: Vec<raep_ports::PendingExecution>,
+    ) -> Result<(), ServerError>
+    where
+        O: Send + Sync + 'static,
+    {
+        let mut recovery_incomplete = false;
+        for item in pending {
+            let execution = match raep_ports::ExecutionId::new(item.execution_id.clone()) {
+                Ok(execution) => execution,
+                Err(_) => {
+                    publish_observation_failure(
+                        session,
+                        session_id,
+                        &item.execution_id,
+                        &item.turn_id,
+                        "the accepted execution has an invalid identity and cannot be reconciled",
+                    )
+                    .await;
+                    recovery_incomplete = true;
+                    continue;
+                }
+            };
+            if item.principal.is_empty()
+                || session
+                    .lock()
+                    .bind_execution(&item.turn_id, execution.clone(), &item.principal)
+                    .is_err()
+            {
+                publish_observation_failure(
+                    session,
+                    session_id,
+                    &item.execution_id,
+                    &item.turn_id,
+                    "the accepted execution identity conflicts with recovered ownership",
+                )
+                .await;
+                recovery_incomplete = true;
+                continue;
+            }
+            let Some(observation) = self.runtime.observation.clone() else {
+                publish_observation_failure(
+                    session,
+                    session_id,
+                    &item.execution_id,
+                    &item.turn_id,
+                    "the restarted server has no runtime observation capability",
+                )
+                .await;
+                recovery_incomplete = true;
+                continue;
+            };
+            let watcher = session.clone();
+            let resource = session_id.to_owned();
+            let turn_id = item.turn_id.clone();
+            let mapping_session = watcher.clone();
+            let mapping_execution = execution.clone();
+            let mapping_turn = turn_id.clone();
+            let future = async move {
+                let outcome =
+                    supervise_execution(observation, watcher, resource, execution, turn_id).await;
+                if outcome == observations::ObservationTaskOutcome::Settled
+                    && mapping_session.resource_is_current()
+                {
+                    mapping_session
+                        .lock()
+                        .finish_execution_mapping(&mapping_turn, &mapping_execution);
+                }
+                outcome
+            };
+            match observations::ExecutionObservationTasks::start(
+                &self.observation_tasks,
+                session_id.to_owned(),
+                session.resource_generation(),
+                item.execution_id.clone(),
+                item.turn_id.clone(),
+                future,
+            ) {
+                Ok(()) | Err(observations::ObservationTaskStartError::AlreadyRunning) => {}
+                Err(_) => {
+                    publish_observation_failure(
+                        session,
+                        session_id,
+                        &item.execution_id,
+                        &item.turn_id,
+                        "the server observation task limit is reached during recovery",
+                    )
+                    .await;
+                    recovery_incomplete = true;
+                }
+            }
+        }
+        if recovery_incomplete {
+            Err(ServerError::NotAccepting)
+        } else {
+            Ok(())
+        }
     }
 
     /// Creates an unregistered context for runtime session creation.
@@ -830,6 +1251,14 @@ where
             inner: Arc::new(Mutex::new(state)),
             delivery_notify: Arc::new(tokio::sync::Notify::new()),
             max_frame_bytes: self.max_frame_bytes(),
+            journal: self.journal.clone(),
+            publish_lock: Arc::new(tokio::sync::Mutex::new(())),
+            admission_order: Arc::new(tokio::sync::Mutex::new(())),
+            recovery_lock: Arc::new(tokio::sync::Mutex::new(())),
+            journal_failed: Arc::new(AtomicBool::new(false)),
+            journal_loaded: Arc::new(AtomicBool::new(self.journal.is_none())),
+            resource_generation: 1,
+            generation_token: Arc::new(AtomicU64::new(1)),
         })
     }
 
@@ -838,11 +1267,47 @@ where
     /// A live handle keeps the state alive until it is dropped; the directory
     /// no longer hands it out.
     pub fn remove_session(&self, session_id: &str) -> bool {
-        self.sessions
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let removed = sessions.remove(session_id).is_some();
+        if removed {
+            if let Some(generation) = self
+                .session_generations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(session_id)
+                .and_then(Weak::upgrade)
+            {
+                generation.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        removed
+    }
+
+    /// Removes an uncommitted session and its durable journal under a
+    /// per-session lifecycle lock.
+    pub async fn retire_session(&self, session_id: &str) -> Result<bool, ServerError> {
+        let open_lock = self.session_open_lock(session_id);
+        let _open_guard = open_lock.lock().await;
+        let handle = self
+            .sessions
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(session_id)
-            .is_some()
+            .get(session_id)
+            .cloned();
+        if !self.remove_session(session_id) {
+            return Ok(false);
+        }
+        let _publication_guard = match handle.as_ref() {
+            Some(handle) => Some(handle.publish_lock.lock().await),
+            None => None,
+        };
+        if let Some(journal) = &self.journal {
+            journal
+                .remove(session_id)
+                .await
+                .map_err(ServerError::Journal)?;
+        }
+        Ok(true)
     }
 
     /// Returns whether a session is tracked.
@@ -905,6 +1370,8 @@ where
     ) -> BoxFuture<'a, Result<SessionHandle, ServerError>> {
         let sessions = self.runtime.sessions.clone();
         Box::pin(async move {
+            let open_lock = self.session_open_lock(id);
+            let _open_guard = open_lock.lock().await;
             if let Some(sessions) = sessions {
                 let addressed = raep_domain::EntityId::new(id.to_owned()).map_err(|_| {
                     ServerError::InvalidFrame("invalid session identifier".to_owned())
@@ -919,7 +1386,11 @@ where
             } else if !self.has_session(id) {
                 return Err(ServerError::SessionNotFound);
             }
-            ProtocolServer::session(self, id)
+            let session = ProtocolServer::session(self, id)?;
+            let pending = self.recover_session_journal(id, &session).await?;
+            self.resume_pending_observations(id, &session, pending)
+                .await?;
+            Ok(session)
         })
     }
     fn new_session_context(&self) -> Result<SessionHandle, ServerError> {
@@ -927,6 +1398,9 @@ where
     }
     fn remove_session(&self, id: &str) -> bool {
         ProtocolServer::remove_session(self, id)
+    }
+    fn retire_session<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<bool, ServerError>> {
+        Box::pin(ProtocolServer::retire_session(self, id))
     }
     fn hello(&self, timestamp: i64) -> Result<Envelope<Value>, ServerError> {
         ProtocolServer::hello(self, timestamp)
@@ -956,6 +1430,7 @@ where
         &'a self,
         session: &'a mut SessionHandle,
         request: dispatch::Request<'a>,
+        admission_barrier: Option<dispatch::AdmissionBarrier>,
     ) -> BoxFuture<'a, Result<dispatch::Outcome, ServerError>> {
         let operations = self.operations.clone();
         let mut runtime = self.runtime.as_ref().clone();
@@ -1018,6 +1493,11 @@ where
                             return Err(error);
                         }
                     };
+                    let pending = self
+                        .recover_session_journal(created.as_str(), &created_session)
+                        .await?;
+                    self.resume_pending_observations(created.as_str(), &created_session, pending)
+                        .await?;
                     frame_override = Some(frame);
                     target_session = Some(created_session);
                     created_id = Some(created);
@@ -1048,12 +1528,22 @@ where
             let outcome = match target_session.as_mut() {
                 Some(target) => {
                     target
-                        .dispatch(&operations, dispatch_request, Some(runtime_dispatch))
+                        .dispatch_ordered(
+                            &operations,
+                            dispatch_request,
+                            Some(runtime_dispatch),
+                            admission_barrier,
+                        )
                         .await
                 }
                 None => {
                     session
-                        .dispatch(&operations, dispatch_request, Some(runtime_dispatch))
+                        .dispatch_ordered(
+                            &operations,
+                            dispatch_request,
+                            Some(runtime_dispatch),
+                            admission_barrier,
+                        )
                         .await
                 }
             };
@@ -1082,7 +1572,7 @@ where
                             .sessions
                             .as_ref()
                             .map(|sessions| sessions.close(created, false));
-                        self.remove_session(created.as_str());
+                        self.retire_session(created.as_str()).await?;
                         if let Some(close) = close {
                             if close.await.is_err() {
                                 return Err(ServerError::Runtime(
@@ -1112,24 +1602,26 @@ where
             let execution = match raep_ports::ExecutionId::new(execution_id.clone()) {
                 Ok(execution) => execution,
                 Err(_) => {
-                    publish_indeterminate(
+                    publish_observation_failure(
                         &event_session,
                         &original_session_id,
                         &execution_id,
                         &turn_id,
                         "the runtime returned an invalid execution identity",
-                    );
+                    )
+                    .await;
                     return outcome;
                 }
             };
             let Some(observation) = observation else {
-                publish_indeterminate(
+                publish_observation_failure(
                     &event_session,
                     &original_session_id,
                     &execution_id,
                     &turn_id,
                     "the runtime accepted execution but exposes no observation capability",
-                );
+                )
+                .await;
                 return outcome;
             };
             let task_session = event_session.clone();
@@ -1139,7 +1631,7 @@ where
             let mapping_turn_id = task_turn_id.clone();
             let mapping_execution = execution.clone();
             let future = async move {
-                let outcome = follow_execution(
+                let outcome = supervise_execution(
                     observation,
                     task_session,
                     task_session_id,
@@ -1147,35 +1639,43 @@ where
                     task_turn_id,
                 )
                 .await;
-                mapping_session
-                    .lock()
-                    .finish_execution_mapping(&mapping_turn_id, &mapping_execution);
+                if outcome == observations::ObservationTaskOutcome::Settled
+                    && mapping_session.resource_is_current()
+                {
+                    mapping_session
+                        .lock()
+                        .finish_execution_mapping(&mapping_turn_id, &mapping_execution);
+                }
                 outcome
             };
             match observations::ExecutionObservationTasks::start(
                 &observation_tasks,
                 original_session_id.clone(),
+                event_session.resource_generation(),
                 execution_id.clone(),
+                turn_id.clone(),
                 future,
             ) {
                 Ok(()) | Err(observations::ObservationTaskStartError::AlreadyRunning) => {}
                 Err(observations::ObservationTaskStartError::RuntimeUnavailable) => {
-                    publish_indeterminate(
+                    publish_observation_failure(
                         &event_session,
                         &original_session_id,
                         &execution_id,
                         &turn_id,
                         "the server has no async runtime to observe this execution",
-                    );
+                    )
+                    .await;
                 }
                 Err(observations::ObservationTaskStartError::Capacity) => {
-                    publish_indeterminate(
+                    publish_observation_failure(
                         &event_session,
                         &original_session_id,
                         &execution_id,
                         &turn_id,
                         "the server observation task limit is reached",
-                    );
+                    )
+                    .await;
                 }
             }
             outcome

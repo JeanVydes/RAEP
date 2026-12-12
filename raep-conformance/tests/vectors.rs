@@ -9,7 +9,10 @@ const SCHEMAS: &str = include_str!("../../schemas.json");
 #[test]
 fn official_vectors_load_and_valid_frames_have_envelopes() {
     let vectors = load_frame_vectors(VECTORS).unwrap();
-    assert_eq!(vectors.len(), 20);
+    assert_eq!(vectors.len(), 21);
+    assert!(vectors
+        .iter()
+        .any(|vector| vector.id == "V-RAEP-CONFIG-001"));
     for vector in vectors {
         if vector.valid {
             check_envelope(&vector.frame).unwrap_or_else(|error| {

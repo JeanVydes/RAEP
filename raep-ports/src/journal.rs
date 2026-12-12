@@ -20,6 +20,9 @@ pub struct JournalEntry {
     pub sequence: u64,
     /// The complete envelope a client will receive.
     pub envelope: Value,
+    /// Authenticated operation owner for internal recovery of accepted work.
+    /// This metadata is never serialized into the client envelope.
+    pub operation_principal: Option<String>,
 }
 
 /// What a replay read found.
@@ -33,6 +36,17 @@ pub struct JournalWindow {
     pub newest: Option<u64>,
     /// True when entries before `oldest` were requested and are gone.
     pub truncated: bool,
+}
+
+/// An accepted runtime execution that has no durable terminal observation.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct PendingExecution {
+    /// Runtime execution identity.
+    pub execution_id: String,
+    /// Client turn identity for this use of the execution id.
+    pub turn_id: String,
+    /// Authenticated principal that submitted this turn.
+    pub principal: String,
 }
 
 /// Failure of a journal adapter.
@@ -60,6 +74,12 @@ pub enum JournalError {
     Corrupted {
         /// First bad sequence.
         sequence: u64,
+    },
+    /// The retained pending execution set exceeds the caller's recovery bound.
+    #[error("pending execution recovery exceeds the configured limit ({max})")]
+    RecoveryLimit {
+        /// Maximum pending executions requested.
+        max: usize,
     },
     /// The adapter ran out of storage.
     #[error("journal storage is exhausted")]
@@ -95,6 +115,16 @@ pub trait JournalStore {
         &'a self,
         session: &'a str,
     ) -> BoxFuture<'a, Result<Option<u64>, Self::Error>>;
+
+    /// Reads a bounded, indexed set of accepted executions without terminal
+    /// observations. Implementations maintain this index atomically with
+    /// journal appends.
+    fn pending_executions<'a>(
+        &'a mut self,
+        session: &'a str,
+        max_items: usize,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<Vec<PendingExecution>, Self::Error>>;
 
     /// Deletes a session's journal.
     fn remove<'a>(&'a mut self, session: &'a str) -> BoxFuture<'a, Result<(), Self::Error>>;

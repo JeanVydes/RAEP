@@ -14,6 +14,7 @@ fn entry(session: &str, sequence: u64) -> JournalEntry {
         session: session.to_owned(),
         sequence,
         envelope: json!({"seq": sequence}),
+        operation_principal: None,
     }
 }
 

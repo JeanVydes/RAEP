@@ -30,6 +30,10 @@ pub struct ObservationTaskReport {
     pub session_id: String,
     /// Runtime execution identity.
     pub execution_id: String,
+    /// Client turn identity associated with this execution.
+    pub turn_id: String,
+    /// Resource generation this task belongs to.
+    pub resource_generation: u64,
     /// Final task result.
     pub outcome: ObservationTaskOutcome,
 }
@@ -45,7 +49,7 @@ pub enum ObservationTaskStartError {
     AlreadyRunning,
 }
 
-type TaskKey = (String, String);
+type TaskKey = (String, u64, String, String);
 
 /// Owns active observation tasks and a bounded window of their outcomes.
 pub struct ExecutionObservationTasks {
@@ -78,12 +82,19 @@ impl ExecutionObservationTasks {
     pub fn start(
         owner: &Arc<Self>,
         session_id: String,
+        resource_generation: u64,
         execution_id: String,
+        turn_id: String,
         future: impl std::future::Future<Output = ObservationTaskOutcome> + Send + 'static,
     ) -> Result<(), ObservationTaskStartError> {
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| ObservationTaskStartError::RuntimeUnavailable)?;
-        let key = (session_id.clone(), execution_id.clone());
+        let key = (
+            session_id.clone(),
+            resource_generation,
+            execution_id.clone(),
+            turn_id.clone(),
+        );
         let mut active = owner.active.lock().unwrap_or_else(PoisonError::into_inner);
         active.retain(|_, task| !task.is_finished());
         if active.contains_key(&key) {
@@ -102,6 +113,8 @@ impl ExecutionObservationTasks {
                 owner.finish(ObservationTaskReport {
                     session_id,
                     execution_id,
+                    turn_id,
+                    resource_generation,
                     outcome,
                 });
             }
@@ -131,7 +144,12 @@ impl ExecutionObservationTasks {
         self.active
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&(report.session_id.clone(), report.execution_id.clone()));
+            .remove(&(
+                report.session_id.clone(),
+                report.resource_generation,
+                report.execution_id.clone(),
+                report.turn_id.clone(),
+            ));
         let mut completed = self
             .completed
             .lock()
@@ -169,7 +187,9 @@ mod tests {
             ExecutionObservationTasks::start(
                 &owner,
                 "session-1".to_owned(),
+                1,
                 "execution-1".to_owned(),
+                "turn-1".to_owned(),
                 async { panic!("scripted observer panic") },
             )
             .expect("task is admitted");
@@ -185,13 +205,17 @@ mod tests {
                 vec![ObservationTaskReport {
                     session_id: "session-1".to_owned(),
                     execution_id: "execution-1".to_owned(),
+                    turn_id: "turn-1".to_owned(),
+                    resource_generation: 1,
                     outcome: ObservationTaskOutcome::Indeterminate,
                 }]
             );
             assert!(ExecutionObservationTasks::start(
                 &owner,
                 "session-1".to_owned(),
+                1,
                 "execution-1".to_owned(),
+                "turn-1".to_owned(),
                 async { ObservationTaskOutcome::Settled },
             )
             .is_ok());

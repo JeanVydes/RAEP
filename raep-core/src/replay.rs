@@ -178,6 +178,45 @@ impl<T> ReplayWindow<T> {
         Ok(())
     }
 
+    /// Restores one retained item at or before a durable high-water mark.
+    ///
+    /// Restoration is permitted only in sequence order and never changes the
+    /// newest cursor, which already comes from durable storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeliveryError::CursorInFuture`] when the item exceeds the
+    /// durable cursor and [`DeliveryError::NonContiguous`] for a gap in the
+    /// restored window.
+    pub fn restore(&mut self, sequence: u64, item: T) -> Result<(), DeliveryError> {
+        if sequence == 0 {
+            return Err(DeliveryError::NonContiguous {
+                sequence,
+                expected: 1,
+            });
+        }
+        if sequence > self.newest {
+            return Err(DeliveryError::CursorInFuture {
+                requested: sequence,
+                newest: self.newest,
+            });
+        }
+        let expected = match self.items.back() {
+            Some((last, _)) => last
+                .checked_add(1)
+                .ok_or(DeliveryError::SequenceExhausted)?,
+            None => sequence,
+        };
+        if sequence != expected {
+            return Err(DeliveryError::NonContiguous { sequence, expected });
+        }
+        if self.items.len() == self.capacity {
+            self.items.pop_front();
+        }
+        self.items.push_back((sequence, item));
+        Ok(())
+    }
+
     /// Returns items after a consumer's cursor, in order.
     ///
     /// A cursor equal to the newest sequence returns an empty vector: the

@@ -12,7 +12,10 @@ raep-core = { path = "../raep-core" }
 raep-server = { path = "../raep-server" }
 raep-types = { path = "../raep-types" }
 raep-client = { path = "../raep-client" }
+raep-ports = { path = "../raep-ports" }
+raep-sqlite = { path = "../raep-sqlite" }
 serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false }

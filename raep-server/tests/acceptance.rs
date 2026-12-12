@@ -39,11 +39,12 @@ fn caller(subject: &str) -> Authenticated {
 }
 
 fn frame(kind: StandardFrameType, session: &str) -> Envelope<serde_json::Value> {
-    let mut frame = Envelope::new(
-        FrameType::Standard(kind),
-        json!({"agent_id": "demo", "prompt": "hello"}),
-        1,
-    );
+    let payload = match kind {
+        StandardFrameType::SessionAttach => json!({"agent_id": "demo"}),
+        StandardFrameType::UserInput => json!({"prompt": "hello"}),
+        _ => json!({}),
+    };
+    let mut frame = Envelope::new(FrameType::Standard(kind), payload, 1);
     frame.session_id = session.to_owned();
     frame.turn_id = Some(raep_types::TurnId::new("turn-1").unwrap());
     frame
@@ -92,7 +93,12 @@ fn a_controller_can_submit_input_and_an_observer_cannot() {
             now_millis: 2,
         },
     );
-    assert!(matches!(executed, Err(ServerError::CapabilityRequired(_))));
+    assert!(matches!(
+        executed,
+        Ok(Outcome::Executed {
+            outcome: raep_types::OperationResult::Rejected { ref code, .. }
+        }) if code == "CAPABILITY_REQUIRED"
+    ));
 
     let observer = AttachmentId::new("conn-observer").unwrap();
     let observer_frame = frame(StandardFrameType::SessionAttach, "session-1");
@@ -139,9 +145,19 @@ fn a_duplicate_operation_does_not_repeat_its_effect() {
         now_millis: 2,
     };
     let first = dispatch(&server, request());
-    assert!(matches!(first, Err(ServerError::CapabilityRequired(_))));
+    assert!(matches!(
+        first,
+        Ok(Outcome::Executed {
+            outcome: raep_types::OperationResult::Rejected { ref code, .. }
+        }) if code == "CAPABILITY_REQUIRED"
+    ));
     let second = dispatch(&server, request()).unwrap();
-    assert!(matches!(second, Outcome::Replayed { .. }));
+    assert!(matches!(
+        second,
+        Outcome::Replayed {
+            outcome: Some(raep_types::OperationResult::Rejected { code, .. })
+        } if code == "CAPABILITY_REQUIRED"
+    ));
     let handle = server.session("session-1").unwrap();
     let session = handle.lock();
     assert_eq!(session.delivery().high_water(), 0);
@@ -259,6 +275,8 @@ fn cancellation_without_a_known_runtime_execution_is_rejected() {
     };
     assert!(matches!(
         run(),
-        Err(raep_server::ServerError::SessionNotFound)
+        Ok(Outcome::Executed {
+            outcome: raep_types::OperationResult::Rejected { code, retryable: false, .. }
+        }) if code == "TURN_NOT_ACTIVE"
     ));
 }

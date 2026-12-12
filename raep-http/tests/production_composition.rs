@@ -137,13 +137,14 @@ fn post_session(
     kind: StandardFrameType,
     session_id: &str,
 ) -> (StatusCode, Value) {
+    let is_attach = kind == StandardFrameType::SessionAttach;
     let mut frame: Envelope<Value> = serde_json::from_str(&envelope(kind, id)).unwrap();
     frame.session_id = session_id.to_owned();
     let body = serde_json::to_vec(&frame).unwrap();
     let mut request = Request::post(format!("/raep/v1/sessions/{session_id}/commands"))
         .header("authorization", "Bearer alice")
         .header("content-type", "application/json");
-    if kind != StandardFrameType::SessionAttach {
+    if !is_attach {
         request = request
             .header("x-raep-attachment-id", "attach-1")
             .header("x-raep-attachment-generation", "1");
@@ -179,7 +180,14 @@ fn http_carrier_executes_the_installed_runtime_through_canonical_dispatch() {
     assert_eq!(receipt["outcome"]["result"]["execution_id"], "exec-1");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let session = state.server().session("session-1").unwrap();
-    assert_eq!(session.lock().delivery().high_water(), 1);
+    let events = session.lock().delivery().replay_after(0).unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[0].kind,
+        FrameType::Standard(StandardFrameType::UserInputAccepted)
+    );
+    assert_eq!(events[1].payload["code"], "OBSERVATION_UNAVAILABLE");
+    assert_eq!(events[1].payload["details"]["reconciliation"], "pending");
 }
 
 #[test]

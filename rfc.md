@@ -138,7 +138,7 @@ data: {"version":"1.0","id":"01JB0000000000000000000040","seq":57,"type":"JOB_FI
 
 **Authentication.** The bearer token goes in `Authorization`. The stream response returns its observer binding in `X-RAEP-Attachment-ID` and `X-RAEP-Attachment-Generation` so the client can issue generation-bound acknowledgements. `EventSource` cannot set request headers, so browser clients SHOULD use a fetch-based SSE reader. Otherwise they MAY pass a single-use ticket (60 s) in the `ticket` query parameter; tickets MUST NOT be reusable and MUST be stripped from logs.
 
-**Commands.** A successful `SESSION_ATTACH` response returns the canonical `session_id`, `attachment_id` and `generation`. Every later command MUST include that attachment ID and generation in `X-RAEP-Attachment-ID` and `X-RAEP-Attachment-Generation`; stale generations are rejected, including `ACK` and `SESSION_DETACH`. The server processes commands in arrival order, so clients SHOULD await each response before sending the next command in the same session. `Idempotency-Key` MAY repeat the envelope `id`; the deduplication rules of Section 16 apply. `ACK` is an ordinary command whose consumer is the authenticated attachment, not a caller-selected identifier.
+**Commands.** A successful `SESSION_ATTACH` response returns the canonical `session_id`, `attachment_id` and `generation`. Every later command MUST include that attachment ID and generation in `X-RAEP-Attachment-ID` and `X-RAEP-Attachment-Generation`; stale generations are rejected, including `ACK` and `SESSION_DETACH`. Mutating operations pass through one canonical per-session admission order. Their responses MAY complete out of order when an operation waits on a runtime; clients SHOULD await the response before sending a dependent command. A carrier MUST continue accepting cancellation and independent commands while a runtime operation is pending. `Idempotency-Key` MAY repeat the envelope `id`; the deduplication rules of Section 16 apply. `ACK` is an ordinary command whose consumer is the authenticated attachment, not a caller-selected identifier.
 
 **Errors and close.** A rejected command returns the matching HTTP status with an `ERROR` envelope as the body. A stream-level fault emits a final `ERROR` event with `details.close_code`, then ends the response.
 
@@ -161,6 +161,12 @@ Tokens can expire while a connection stays open. Before expiry the server sends 
 - The server recomputes effective scopes from the new token. A scope the new token no longer grants stops applying at the next tool call; a running turn is not aborted for that reason alone.
 - Over SSE, the client sends `AUTH_REFRESH` through the commands endpoint, or simply sends a new `Authorization` header on any POST, which the server treats as a refresh.
 - Servers MUST redact `AUTH_REFRESH.token` from logs and from replay buffers.
+- A long-lived SSE or WebSocket delivery MUST stop when its credential expires,
+  its attachment generation is superseded, or its observation authority is
+  revoked. Implementations MUST check authority while draining replay as well
+  as during live delivery. A server MUST document its maximum revocation
+  detection interval; bytes already handed to the underlying HTTP or WebSocket
+  transport cannot be recalled.
 
 ### 4.7 HTTP Resources
 
@@ -690,7 +696,7 @@ States: `ACTIVE`, `SUSPENDED`, `CLOSED`.
 
 **Multiple clients.** A session MAY have many `observer` attachments but at most one `controller`, unless collaboration is enabled (Section 21). A second controller attach MUST fail with `ERROR SESSION_BUSY` unless the payload sets `takeover: true`, in which case the previous controller is closed with `4009`. Observers receive all server events but MUST NOT send `USER_INPUT`, `CANCEL_*` or approvals (`FORBIDDEN`).
 
-**Persistence.** The server persists, per session: history, turn records, job records and output (within retention), tool-approval grants, the event log needed for replay, the parent link and child list, the tool-call records that deduplicate delegation tools, the notification configuration (without secret in the replay log), generated outputs (Section 12.5), workspace snapshots (Section 18.4), and the durable event log that backs replay (Section 17).
+**Persistence.** The server persists, per session: history, turn records, job records and output (within retention), tool-approval grants, the event log needed for replay, the parent link and child list, the tool-call records that deduplicate delegation tools, the notification configuration (without secret in the replay log), generated outputs (Section 12.5), workspace snapshots (Section 18.4), and the durable event log that backs replay (Section 17). An accepted execution without a terminal `EXECUTION_OBSERVATION` remains a reconciliation obligation: after restart, the server resumes observation by the accepted event's `execution_id` and `turn_id`, or publishes a terminal `indeterminate` observation when it cannot resume.
 
 ## 11. Session Export and Import
 
@@ -813,7 +819,7 @@ Optional fields: `queue_policy` (Section 12.1), `overrides` (Section 7, bounded 
 | `output` | `output_id` | A non-text part the agent produced earlier in this session (Section 12.5), for example to ask for an edit. |
 | `stream` | `stream_id` | A committed realtime input stream (Section 12.7). |
 
-**Acceptance.** When a `USER_INPUT` passes validation, the server emits `USER_INPUT_ACCEPTED` to every attached client, the sender included: `turn_id`, `origin` (`kind` and, for users, `user_id` and `display_name`), `content` as parts (an `inline` source is replaced by an `upload` reference, so media bytes are not echoed), `position` (the queue position when the input waits) and `replaces_turn_id`. It tells observers and other controllers what was asked, and it tells the sender that the input was accepted. Turns started by a job, a child, a schedule or a trigger are announced the same way, with the matching `origin.kind`.
+**Acceptance.** When a `USER_INPUT` passes validation, the server emits `USER_INPUT_ACCEPTED` to every attached client, the sender included: `turn_id`, the runtime's `execution_id`, `origin` (`kind` and, for users, `user_id` and `display_name`), `content` as parts (an `inline` source is replaced by an `upload` reference, so media bytes are not echoed), `position` (the queue position when the input waits) and `replaces_turn_id`. The execution identity lets a restarted server resume the corresponding observation stream. It tells observers and other controllers what was asked, and it tells the sender that the input was accepted. Turns started by a job, a child, a schedule or a trigger are announced the same way, with the matching `origin.kind`.
 
 **Runtime-independent execution observations.** After `USER_INPUT_ACCEPTED`, a server that exposes an execution observation capability emits each runtime observation as a sequenced `EXECUTION_OBSERVATION` in the same session stream. `execution_id` is the runtime identity; it is never inferred from `turn_id`. `observation` is tagged by `kind`: `lifecycle`, `unknown_state`, `activities`, `delta`, `notice` or `settled`. Lifecycle is monotonic; activities do not imply lifecycle transitions. Unknown states remain opaque and cannot settle work. `settled` carries a typed execution outcome. A stream ending or failing before a terminal observation MUST be reported as `settled` with an `indeterminate` outcome. Disconnecting a client does not cancel execution. A cancellation result means only that the runtime accepted the request; its confirmed terminal result arrives through this stream.
 
@@ -1021,7 +1027,7 @@ If a turn is already active, the event is injected at the next model-call bounda
 - **Ordering.** The server assigns `seq` to every server-to-client event, strictly increasing by 1 per session. Clients MUST process in `seq` order and treat a gap as a fault: reconnect with `resume_from_seq`.
 - **Acknowledgement.** The client SHOULD send `ACK` (`last_seq`) at least every 100 events or 2 s. The server may discard replay data up to the acknowledged `seq`.
 - **Replay.** On attach with `resume_from_seq`, the server replays events from `resume_from_seq + 1`. If they are no longer buffered, `SESSION_ATTACHED.replay.truncated` is true and the server follows with a full `SESSION_STATE`; the client MUST then discard local derived state and rebuild from it (and from `HISTORY_GET` if needed). After a crash, `replay.lost` marks events that were delivered but never made durable (Section 17.3).
-- **Idempotency.** The server deduplicates client frames by `id` within a window of at least 10 minutes. A repeated `id` returns the original outcome and MUST NOT repeat side effects. Tool calls issued by the model are not client frames; where they have side effects the server deduplicates them by `tool_call_id` (for delegation tools, Section 8.2.5). Every session, a child included, keeps its own `seq`, `ACK` and replay buffer.
+- **Idempotency.** A server deduplicates client operations by the tuple `(principal, resource, id)` and a canonical request fingerprint. Reusing the tuple with a different fingerprint MUST fail with `IDEMPOTENCY_CONFLICT`. While a reservation is in flight, an exact duplicate MUST NOT repeat side effects. A settled duplicate returns its retained outcome. Servers MAY bound terminal outcome retention; they MUST publish the effective per-resource capacity and eviction policy in deployment documentation. After an outcome is evicted, a retry MAY execute again, so clients MUST NOT assume an idempotency duration longer than that documented guarantee. In-flight reservations MUST NOT be evicted to make room. Tool calls issued by the model are not client frames; where they have side effects the server deduplicates them by `tool_call_id` (for delegation tools, Section 8.2.5). Every session, a child included, keeps its own `seq`, `ACK` and replay buffer.
 - **Flow control.** The server MAY coalesce deltas of the same stream under load (never reordering). If a client's unacknowledged backlog exceeds `replay_buffer_events`, the server closes with `4008`.
 - **History.** `HISTORY_GET` (`before_turn_id`, `limit`) returns `HISTORY_PAGE`. `SESSION_STATE.history_summary` is a bounded view, not the full history.
 - **Item pagination (profile `history.item_pagination`).** Turn-based pages cannot page inside a very large turn. This profile walks one bounded item at a time: opaque server-defined `cursor`, explicit `order`, item and byte limits, a revision or snapshot binding, and typed outcomes. It distinguishes a page (`next` absent only at the end of history), `stale_cursor` (rewind, compaction or a cursor from another snapshot), `foreign_cursor` (another resource), `item_too_large` (one item exceeds the byte limit; retrieve it through legacy history or export), `archived_history_unsupported` (retained rewind archive rows have no durable nodes) and `unavailable` (retryable backend failure). An invalid cursor is never an instruction to restart silently from the beginning.
@@ -1310,6 +1316,7 @@ These codes are carried by `ERROR` frames, by the `error` member of `TURN_STATE_
 | `OUTPUT_SCHEMA_INVALID` | no | The turn's output failed its `response_format` schema (`details.paths`) |
 | `INTERNAL` | yes | Server fault |
 | `UNAVAILABLE` | yes | Server overloaded or draining (`retry_after_ms`) |
+| `OBSERVATION_UNAVAILABLE` | yes | An accepted runtime execution cannot currently be observed (`details.execution_id`, `details.turn_id`, `details.reconciliation: pending`); the server retains responsibility and MUST reconcile it, and clients MUST NOT resubmit the input |
 
 Provider secrets, raw provider errors and stack traces MUST NOT appear in `message` or `details`.
 
@@ -2454,7 +2461,7 @@ returns the original settled result for an idempotent duplicate.
 **`USER_INPUT_ACCEPTED`**
 
 ```json
-{"$id":"https://raep.vyde.dev/v1/payloads/USER_INPUT_ACCEPTED.json","type":"object","properties":{"turn_id":{"type":"string"},"origin":{"$ref":"https://raep.vyde.dev/v1/payloads/origin.json"},"content":{"type":"array","items":{"$ref":"https://raep.vyde.dev/v1/payloads/content_part.json"},"minItems":1},"position":{"type":"integer","minimum":0},"replaces_turn_id":{"type":"string"}},"required":["turn_id","origin","content"]}
+{"$id":"https://raep.vyde.dev/v1/payloads/USER_INPUT_ACCEPTED.json","type":"object","properties":{"turn_id":{"type":"string"},"execution_id":{"type":"string","minLength":1},"origin":{"$ref":"https://raep.vyde.dev/v1/payloads/origin.json"},"content":{"type":"array","items":{"$ref":"https://raep.vyde.dev/v1/payloads/content_part.json"},"minItems":1},"position":{"type":"integer","minimum":0},"replaces_turn_id":{"type":"string"}},"required":["turn_id","execution_id","origin","content"]}
 ```
 
 **`PROVIDER_RETRY`**

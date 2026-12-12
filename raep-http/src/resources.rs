@@ -370,7 +370,7 @@ where
                 "the attachment binding could not be resolved",
             )
         }
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let operation_id = match headers
         .get("idempotency-key")
@@ -432,6 +432,7 @@ where
                 mode: None,
                 now_millis: identity_now(),
             },
+            None,
         )
         .await;
     match result {

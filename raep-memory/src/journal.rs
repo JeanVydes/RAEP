@@ -59,6 +59,8 @@ pub enum MemoryJournalError {
 #[derive(Debug)]
 pub struct MemoryJournal {
     entries: BTreeMap<String, Vec<JournalEntry>>,
+    pending_executions:
+        BTreeMap<String, BTreeMap<(String, String, String), raep_ports::PendingExecution>>,
     owner_token: BTreeMap<String, u64>,
     high_water: BTreeMap<String, u64>,
     max_entries: NonZeroUsize,
@@ -75,6 +77,7 @@ impl MemoryJournal {
     pub fn with_capacity(max_entries: NonZeroUsize) -> Self {
         Self {
             entries: BTreeMap::new(),
+            pending_executions: BTreeMap::new(),
             owner_token: BTreeMap::new(),
             high_water: BTreeMap::new(),
             max_entries,
@@ -101,6 +104,55 @@ impl MemoryJournal {
     pub fn entries(&self, session: &str) -> &[JournalEntry] {
         self.entries.get(session).map_or(&[], Vec::as_slice)
     }
+}
+
+fn update_pending_executions(
+    index: &mut BTreeMap<String, BTreeMap<(String, String, String), raep_ports::PendingExecution>>,
+    entry: &JournalEntry,
+) {
+    let kind = entry
+        .envelope
+        .get("type")
+        .and_then(serde_json::Value::as_str);
+    let execution_id = entry.envelope["payload"]["execution_id"]
+        .as_str()
+        .map(str::to_owned);
+    let turn_id = entry.envelope["payload"]["turn_id"]
+        .as_str()
+        .map(str::to_owned);
+    let (Some(kind), Some(execution_id), Some(turn_id)) = (kind, execution_id, turn_id) else {
+        return;
+    };
+    let session = index.entry(entry.session.clone()).or_default();
+    let principal = entry.operation_principal.clone().unwrap_or_default();
+    let key = (execution_id.clone(), turn_id.clone(), principal.clone());
+    match kind {
+        "USER_INPUT_ACCEPTED" => {
+            session.insert(
+                key,
+                raep_ports::PendingExecution {
+                    execution_id,
+                    turn_id,
+                    principal,
+                },
+            );
+        }
+        "EXECUTION_OBSERVATION" if terminal_observation(&entry.envelope) => {
+            session
+                .retain(|(execution, turn, _), _| execution != &execution_id || turn != &turn_id);
+        }
+        _ => {}
+    }
+    if session.is_empty() {
+        index.remove(&entry.session);
+    }
+}
+
+fn terminal_observation(envelope: &serde_json::Value) -> bool {
+    let observation = &envelope["payload"]["observation"];
+    observation["kind"].as_str() == Some("settled")
+        || (observation["kind"].as_str() == Some("lifecycle")
+            && observation["phase"].as_str() == Some("settled"))
 }
 
 impl JournalStore for MemoryJournal {
@@ -154,6 +206,7 @@ impl JournalStore for MemoryJournal {
             // Commit: this phase cannot fail.
             let max = self.max_entries.get();
             for entry in entries {
+                update_pending_executions(&mut self.pending_executions, entry);
                 let log = self.entries.entry(entry.session.clone()).or_default();
                 log.push(entry.clone());
                 if let Some(excess) = log.len().checked_sub(max).filter(|excess| *excess > 0) {
@@ -215,12 +268,41 @@ impl JournalStore for MemoryJournal {
         Box::pin(async move { Ok(self.high_water.get(session).copied()) })
     }
 
+    fn pending_executions<'a>(
+        &'a mut self,
+        session: &'a str,
+        max_items: usize,
+        fencing_token: u64,
+    ) -> raep_ports::BoxFuture<'a, Result<Vec<raep_ports::PendingExecution>, Self::Error>> {
+        Box::pin(async move {
+            if self.owner_token.get(session).copied() != Some(fencing_token) {
+                return Err(JournalError::StaleOwner {
+                    token: fencing_token,
+                }
+                .into());
+            }
+            let pending = self.pending_executions.get(session);
+            if pending.is_some_and(|executions| executions.len() > max_items) {
+                return Err(JournalError::RecoveryLimit { max: max_items }.into());
+            }
+            Ok(self
+                .pending_executions
+                .get(session)
+                .into_iter()
+                .flat_map(|executions| executions.values())
+                .take(max_items)
+                .cloned()
+                .collect())
+        })
+    }
+
     fn remove<'a>(
         &'a mut self,
         session: &'a str,
     ) -> raep_ports::BoxFuture<'a, Result<(), Self::Error>> {
         Box::pin(async move {
             self.entries.remove(session);
+            self.pending_executions.remove(session);
             self.owner_token.remove(session);
             self.high_water.remove(session);
             Ok(())
@@ -370,6 +452,7 @@ mod tests {
             session: session.to_owned(),
             sequence,
             envelope: Value::Null,
+            operation_principal: None,
         }
     }
 

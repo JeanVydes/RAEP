@@ -30,3 +30,5 @@ the consequences, the compatibility impact and how it is verified.
 | [0023](0023-main-only-integration.md) | Main-only permanent integration | accepted |
 | [0024](0024-architecture-as-constraints.md) | Architecture as executable constraints | accepted |
 | [0025](0025-reference-consumer-read-only.md) | Reference consumer is read-only | accepted |
+| [0026](0026-sqlite-journal-adapter.md) | SQLite journal and ownership adapter | superseded by 0027 |
+| [0027](0027-integrated-durable-recovery.md) | Integrated durable idempotency and execution recovery | accepted |

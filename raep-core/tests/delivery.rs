@@ -90,8 +90,8 @@ fn replay_after_the_newest_sequence_is_empty_not_future() {
 
     // The last representable sequence is caught up too, not a future cursor.
     let mut at_max = ReplayWindow::resume_at_with_consumer_limit(4, 4, u64::MAX - 1).unwrap();
-    at_max.register_consumer("c").unwrap();
     at_max.append(u64::MAX, "last").unwrap();
+    at_max.register_consumer_at("c", u64::MAX).unwrap();
     assert_eq!(at_max.replay_after(u64::MAX), Ok(Vec::new()));
     assert_eq!(at_max.replay_for("c", u64::MAX), Ok(Vec::new()));
     assert_eq!(
@@ -119,9 +119,9 @@ fn resumed_delivery_preserves_the_consumer_bound() {
     let mut window: ReplayWindow<u8> =
         ReplayWindow::resume_at_with_consumer_limit(4, 1, 10).unwrap();
     assert_eq!(window.consumer_limit(), 1);
-    window.register_consumer("a").unwrap();
+    window.register_consumer_at("a", 10).unwrap();
     assert_eq!(
-        window.register_consumer("b"),
+        window.register_consumer_at("b", 10),
         Err(DeliveryError::ConsumerLimit { max: 1 })
     );
     assert_eq!(window.high_water(), 10);

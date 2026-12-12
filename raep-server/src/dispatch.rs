@@ -37,6 +37,7 @@ use raep_ports::{
 use raep_types::OperationResult;
 use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType, WIRE_VERSION};
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 
 /// A principal proven by the carrier.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +108,37 @@ pub struct Request<'a> {
     pub now_millis: i64,
 }
 
+/// Releases a carrier's in-order admission queue after this request has
+/// reserved its canonical server admission position.
+///
+/// The callback runs as soon as admission is recorded, before a runtime call
+/// can remain pending. Dropping the barrier also releases the queue so a
+/// rejected or cancelled request cannot strand later commands.
+pub struct AdmissionBarrier {
+    release: Option<Box<dyn FnOnce() + Send + 'static>>,
+}
+
+impl AdmissionBarrier {
+    /// Creates an admission barrier from a one-shot release callback.
+    pub fn new(release: impl FnOnce() + Send + 'static) -> Self {
+        Self {
+            release: Some(Box::new(release)),
+        }
+    }
+
+    fn release(&mut self) {
+        if let Some(release) = self.release.take() {
+            release();
+        }
+    }
+}
+
+impl Drop for AdmissionBarrier {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 /// The standard operations this server dispatches.
 ///
 /// Everything else is an explicit [`ServerError::UnsupportedOperation`] until a
@@ -120,10 +152,6 @@ pub fn is_supported_operation(kind: &FrameType, operations: &raep_types::Operati
                 | StandardFrameType::Ack
                 | StandardFrameType::UserInput
                 | StandardFrameType::CancelTurn
-                | StandardFrameType::HistoryGet
-                | StandardFrameType::JobGet
-                | StandardFrameType::JobList
-                | StandardFrameType::CancelJob
                 | StandardFrameType::SessionConfigure
         )
     ) || match kind {
@@ -163,6 +191,123 @@ where
 }
 
 impl SessionHandle {
+    async fn reconcile_durable_decision(
+        &self,
+        decision: Decision,
+    ) -> Result<Decision, ServerError> {
+        let Some(journal) = self.journal.as_ref() else {
+            return Ok(decision);
+        };
+        let Decision::Execute(receipt, reservation) = decision else {
+            return Ok(decision);
+        };
+        let fingerprint =
+            raep_core::Fingerprint::new(receipt.fingerprint.clone()).map_err(|_| {
+                ServerError::InvalidState("the admitted fingerprint is invalid".to_owned())
+            })?;
+        let durable = journal.reserve_operation(&receipt.key, &fingerprint).await;
+        match durable {
+            Ok(raep_ports::DurableAdmission::Reserved) => {
+                Ok(Decision::Execute(receipt, reservation))
+            }
+            Ok(raep_ports::DurableAdmission::InFlight) => {
+                self.lock().admission_mut().abandon(reservation);
+                Ok(Decision::Duplicate)
+            }
+            Ok(raep_ports::DurableAdmission::Replayed { outcome }) => {
+                self.lock().admission_mut().abandon(reservation);
+                Ok(Decision::Replay {
+                    receipt,
+                    outcome: Some(outcome),
+                })
+            }
+            Ok(raep_ports::DurableAdmission::Indeterminate) => {
+                self.lock().admission_mut().abandon(reservation);
+                Ok(Decision::Indeterminate { receipt })
+            }
+            Ok(raep_ports::DurableAdmission::Conflict) => {
+                self.lock().admission_mut().abandon(reservation);
+                Err(ServerError::IdempotencyConflict)
+            }
+            Err(error) => {
+                self.lock().admission_mut().abandon(reservation);
+                self.journal_failed.store(true, Ordering::Release);
+                Err(ServerError::Journal(error))
+            }
+        }
+    }
+
+    async fn settle_operation(
+        &self,
+        receipt: &crate::admission::OperationReceipt,
+        reservation: &raep_core::Reservation,
+        outcome: Value,
+        accepted: bool,
+        recorded_at: i64,
+    ) -> Result<(), ServerError> {
+        if let Some(journal) = self.journal.as_ref() {
+            let fingerprint =
+                raep_core::Fingerprint::new(receipt.fingerprint.clone()).map_err(|_| {
+                    ServerError::InvalidState("the admitted fingerprint is invalid".to_owned())
+                })?;
+            if let Err(error) = journal
+                .settle_operation(&receipt.key, &fingerprint, &outcome, accepted, recorded_at)
+                .await
+            {
+                self.lock().admission_mut().abandon(reservation.clone());
+                self.journal_failed.store(true, Ordering::Release);
+                return Err(ServerError::Journal(error));
+            }
+        }
+        self.lock()
+            .admission_mut()
+            .settle(reservation, outcome, accepted, recorded_at)
+    }
+
+    async fn settle_result(
+        &self,
+        receipt: &crate::admission::OperationReceipt,
+        reservation: &raep_core::Reservation,
+        outcome: raep_types::OperationResult,
+        accepted: bool,
+        recorded_at: i64,
+    ) -> Result<Outcome, ServerError> {
+        let value = serde_json::to_value(&outcome)
+            .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
+        match self
+            .settle_operation(receipt, reservation, value, accepted, recorded_at)
+            .await
+        {
+            Ok(()) => Ok(Outcome::Executed { outcome }),
+            Err(ServerError::Journal(_)) => Ok(Outcome::Indeterminate),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn abandon_operation(
+        &self,
+        receipt: &crate::admission::OperationReceipt,
+        reservation: raep_core::Reservation,
+    ) -> Result<(), ServerError> {
+        let persisted = if let Some(journal) = self.journal.as_ref() {
+            let fingerprint =
+                raep_core::Fingerprint::new(receipt.fingerprint.clone()).map_err(|_| {
+                    ServerError::InvalidState("the admitted fingerprint is invalid".to_owned())
+                })?;
+            journal
+                .mark_operation_indeterminate(&receipt.key, &fingerprint)
+                .await
+        } else {
+            Ok(())
+        };
+        self.lock().admission_mut().abandon(reservation);
+        if let Err(error) = persisted {
+            self.journal_failed.store(true, Ordering::Release);
+            return Err(ServerError::Journal(error));
+        }
+        Ok(())
+    }
+
     /// Dispatches one frame for this session, running the runtime execution
     /// when the deployment exposes it.
     ///
@@ -176,6 +321,28 @@ impl SessionHandle {
         operations: &raep_types::OperationCatalog,
         request: Request<'_>,
         runtime: Option<Runtime<'_, S, E, O, H, C, J>>,
+    ) -> Result<Outcome, ServerError>
+    where
+        S: SessionAccess,
+        E: ExecutionControl,
+        O: ExecutionObservationPort,
+        H: HistoryAccess,
+        C: Configuration,
+        J: JobControl,
+    {
+        self.dispatch_ordered(operations, request, runtime, None)
+            .await
+    }
+
+    /// Dispatches a request and releases an optional carrier admission
+    /// barrier immediately after canonical server admission is recorded.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn dispatch_ordered<S, E, O, H, C, J>(
+        &mut self,
+        operations: &raep_types::OperationCatalog,
+        request: Request<'_>,
+        runtime: Option<Runtime<'_, S, E, O, H, C, J>>,
+        mut admission_barrier: Option<AdmissionBarrier>,
     ) -> Result<Outcome, ServerError>
     where
         S: SessionAccess,
@@ -247,9 +414,8 @@ impl SessionHandle {
                             return Err(ServerError::NotAuthorizedAttachment);
                         }
                     }
-                } else {
-                    mode = Some(authoritative_mode);
                 }
+                mode = Some(authoritative_mode);
             } else if !is_attach || session.attachments().contains(id) {
                 return Err(ServerError::NotAuthorizedAttachment);
             }
@@ -258,29 +424,68 @@ impl SessionHandle {
         }
         match &frame.kind {
             FrameType::Standard(StandardFrameType::SessionAttach) => {
-                self.dispatch_attach(frame, caller, attachment, mode, &resource)
+                let order = std::sync::Arc::clone(&self.admission_order);
+                let _order_guard = order.lock().await;
+                let result = self.dispatch_attach(frame, caller, attachment, mode, &resource);
+                if let Some(barrier) = admission_barrier.as_mut() {
+                    barrier.release();
+                }
+                result
             }
             FrameType::Standard(StandardFrameType::SessionDetach) => {
-                self.dispatch_detach(attachment, &resource)
+                let order = std::sync::Arc::clone(&self.admission_order);
+                let _order_guard = order.lock().await;
+                let result = self.dispatch_detach(attachment, &resource);
+                if let Some(barrier) = admission_barrier.as_mut() {
+                    barrier.release();
+                }
+                result
             }
             FrameType::Standard(StandardFrameType::Ack) => {
-                self.dispatch_ack(frame, caller, attachment, &resource)
+                let order = std::sync::Arc::clone(&self.admission_order);
+                let _order_guard = order.lock().await;
+                let result = self.dispatch_ack(frame, caller, attachment, &resource);
+                if let Some(barrier) = admission_barrier.as_mut() {
+                    barrier.release();
+                }
+                result
             }
             FrameType::Standard(StandardFrameType::UserInput) => {
                 self.dispatch_controller(
-                    frame, caller, attachment, mode, &resource, now_millis, runtime,
+                    frame,
+                    caller,
+                    attachment,
+                    mode,
+                    &resource,
+                    now_millis,
+                    &mut admission_barrier,
+                    runtime,
                 )
                 .await
             }
             FrameType::Standard(StandardFrameType::CancelTurn) => {
                 self.dispatch_governed(
-                    frame, caller, attachment, mode, &resource, now_millis, runtime,
+                    frame,
+                    caller,
+                    attachment,
+                    mode,
+                    &resource,
+                    now_millis,
+                    &mut admission_barrier,
+                    runtime,
                 )
                 .await
             }
             FrameType::Standard(StandardFrameType::SessionConfigure) => {
                 self.dispatch_configuration(
-                    frame, caller, attachment, mode, &resource, now_millis, runtime,
+                    frame,
+                    caller,
+                    attachment,
+                    mode,
+                    &resource,
+                    now_millis,
+                    &mut admission_barrier,
+                    runtime,
                 )
                 .await
             }
@@ -442,6 +647,7 @@ impl SessionHandle {
         mode: Option<AttachMode>,
         resource: &str,
         now_millis: i64,
+        admission_barrier: &mut Option<AdmissionBarrier>,
         runtime: Option<Runtime<'_, S, E, O, H, C, J>>,
     ) -> Result<Outcome, ServerError>
     where
@@ -457,7 +663,9 @@ impl SessionHandle {
         }
         let cancel = cancel_request(frame)?;
         let subject = caller.subject_key();
-        let (decision, execution_id, turn_id) = {
+        let admission_order = std::sync::Arc::clone(&self.admission_order);
+        let order_guard = admission_order.lock_owned().await;
+        let (decision, turn_id) = {
             let mut session = self.lock();
             let Some(attachment) = attachment.cloned() else {
                 return Err(ServerError::NotAuthorizedAttachment);
@@ -469,15 +677,30 @@ impl SessionHandle {
                 ServerError::InvalidFrame("CANCEL_TURN requires turn_id".to_owned())
             })?;
             let turn_id = turn_id.as_str().to_owned();
-            let execution_id = session.execution_for(&turn_id, &subject)?;
-            (
-                session.admission_mut().admit(frame, &subject, resource)?,
-                execution_id,
-                turn_id,
-            )
+            let decision = session.admission_mut().admit(frame, &subject, resource)?;
+            (decision, turn_id)
         };
+        drop(order_guard);
+        let decision = self.reconcile_durable_decision(decision).await?;
+        if let Some(barrier) = admission_barrier.as_mut() {
+            barrier.release();
+        }
         match decision {
-            Decision::Execute(_, reservation) => {
+            Decision::Execute(receipt, reservation) => {
+                let execution = { self.lock().execution_for(&turn_id, &subject) };
+                let execution_id = match execution {
+                    Ok(execution_id) => execution_id,
+                    Err(_) => {
+                        let outcome = OperationResult::Rejected {
+                            code: "TURN_NOT_ACTIVE".to_owned(),
+                            message: "the turn has no active runtime execution".to_owned(),
+                            retryable: false,
+                        };
+                        return self
+                            .settle_result(&receipt, &reservation, outcome, false, now_millis)
+                            .await;
+                    }
+                };
                 let runtime_outcome = match runtime {
                     Some(runtime) => match runtime.capabilities.execution.as_ref() {
                         Some(execution) => Some(
@@ -488,36 +711,25 @@ impl SessionHandle {
                     },
                     None => None,
                 };
-                let mut session = self.lock();
+                let session = self.lock();
                 match runtime_outcome {
                     Some(Ok(())) => {
                         let outcome = OperationResult::CancellationRequested {
                             turn_id,
                             execution_id: execution_id.as_str().to_owned(),
                         };
-                        session.admission_mut().settle(
-                            &reservation,
-                            serde_json::to_value(&outcome)
-                                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
-                            true,
-                            now_millis,
-                        )?;
-                        Ok(Outcome::Executed { outcome })
+                        drop(session);
+                        self.settle_result(&receipt, &reservation, outcome, true, now_millis)
+                            .await
                     }
                     Some(Err(error)) => {
                         if let Some(outcome) = runtime_rejection(&error) {
-                            session.admission_mut().settle(
-                                &reservation,
-                                serde_json::to_value(&outcome).map_err(|serialization| {
-                                    ServerError::InvalidFrame(serialization.to_string())
-                                })?,
-                                false,
-                                now_millis,
-                            )?;
-                            Ok(Outcome::Executed { outcome })
+                            drop(session);
+                            self.settle_result(&receipt, &reservation, outcome, false, now_millis)
+                                .await
                         } else {
                             drop(session);
-                            drop(reservation);
+                            let _ = self.abandon_operation(&receipt, reservation).await;
                             Ok(Outcome::Indeterminate)
                         }
                     }
@@ -527,14 +739,9 @@ impl SessionHandle {
                             message: "runtime.execution is not installed".to_owned(),
                             retryable: false,
                         };
-                        session.admission_mut().settle(
-                            &reservation,
-                            serde_json::to_value(&outcome)
-                                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
-                            false,
-                            now_millis,
-                        )?;
-                        Ok(Outcome::Executed { outcome })
+                        drop(session);
+                        self.settle_result(&receipt, &reservation, outcome, false, now_millis)
+                            .await
                     }
                 }
             }
@@ -555,6 +762,7 @@ impl SessionHandle {
         mode: Option<AttachMode>,
         resource: &str,
         now_millis: i64,
+        admission_barrier: &mut Option<AdmissionBarrier>,
         runtime: Option<Runtime<'_, S, E, O, H, C, J>>,
     ) -> Result<Outcome, ServerError>
     where
@@ -576,6 +784,8 @@ impl SessionHandle {
             .as_str()
             .to_owned();
         let subject = caller.subject_key();
+        let admission_order = std::sync::Arc::clone(&self.admission_order);
+        let order_guard = admission_order.lock_owned().await;
         let decision = {
             let mut session = self.lock();
             let Some(attachment) = attachment.cloned() else {
@@ -586,8 +796,13 @@ impl SessionHandle {
             }
             session.admission_mut().admit(frame, &subject, resource)?
         };
+        drop(order_guard);
+        let decision = self.reconcile_durable_decision(decision).await?;
+        if let Some(barrier) = admission_barrier.as_mut() {
+            barrier.release();
+        }
         match decision {
-            Decision::Execute(_, reservation) => {
+            Decision::Execute(receipt, reservation) => {
                 // The operation is admitted and reserved. The lock is gone
                 // before the runtime call: no lock survives an await.
                 let runtime_outcome = match runtime {
@@ -604,25 +819,36 @@ impl SessionHandle {
                     },
                     None => None,
                 };
-                let mut session = self.lock();
                 match runtime_outcome {
                     Some(Ok(execution)) => {
-                        if session
+                        if self
+                            .lock()
                             .bind_execution(&turn_id, execution.clone(), &subject)
                             .is_err()
                         {
-                            drop(session);
-                            drop(reservation);
+                            let _ = self.abandon_operation(&receipt, reservation).await;
                             return Ok(Outcome::Indeterminate);
                         }
-                        let event = session.delivery_mut().emit_correlated(
-                            resource,
-                            StandardFrameType::UserInputAccepted,
-                            user_input_accepted_payload(&turn_id, &input),
-                            frame.turn_id.clone(),
-                            Some(frame.id.clone()),
-                            now_millis,
-                        )?;
+                        let event = match self
+                            .publish_event_with_principal(
+                                resource,
+                                StandardFrameType::UserInputAccepted,
+                                user_input_accepted_payload(&turn_id, execution.as_str(), &input),
+                                crate::PublicationCorrelation {
+                                    turn_id: frame.turn_id.clone(),
+                                    reference: Some(frame.id.clone()),
+                                },
+                                now_millis,
+                                Some(&subject),
+                            )
+                            .await
+                        {
+                            Ok(event) => event,
+                            Err(_) => {
+                                let _ = self.abandon_operation(&receipt, reservation).await;
+                                return Ok(Outcome::Indeterminate);
+                            }
+                        };
                         let sequence = event.seq.ok_or_else(|| {
                             ServerError::InvalidState(
                                 "accepted input event has no sequence".to_owned(),
@@ -633,31 +859,15 @@ impl SessionHandle {
                             execution_id: execution.as_str().to_owned(),
                             sequence,
                         };
-                        session.admission_mut().settle(
-                            &reservation,
-                            serde_json::to_value(&outcome)
-                                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
-                            true,
-                            now_millis,
-                        )?;
-                        drop(session);
-                        self.notify_delivery();
-                        Ok(Outcome::Executed { outcome })
+                        self.settle_result(&receipt, &reservation, outcome, true, now_millis)
+                            .await
                     }
                     Some(Err(error)) => {
                         if let Some(outcome) = runtime_rejection(&error) {
-                            session.admission_mut().settle(
-                                &reservation,
-                                serde_json::to_value(&outcome).map_err(|serialization| {
-                                    ServerError::InvalidFrame(serialization.to_string())
-                                })?,
-                                false,
-                                now_millis,
-                            )?;
-                            Ok(Outcome::Executed { outcome })
+                            self.settle_result(&receipt, &reservation, outcome, false, now_millis)
+                                .await
                         } else {
-                            drop(session);
-                            drop(reservation);
+                            let _ = self.abandon_operation(&receipt, reservation).await;
                             Ok(Outcome::Indeterminate)
                         }
                     }
@@ -667,14 +877,8 @@ impl SessionHandle {
                             message: "runtime.execution is not installed".to_owned(),
                             retryable: false,
                         };
-                        session.admission_mut().settle(
-                            &reservation,
-                            serde_json::to_value(&outcome)
-                                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
-                            false,
-                            now_millis,
-                        )?;
-                        Ok(Outcome::Executed { outcome })
+                        self.settle_result(&receipt, &reservation, outcome, false, now_millis)
+                            .await
                     }
                 }
             }
@@ -695,6 +899,7 @@ impl SessionHandle {
         mode: Option<AttachMode>,
         resource: &str,
         now_millis: i64,
+        admission_barrier: &mut Option<AdmissionBarrier>,
         runtime: Option<Runtime<'_, S, E, O, H, C, J>>,
     ) -> Result<Outcome, ServerError>
     where
@@ -713,6 +918,8 @@ impl SessionHandle {
             ServerError::InvalidFrame(format!("invalid SESSION_CONFIGURE payload: {error}"))
         })?;
         let subject = caller.subject_key();
+        let admission_order = std::sync::Arc::clone(&self.admission_order);
+        let order_guard = admission_order.lock_owned().await;
         let decision = {
             let mut session = self.lock();
             let Some(attachment) = attachment.cloned() else {
@@ -725,8 +932,13 @@ impl SessionHandle {
             }
             session.admission_mut().admit(frame, &subject, resource)?
         };
+        drop(order_guard);
+        let decision = self.reconcile_durable_decision(decision).await?;
+        if let Some(barrier) = admission_barrier.as_mut() {
+            barrier.release();
+        }
         match decision {
-            Decision::Execute(_, reservation) => {
+            Decision::Execute(receipt, reservation) => {
                 let runtime_result = match runtime {
                     Some(runtime) => match runtime.capabilities.configuration.as_ref() {
                         Some(configuration) => Some(
@@ -763,17 +975,12 @@ impl SessionHandle {
                     }
                     Some(Err(error)) => {
                         let Some(outcome) = runtime_rejection(&error) else {
-                            drop(reservation);
+                            let _ = self.abandon_operation(&receipt, reservation).await;
                             return Ok(Outcome::Indeterminate);
                         };
-                        self.lock().admission_mut().settle(
-                            &reservation,
-                            serde_json::to_value(&outcome)
-                                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
-                            false,
-                            now_millis,
-                        )?;
-                        return Ok(Outcome::Executed { outcome });
+                        return self
+                            .settle_result(&receipt, &reservation, outcome, false, now_millis)
+                            .await;
                     }
                     None => {
                         let rejected = OperationResult::Rejected {
@@ -781,15 +988,9 @@ impl SessionHandle {
                             message: "runtime.configuration is not installed".to_owned(),
                             retryable: false,
                         };
-                        let mut session = self.lock();
-                        session.admission_mut().settle(
-                            &reservation,
-                            serde_json::to_value(&rejected)
-                                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
-                            false,
-                            now_millis,
-                        )?;
-                        return Ok(Outcome::Executed { outcome: rejected });
+                        return self
+                            .settle_result(&receipt, &reservation, rejected, false, now_millis)
+                            .await;
                     }
                 };
                 let accepted = matches!(
@@ -798,14 +999,8 @@ impl SessionHandle {
                         | raep_types::SessionConfigurationResult::Deferred { .. }
                 );
                 let outcome = OperationResult::SessionConfiguration { result };
-                self.lock().admission_mut().settle(
-                    &reservation,
-                    serde_json::to_value(&outcome)
-                        .map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
-                    accepted,
-                    now_millis,
-                )?;
-                Ok(Outcome::Executed { outcome })
+                self.settle_result(&receipt, &reservation, outcome, accepted, now_millis)
+                    .await
             }
             Decision::Duplicate => Ok(Outcome::InFlight),
             Decision::Replay { outcome, .. } => Ok(Outcome::Replayed {
@@ -862,7 +1057,11 @@ fn user_input(frame: &Envelope<Value>) -> Result<raep_types::UserInput, ServerEr
     Ok(input)
 }
 
-fn user_input_accepted_payload(turn_id: &str, input: &raep_types::UserInput) -> Value {
+fn user_input_accepted_payload(
+    turn_id: &str,
+    execution_id: &str,
+    input: &raep_types::UserInput,
+) -> Value {
     let content = match (&input.prompt, &input.content) {
         (Some(prompt), None) => json!([{"type": "text", "text": prompt}]),
         (None, Some(content)) => json!(content),
@@ -870,6 +1069,7 @@ fn user_input_accepted_payload(turn_id: &str, input: &raep_types::UserInput) -> 
     };
     json!({
         "turn_id": turn_id,
+        "execution_id": execution_id,
         "origin": {"kind": "user"},
         "content": content,
         "position": 0,
@@ -915,5 +1115,37 @@ fn attachment_error(error: AttachmentError) -> ServerError {
         }
         AttachmentError::SessionClosed => ServerError::InvalidState("session closed".to_owned()),
         other => ServerError::InvalidFrame(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_supported_operation;
+    use raep_types::{FrameType, OperationCatalog, StandardFrameType};
+
+    #[test]
+    fn only_operations_with_dispatch_handlers_are_reported_as_supported() {
+        let catalog = OperationCatalog::new(1);
+        for kind in [
+            StandardFrameType::SessionAttach,
+            StandardFrameType::SessionDetach,
+            StandardFrameType::Ack,
+            StandardFrameType::UserInput,
+            StandardFrameType::CancelTurn,
+            StandardFrameType::SessionConfigure,
+        ] {
+            assert!(is_supported_operation(&FrameType::Standard(kind), &catalog));
+        }
+        for kind in [
+            StandardFrameType::HistoryGet,
+            StandardFrameType::JobGet,
+            StandardFrameType::JobList,
+            StandardFrameType::CancelJob,
+        ] {
+            assert!(!is_supported_operation(
+                &FrameType::Standard(kind),
+                &catalog
+            ));
+        }
     }
 }

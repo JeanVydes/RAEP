@@ -22,19 +22,28 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use raep_server::{
     attachments::AttachmentId,
-    dispatch::{Authenticated, Outcome, Request},
+    dispatch::{AdmissionBarrier, Authenticated, Outcome, Request},
     SessionHandle,
 };
 use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType};
 use serde_json::Value;
-use std::{collections::VecDeque, sync::Arc, time::Duration};
-use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
+use std::{collections::VecDeque, panic::AssertUnwindSafe, sync::Arc, time::Duration};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::{JoinHandle, JoinSet},
+    time::Instant,
+};
 
 const OUTBOUND_CAPACITY: usize = 32;
+const WS_EVENT_BATCH_ITEMS: usize = 32;
+const MAX_PENDING_FRAMES: usize = 96;
+const MAX_IN_FLIGHT_COMMANDS: usize = 16;
+const MAX_IN_FLIGHT_CANCELLATIONS: usize = 4;
 const AUTHORIZATION_RECHECK: Duration = Duration::from_secs(15);
+const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Negotiates authentication, the RAEP subprotocol, and upgrades.
 pub async fn upgrade<A, U>(
@@ -87,19 +96,37 @@ where
 {
     let (mut sink, mut source) = socket.split();
     let (outbound, mut outbound_rx) = mpsc::channel::<Message>(OUTBOUND_CAPACITY);
+    let (close_tx, mut close_rx) = oneshot::channel::<Message>();
     let writer = tokio::spawn(async move {
-        while let Some(message) = outbound_rx.recv().await {
-            if sink.send(message).await.is_err() {
-                break;
+        loop {
+            tokio::select! {
+                biased;
+                close = &mut close_rx => {
+                    if let Ok(message) = close {
+                        let _ = tokio::time::timeout(Duration::from_millis(500), sink.send(message)).await;
+                    }
+                    break;
+                }
+                message = outbound_rx.recv() => match message {
+                    Some(message) => {
+                        let is_close = matches!(message, Message::Close(_));
+                        if send_or_close(&mut sink, &mut close_rx, message).await.is_err() || is_close {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
             }
         }
     });
-    let mut writer = WriterGuard(writer);
+    let mut writer = WriterGuard::new(writer, close_tx);
+    let mut pending = VecDeque::<Envelope<Value>>::new();
+    let mut pending_pongs = VecDeque::new();
 
     let Some(hello) = state.server().hello(identity_now()).ok() else {
         return;
     };
-    if !queue_frame(&outbound, &hello) {
+    if !queue_frame(&outbound, &mut pending, &hello) {
         return;
     }
 
@@ -107,6 +134,11 @@ where
         principal: identity.principal().clone(),
         expires_at_millis: identity.expires_at_millis(),
     };
+    let mut command_tasks = JoinSet::<CommandCompletion>::new();
+    let mut active_commands = 0usize;
+    let mut active_cancellations = 0usize;
+    let mut admission_tail: Option<oneshot::Receiver<()>> = None;
+    let mut attachment_pending = false;
     let mut attachment: Option<AttachmentId> = None;
     let mut attachment_generation: Option<u64> = None;
     let mut subscription: Option<WebSocketAttachmentGuard> = None;
@@ -114,111 +146,147 @@ where
     let mut attached_session: Option<String> = None;
     let mut attached_handle: Option<SessionHandle> = None;
     let mut seen = 0u64;
-    let mut pending = VecDeque::<Envelope<Value>>::new();
     let mut close_after_pending = false;
+    let mut next_authorization_check = Instant::now() + AUTHORIZATION_RECHECK;
     let expires_at = identity.expires_at_millis().map(|expires| {
         let remaining = expires.saturating_sub(identity_now()).max(0) as u64;
         Instant::now() + Duration::from_millis(remaining)
     });
-    let mut authorization_checks = tokio::time::interval_at(
-        Instant::now() + AUTHORIZATION_RECHECK,
-        AUTHORIZATION_RECHECK,
-    );
-    authorization_checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
     loop {
-        if let Some(frame) = pending.pop_front() {
-            if !queue_frame(&outbound, &frame) {
-                break;
-            }
-            continue;
-        }
-        if close_after_pending {
+        if close_after_pending && pending.is_empty() {
             break;
         }
 
-        let event_wait =
-            wait_for_session_events(attached_handle.clone(), seen, state.event_batch_limit());
+        let event_wait = wait_for_session_events(
+            attached_handle.clone(),
+            seen,
+            state.event_batch_limit().min(WS_EVENT_BATCH_ITEMS),
+        );
         tokio::pin!(event_wait);
         tokio::select! {
-            biased;
             inbound = source.next() => match inbound {
                 Some(Ok(Message::Text(text))) => {
                     let frame = match serde_json::from_str::<Envelope<Value>>(&text) {
                         Ok(frame) => frame,
                         Err(_) => {
-                            if !queue_frame(&outbound, &error_frame("INVALID_FRAME", "the frame is not a RAEP envelope", false)) { break; }
+                            if !queue_frame(&outbound, &mut pending, &error_frame("INVALID_FRAME", "the frame is not a RAEP envelope", false)) { break; }
                             continue;
                         }
                     };
-                    let now = identity_now();
-                    if identity.is_expired(now) {
-                        let _ = outbound.try_send(Message::Close(Some(CloseFrame { code: 4001, reason: "the credential expired".into() })));
+                    if identity.is_expired(identity_now()) {
+                        writer.request_close(Message::Close(Some(CloseFrame { code: 4001, reason: "the credential expired".into() })));
                         break;
                     }
                     let is_attach = matches!(frame.kind, FrameType::Standard(StandardFrameType::SessionAttach));
+                    let is_cancel = matches!(frame.kind, FrameType::Standard(StandardFrameType::CancelTurn));
                     let resource = if is_attach && frame.session_id.is_empty() {
-                        "new".to_owned()
+                        "new"
                     } else {
-                        frame.session_id.clone()
+                        frame.session_id.as_str()
                     };
                     if resource.is_empty() {
-                        if !queue_frame(&outbound, &correlated_error(&frame, "INVALID_FRAME", "the frame addresses no session", false)) { break; }
+                        if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "INVALID_FRAME", "the frame addresses no session", false)) { break; }
                         continue;
                     }
                     if attached_session.as_deref().is_some_and(|attached| attached != resource) {
-                        if !queue_frame(&outbound, &correlated_error(&frame, "FORBIDDEN", "connection is attached to another session", false)) { break; }
+                        if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "FORBIDDEN", "connection is attached to another session", false)) { break; }
                         continue;
                     }
-                    let operation = operation_name(&frame);
-                    let authorization_resource = match operation_authorization_resource(&frame, &resource) {
-                        Some(resource) => resource,
-                        None => {
-                            if !queue_frame(&outbound, &correlated_error(&frame, "INVALID_FRAME", "invalid operation authorization resource", false)) { break; }
-                            continue;
-                        }
-                    };
-                    let scope = match operation_scope(operation, &authorization_resource) {
-                        Some(scope) => scope,
-                        None => {
-                            if !queue_frame(&outbound, &correlated_error(&frame, "INVALID_FRAME", "invalid operation or resource scope", false)) { break; }
-                            continue;
-                        }
-                    };
-                    match state.authorizer().authorize(&identity.subject(), &scope).await {
-                        Ok(raep_ports::Authorization::Allowed) => {}
-                        Ok(raep_ports::Authorization::Denied { reason }) => {
-                            if !queue_frame(&outbound, &correlated_error(&frame, "FORBIDDEN", &reason, false)) { break; }
-                            continue;
-                        }
-                        Err(_) => {
-                            if !queue_frame(&outbound, &correlated_error(&frame, "UNAVAILABLE", "the policy could not be evaluated", true)) { break; }
-                            continue;
-                        }
+                    if attachment_pending {
+                        if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "SESSION_BUSY", "the attachment is still being authorized", true)) { break; }
+                        continue;
                     }
-
-                    let result = match request_session(&state, &resource, &frame).await {
-                        Ok(mut handle) => {
-                            state.server().dispatch(
-                                &mut handle,
-                                Request {
-                                    frame: &frame,
-                                    caller: &caller,
-                                    attachment: attachment.as_ref(),
-                                    attachment_generation,
-                                    mode: mode.clone(),
-                                    now_millis: now,
-                                },
-                            ).await
-                        }
-                        Err(error) => Err(error),
+                    let reserved_output = pending
+                        .len()
+                        .saturating_add(active_commands)
+                        .saturating_add(active_cancellations);
+                    if reserved_output >= MAX_PENDING_FRAMES
+                        || (is_cancel && active_cancellations >= MAX_IN_FLIGHT_CANCELLATIONS)
+                        || (!is_cancel && active_commands >= MAX_IN_FLIGHT_COMMANDS)
+                    {
+                        if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "SESSION_BUSY", "the connection command limit is reached", true)) { break; }
+                        continue;
+                    }
+                    if is_attach {
+                        attachment_pending = true;
+                    }
+                    let admission_ticket = if requires_ordered_admission(&frame) {
+                        let (release, admitted) = oneshot::channel();
+                        let previous = admission_tail.replace(admitted);
+                        Some(AdmissionTicket {
+                            previous,
+                            release: Some(release),
+                        })
+                    } else {
+                        None
                     };
-                    match result {
+                    let fallback_frame = frame.clone();
+                    let task_state = state.clone();
+                    let task_identity = identity.clone();
+                    let task_caller = caller.clone();
+                    let task_attachment = attachment.clone();
+                    let task_generation = attachment_generation;
+                    let task_mode = mode.clone();
+                    let task = process_command(
+                        task_state,
+                        CommandContext {
+                            identity: task_identity,
+                            caller: task_caller,
+                            frame,
+                            is_attach,
+                            is_cancel,
+                            attached_session: attached_session.clone(),
+                            attachment: task_attachment,
+                            attachment_generation: task_generation,
+                            mode: task_mode,
+                            admission_ticket,
+                        },
+                    );
+                    command_tasks.spawn(async move {
+                        AssertUnwindSafe(task)
+                            .catch_unwind()
+                            .await
+                            .unwrap_or(CommandCompletion {
+                                frame: fallback_frame,
+                                is_attach,
+                                is_cancel,
+                                result: Err(CommandFailure::Panicked),
+                            })
+                    });
+                    if is_cancel {
+                        active_cancellations += 1;
+                    } else {
+                        active_commands += 1;
+                    }
+                }
+                Some(Ok(Message::Binary(_))) => {
+                    let _ = outbound.try_send(Message::Close(Some(CloseFrame { code: 4400, reason: "RAEP requires text JSON frames".into() })));
+                    break;
+                }
+                Some(Ok(Message::Ping(payload))) => {
+                    if pending_pongs.len() >= 16 { break; }
+                    pending_pongs.push_back(payload);
+                }
+                Some(Ok(Message::Pong(_))) => {}
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+            },
+            completed = command_tasks.join_next(), if !command_tasks.is_empty() => match completed {
+                Some(Ok(completion)) => {
+                    if completion.is_cancel {
+                        active_cancellations = active_cancellations.saturating_sub(1);
+                    } else {
+                        active_commands = active_commands.saturating_sub(1);
+                    }
+                    if completion.is_attach {
+                        attachment_pending = false;
+                    }
+                    let frame = completion.frame;
+                    match completion.result {
                         Ok(Outcome::Attached { session_id, attachment_id: id, mode: attached_mode, generation, created, last_seq }) => {
                             let handle = match state.server().session(&session_id) {
                                 Ok(handle) => handle,
                                 Err(error) => {
-                                    if !queue_frame(&outbound, &correlated_error(&frame, error.wire_code(), &error.to_string(), error.retryable())) { break; }
+                                    if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, error.wire_code(), &error.to_string(), error.retryable())) { break; }
                                     continue;
                                 }
                             };
@@ -240,9 +308,24 @@ where
                                 serde_json::json!({"created": created, "mode": attached_mode, "last_seq": last_seq}),
                             );
                             answer.session_id = session_id.clone();
-                            if queue_frame_result(&outbound, &answer).is_err() { break; }
-                            match handle.events_after(resume_from_seq, state.event_batch_limit(), MAX_REPLAY_BATCH_BYTES) {
-                                Ok(events) => pending.extend(events),
+                            if queue_frame_result(&outbound, &mut pending, &answer).is_err() { break; }
+                            match handle.events_after(resume_from_seq, state.event_batch_limit().min(WS_EVENT_BATCH_ITEMS), MAX_REPLAY_BATCH_BYTES) {
+                                Ok(events) => {
+                                    for event in events {
+                                        let Some(sequence) = event.seq else {
+                                            pending.push_back(recovery_required(&session_id));
+                                            close_after_pending = true;
+                                            break;
+                                        };
+                                        if seen.checked_add(1) != Some(sequence) {
+                                            pending.push_back(recovery_required(&session_id));
+                                            close_after_pending = true;
+                                            break;
+                                        }
+                                        seen = sequence;
+                                        pending.push_back(event);
+                                    }
+                                }
                                 Err(_) => {
                                     pending.push_back(recovery_required(&session_id));
                                     close_after_pending = true;
@@ -251,10 +334,10 @@ where
                         }
                         Ok(Outcome::Executed { outcome }) => {
                             let Some(answer) = operation_result_frame(&frame, outcome, false) else {
-                                if !queue_frame(&outbound, &correlated_error(&frame, "INTERNAL", "could not encode the operation result", false)) { break; }
+                                if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "INTERNAL", "could not encode the operation result", false)) { break; }
                                 continue;
                             };
-                            if queue_frame_result(&outbound, &answer).is_err() { break; }
+                            if queue_frame_result(&outbound, &mut pending, &answer).is_err() { break; }
                             if matches!(frame.kind, FrameType::Standard(StandardFrameType::SessionDetach)) {
                                 attachment = None;
                                 attachment_generation = None;
@@ -265,37 +348,97 @@ where
                             }
                         }
                         Ok(Outcome::InFlight) => {
-                            if !queue_frame(&outbound, &correlated_error(&frame, "SESSION_BUSY", "the operation is still running", true)) { break; }
+                            if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "SESSION_BUSY", "the operation is still running", true)) { break; }
                         }
                         Ok(Outcome::Replayed { outcome: Some(outcome) }) => {
                             let Some(answer) = operation_result_frame(&frame, outcome, true) else {
-                                if !queue_frame(&outbound, &correlated_error(&frame, "INTERNAL", "could not encode the replayed result", false)) { break; }
+                                if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "INTERNAL", "could not encode the replayed result", false)) { break; }
                                 continue;
                             };
-                            if queue_frame_result(&outbound, &answer).is_err() { break; }
+                            if queue_frame_result(&outbound, &mut pending, &answer).is_err() { break; }
                         }
                         Ok(Outcome::Replayed { outcome: None }) => {
-                            if !queue_frame(&outbound, &correlated_error(&frame, "OUTCOME_NOT_RETAINED", "the original result is no longer retained", false)) { break; }
+                            if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "OUTCOME_NOT_RETAINED", "the original result is no longer retained", false)) { break; }
                         }
                         Ok(Outcome::Indeterminate) => {
-                            if !queue_frame(&outbound, &correlated_error(&frame, "IDEMPOTENCY_CONFLICT", "the operation's outcome is indeterminate; reconcile before retrying", false)) { break; }
+                            if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "IDEMPOTENCY_CONFLICT", "the operation's outcome is indeterminate; reconcile before retrying", false)) { break; }
                         }
-                        Err(error) => {
-                            if !queue_frame(&outbound, &correlated_error(&frame, error.wire_code(), &error.to_string(), error.retryable())) { break; }
+                        Err(CommandFailure::Wire { code, message, retryable }) => {
+                            if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, &code, &message, retryable)) { break; }
+                        }
+                        Err(CommandFailure::Server(error)) => {
+                            if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, error.wire_code(), &error.to_string(), error.retryable())) { break; }
+                        }
+                        Err(CommandFailure::Panicked) => {
+                            if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "INTERNAL", "the supervised command failed", false)) { break; }
                         }
                     }
                 }
-                Some(Ok(Message::Binary(_))) => {
-                    let _ = outbound.try_send(Message::Close(Some(CloseFrame { code: 4400, reason: "RAEP requires text JSON frames".into() })));
-                    break;
-                }
-                Some(Ok(Message::Ping(payload))) => {
-                    if outbound.try_send(Message::Pong(payload)).is_err() { break; }
-                }
-                Some(Ok(Message::Pong(_))) => {}
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Err(_)) | None => break,
             },
-            events = &mut event_wait => match events {
+            permit = outbound.reserve(), if !pending.is_empty() || !pending_pongs.is_empty() => match permit {
+                Ok(permit) => {
+                    if identity.is_expired(identity_now()) {
+                        writer.request_close(Message::Close(Some(CloseFrame { code: 4001, reason: "the credential expired".into() })));
+                        break;
+                    }
+                    if Instant::now() >= next_authorization_check {
+                        next_authorization_check = Instant::now() + AUTHORIZATION_RECHECK;
+                        let denial = revalidate_authority(
+                            &state,
+                            &identity,
+                            attached_session.as_deref(),
+                            attached_handle.as_ref(),
+                            attachment.as_ref(),
+                            attachment_generation,
+                            mode.as_ref(),
+                        ).await;
+                        if identity.is_expired(identity_now()) {
+                            writer.request_close(Message::Close(Some(CloseFrame { code: 4001, reason: "the credential expired".into() })));
+                            break;
+                        }
+                        if !attachment_generation_is_current(
+                            &identity,
+                            attached_handle.as_ref(),
+                            attachment.as_ref(),
+                            attachment_generation,
+                            mode.as_ref(),
+                        ) {
+                            writer.request_close(Message::Close(Some(CloseFrame { code: 4003, reason: "the attachment authority was revoked".into() })));
+                            break;
+                        }
+                        if denial.is_some() {
+                            // Queued data has already passed the prior policy
+                            // check. Abort the writer so no buffered frame is
+                            // emitted after this revocation was detected.
+                            writer.request_close(Message::Close(Some(CloseFrame { code: 4003, reason: "the authority was revoked".into() })));
+                            break;
+                        }
+                    }
+                    if identity.is_expired(identity_now()) {
+                        writer.request_close(Message::Close(Some(CloseFrame { code: 4001, reason: "the credential expired".into() })));
+                        break;
+                    }
+                    if !attachment_generation_is_current(
+                        &identity,
+                        attached_handle.as_ref(),
+                        attachment.as_ref(),
+                        attachment_generation,
+                        mode.as_ref(),
+                    ) {
+                        writer.request_close(Message::Close(Some(CloseFrame { code: 4003, reason: "the attachment authority was revoked".into() })));
+                        break;
+                    }
+                    if let Some(pong) = pending_pongs.pop_front() {
+                        permit.send(Message::Pong(pong));
+                    } else if let Some(frame) = pending.pop_front() {
+                        let Ok(text) = serde_json::to_string(&frame) else { break; };
+                        permit.send(Message::Text(text.into()));
+                    }
+                }
+                Err(_) => break,
+            },
+            events = &mut event_wait, if pending.is_empty() => match events {
                 Ok(events) => {
                     for event in events {
                         let Some(sequence) = event.seq else {
@@ -317,71 +460,285 @@ where
                     close_after_pending = true;
                 }
             },
-            _ = authorization_checks.tick() => {
+            _ = tokio::time::sleep_until(next_authorization_check) => {
+                next_authorization_check = Instant::now() + AUTHORIZATION_RECHECK;
                 if identity.is_expired(identity_now()) {
-                    pending.push_back(error_frame("UNAUTHENTICATED", "the credential expired", false));
-                    close_after_pending = true;
-                    continue;
+                    writer.request_close(Message::Close(Some(CloseFrame { code: 4001, reason: "the credential expired".into() })));
+                    break;
                 }
-                if let Some(session_id) = attached_session.as_deref() {
-                    let attachment_is_current = match (
-                        attached_handle.as_ref(),
-                        attachment.as_ref(),
-                        attachment_generation,
-                        mode.as_ref(),
-                    ) {
-                        (Some(session), Some(id), Some(generation), Some(mode)) => session
-                            .lock()
-                            .attachments()
-                            .generation_for(id, &identity.subject(), mode)
-                            == Some(generation),
-                        _ => false,
-                    };
-                    if !attachment_is_current {
-                        pending.push_back(error_frame(
-                            "FORBIDDEN",
-                            "the attachment generation was revoked",
-                            false,
-                        ));
-                        close_after_pending = true;
-                        continue;
-                    }
-                    match operation_scope("session.observe", session_id) {
-                        Some(scope) => match state.authorizer().authorize(&identity.subject(), &scope).await {
-                            Ok(raep_ports::Authorization::Allowed) => {}
-                            Ok(raep_ports::Authorization::Denied { reason }) => {
-                                pending.push_back(error_frame("FORBIDDEN", &reason, false));
-                                close_after_pending = true;
-                            }
-                            Err(_) => {
-                                pending.push_back(error_frame("UNAVAILABLE", "the policy could not be evaluated", true));
-                                close_after_pending = true;
-                            }
-                        },
-                        None => {
-                            pending.push_back(error_frame("INVALID_FRAME", "invalid session identifier", false));
-                            close_after_pending = true;
-                        }
-                    }
+                let denial = revalidate_authority(
+                    &state,
+                    &identity,
+                    attached_session.as_deref(),
+                    attached_handle.as_ref(),
+                    attachment.as_ref(),
+                    attachment_generation,
+                    mode.as_ref(),
+                ).await;
+                if identity.is_expired(identity_now()) {
+                    writer.request_close(Message::Close(Some(CloseFrame { code: 4001, reason: "the credential expired".into() })));
+                    break;
+                }
+                if !attachment_generation_is_current(
+                    &identity,
+                    attached_handle.as_ref(),
+                    attachment.as_ref(),
+                    attachment_generation,
+                    mode.as_ref(),
+                ) {
+                    writer.request_close(Message::Close(Some(CloseFrame { code: 4003, reason: "the attachment authority was revoked".into() })));
+                    break;
+                }
+                if denial.is_some() {
+                    // A revocation must not leave already queued event frames
+                    // draining through the writer after detection. Close the
+                    // carrier immediately; the client resumes from its ACKed
+                    // cursor on a newly authorized attachment.
+                    writer.request_close(Message::Close(Some(CloseFrame { code: 4003, reason: "the authority was revoked".into() })));
+                    break;
                 }
             },
             _ = expiry_sleep(expires_at) => {
-                let _ = outbound.try_send(Message::Close(Some(CloseFrame { code: 4001, reason: "the credential expired".into() })));
+                writer.request_close(Message::Close(Some(CloseFrame { code: 4001, reason: "the credential expired".into() })));
                 break;
             },
-            _ = &mut writer.0 => break,
+            _ = &mut writer.task => break,
         }
     }
     drop(outbound);
-    writer.0.abort();
+    command_tasks.abort_all();
+    writer.finish().await;
     drop(subscription);
 }
 
-struct WriterGuard(JoinHandle<()>);
+enum CommandFailure {
+    Server(raep_server::ServerError),
+    Wire {
+        code: String,
+        message: String,
+        retryable: bool,
+    },
+    Panicked,
+}
+
+struct CommandCompletion {
+    frame: Envelope<Value>,
+    is_attach: bool,
+    is_cancel: bool,
+    result: Result<Outcome, CommandFailure>,
+}
+
+struct CommandContext {
+    identity: Identity,
+    caller: Authenticated,
+    frame: Envelope<Value>,
+    is_attach: bool,
+    is_cancel: bool,
+    attached_session: Option<String>,
+    attachment: Option<AttachmentId>,
+    attachment_generation: Option<u64>,
+    mode: Option<AttachMode>,
+    admission_ticket: Option<AdmissionTicket>,
+}
+
+struct AdmissionTicket {
+    previous: Option<oneshot::Receiver<()>>,
+    release: Option<oneshot::Sender<()>>,
+}
+
+async fn process_command<A, U>(
+    state: Arc<SharedState<A, U>>,
+    command: CommandContext,
+) -> CommandCompletion
+where
+    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
+    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
+{
+    let CommandContext {
+        identity,
+        caller,
+        frame,
+        is_attach,
+        is_cancel,
+        attached_session,
+        attachment,
+        attachment_generation,
+        mode,
+        mut admission_ticket,
+    } = command;
+    let failure = |code: &str, message: String, retryable: bool| CommandFailure::Wire {
+        code: code.to_owned(),
+        message,
+        retryable,
+    };
+    let result = async {
+        let now = identity_now();
+        if identity.is_expired(now) {
+            return Err(CommandFailure::Server(raep_server::ServerError::Expired));
+        }
+        let resource = if is_attach && frame.session_id.is_empty() {
+            "new".to_owned()
+        } else {
+            frame.session_id.clone()
+        };
+        if resource.is_empty() {
+            return Err(failure(
+                "INVALID_FRAME",
+                "the frame addresses no session".to_owned(),
+                false,
+            ));
+        }
+        if attached_session
+            .as_deref()
+            .is_some_and(|attached| attached != resource)
+        {
+            return Err(failure(
+                "FORBIDDEN",
+                "connection is attached to another session".to_owned(),
+                false,
+            ));
+        }
+        let operation = operation_name(&frame);
+        let authorization_resource = operation_authorization_resource(&frame, &resource)
+            .ok_or_else(|| {
+                failure(
+                    "INVALID_FRAME",
+                    "invalid operation authorization resource".to_owned(),
+                    false,
+                )
+            })?;
+        let scope = operation_scope(operation, &authorization_resource).ok_or_else(|| {
+            failure(
+                "INVALID_FRAME",
+                "invalid operation or resource scope".to_owned(),
+                false,
+            )
+        })?;
+        match tokio::time::timeout(
+            AUTHORIZATION_TIMEOUT,
+            state.authorizer().authorize(&identity.subject(), &scope),
+        )
+        .await
+        {
+            Ok(Ok(raep_ports::Authorization::Allowed)) => {}
+            Ok(Ok(raep_ports::Authorization::Denied { reason })) => {
+                return Err(failure("FORBIDDEN", reason, false));
+            }
+            Ok(Err(_)) | Err(_) => {
+                return Err(failure(
+                    "UNAVAILABLE",
+                    "the policy could not be evaluated".to_owned(),
+                    true,
+                ));
+            }
+        }
+        if identity.is_expired(identity_now()) {
+            return Err(CommandFailure::Server(raep_server::ServerError::Expired));
+        }
+        if let Some(previous) = admission_ticket
+            .as_mut()
+            .and_then(|ticket| ticket.previous.take())
+        {
+            // A preceding rejected or cancelled command drops its sender;
+            // either way its place in the receive-order chain is released.
+            let _ = previous.await;
+        }
+        if identity.is_expired(identity_now()) {
+            return Err(CommandFailure::Server(raep_server::ServerError::Expired));
+        }
+        let mut handle = request_session(&state, &resource, &frame)
+            .await
+            .map_err(CommandFailure::Server)?;
+        if identity.is_expired(identity_now()) {
+            return Err(CommandFailure::Server(raep_server::ServerError::Expired));
+        }
+        let dispatch_now = identity_now();
+        let admission_barrier = admission_ticket.map(|mut ticket| {
+            AdmissionBarrier::new(move || {
+                if let Some(release) = ticket.release.take() {
+                    let _ = release.send(());
+                }
+            })
+        });
+        state
+            .server()
+            .dispatch(
+                &mut handle,
+                Request {
+                    frame: &frame,
+                    caller: &caller,
+                    attachment: attachment.as_ref(),
+                    attachment_generation,
+                    mode,
+                    now_millis: dispatch_now,
+                },
+                admission_barrier,
+            )
+            .await
+            .map_err(CommandFailure::Server)
+    }
+    .await;
+    CommandCompletion {
+        frame,
+        is_attach,
+        is_cancel,
+        result,
+    }
+}
+
+fn requires_ordered_admission(frame: &Envelope<Value>) -> bool {
+    matches!(
+        frame.kind,
+        FrameType::Standard(
+            StandardFrameType::SessionAttach
+                | StandardFrameType::SessionDetach
+                | StandardFrameType::Ack
+                | StandardFrameType::UserInput
+                | StandardFrameType::CancelTurn
+                | StandardFrameType::SessionConfigure
+        )
+    )
+}
+
+struct WriterGuard {
+    task: JoinHandle<()>,
+    close_tx: Option<oneshot::Sender<Message>>,
+    close_requested: bool,
+}
+
+impl WriterGuard {
+    fn new(task: JoinHandle<()>, close_tx: oneshot::Sender<Message>) -> Self {
+        Self {
+            task,
+            close_tx: Some(close_tx),
+            close_requested: false,
+        }
+    }
+
+    fn request_close(&mut self, message: Message) {
+        self.close_requested = true;
+        if let Some(close_tx) = self.close_tx.take() {
+            let _ = close_tx.send(message);
+        }
+    }
+
+    async fn finish(&mut self) {
+        if self.close_requested {
+            if tokio::time::timeout(Duration::from_secs(1), &mut self.task)
+                .await
+                .is_err()
+            {
+                self.task.abort();
+            }
+        } else {
+            self.task.abort();
+        }
+    }
+}
 
 impl Drop for WriterGuard {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
 }
 
@@ -427,18 +784,142 @@ async fn expiry_sleep(expires_at: Option<Instant>) {
     }
 }
 
-fn queue_frame(outbound: &mpsc::Sender<Message>, frame: &Envelope<Value>) -> bool {
-    let Ok(text) = serde_json::to_string(frame) else {
+fn queue_frame(
+    _outbound: &mpsc::Sender<Message>,
+    pending: &mut VecDeque<Envelope<Value>>,
+    frame: &Envelope<Value>,
+) -> bool {
+    if serde_json::to_string(frame).is_err() {
         return false;
-    };
-    outbound.try_send(Message::Text(text.into())).is_ok()
+    }
+    if pending.len() >= MAX_PENDING_FRAMES {
+        return false;
+    }
+    pending.push_back(frame.clone());
+    true
 }
 
-fn queue_frame_result(outbound: &mpsc::Sender<Message>, frame: &Envelope<Value>) -> Result<(), ()> {
-    if queue_frame(outbound, frame) {
+fn queue_frame_result(
+    outbound: &mpsc::Sender<Message>,
+    pending: &mut VecDeque<Envelope<Value>>,
+    frame: &Envelope<Value>,
+) -> Result<(), ()> {
+    if queue_frame(outbound, pending, frame) {
         Ok(())
     } else {
         Err(())
+    }
+}
+
+async fn revalidate_authority<A, U>(
+    state: &SharedState<A, U>,
+    identity: &Identity,
+    session_id: Option<&str>,
+    session: Option<&SessionHandle>,
+    attachment: Option<&AttachmentId>,
+    generation: Option<u64>,
+    mode: Option<&AttachMode>,
+) -> Option<Envelope<Value>>
+where
+    A: raep_ports::Authorizer,
+    U: raep_ports::Authenticator,
+{
+    if identity.is_expired(identity_now()) {
+        return Some(error_frame(
+            "UNAUTHENTICATED",
+            "the credential expired",
+            false,
+        ));
+    }
+    let session_id = session_id?;
+    if !attachment_generation_is_current(identity, session, attachment, generation, mode) {
+        return Some(error_frame(
+            "FORBIDDEN",
+            "the attachment generation was revoked",
+            false,
+        ));
+    }
+    let Some(scope) = operation_scope("session.observe", session_id) else {
+        return Some(error_frame(
+            "INVALID_FRAME",
+            "invalid session identifier",
+            false,
+        ));
+    };
+    let decision = tokio::time::timeout(
+        AUTHORIZATION_TIMEOUT,
+        state.authorizer().authorize(&identity.subject(), &scope),
+    )
+    .await;
+    if identity.is_expired(identity_now()) {
+        return Some(error_frame(
+            "UNAUTHENTICATED",
+            "the credential expired",
+            false,
+        ));
+    }
+    if !attachment_generation_is_current(identity, session, attachment, generation, mode) {
+        return Some(error_frame(
+            "FORBIDDEN",
+            "the attachment generation was revoked",
+            false,
+        ));
+    }
+    match decision {
+        Ok(Ok(raep_ports::Authorization::Allowed)) => None,
+        Ok(Ok(raep_ports::Authorization::Denied { reason })) => {
+            Some(error_frame("FORBIDDEN", &reason, false))
+        }
+        Ok(Err(_)) | Err(_) => Some(error_frame(
+            "UNAVAILABLE",
+            "the policy could not be evaluated",
+            true,
+        )),
+    }
+}
+
+fn attachment_generation_is_current(
+    identity: &Identity,
+    session: Option<&SessionHandle>,
+    attachment: Option<&AttachmentId>,
+    generation: Option<u64>,
+    mode: Option<&AttachMode>,
+) -> bool {
+    match (session, attachment, generation, mode) {
+        (None, None, None, None) => true,
+        (Some(session), Some(id), Some(generation), Some(mode)) => {
+            session
+                .lock()
+                .attachments()
+                .generation_for(id, &identity.subject(), mode)
+                == Some(generation)
+        }
+        _ => false,
+    }
+}
+
+async fn send_or_close<S>(
+    sink: &mut S,
+    close_rx: &mut oneshot::Receiver<Message>,
+    message: Message,
+) -> Result<(), ()>
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    let mut send = Box::pin(sink.send(message));
+    tokio::select! {
+        biased;
+        close = &mut *close_rx => {
+            drop(send);
+            if let Ok(close) = close {
+                let _ = tokio::time::timeout(Duration::from_millis(500), sink.send(close)).await;
+            }
+            Err(())
+        }
+        result = &mut send => match result {
+            Ok(()) => Ok(()),
+            Err(_) => Err(()),
+        }
     }
 }
 

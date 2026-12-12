@@ -8,8 +8,9 @@
 
 use futures_util::StreamExt;
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 
 const CREDENTIAL: &str = "alice";
 
@@ -70,8 +71,162 @@ impl raep_ports::Authorizer for TestAuthorizer {
     }
 }
 
+#[derive(Clone)]
+struct RevocableAuthorizer {
+    revoked: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl raep_ports::Authorizer for RevocableAuthorizer {
+    type Error = std::convert::Infallible;
+
+    fn authorize<'a>(
+        &'a self,
+        principal: &'a str,
+        _scope: &'a raep_domain::Scope,
+    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authorization, Self::Error>> {
+        Box::pin(async move {
+            Ok(
+                if principal == "alice" && !self.revoked.load(std::sync::atomic::Ordering::SeqCst) {
+                    raep_ports::Authorization::Allowed
+                } else {
+                    raep_ports::Authorization::Denied {
+                        reason: "authority revoked".to_owned(),
+                    }
+                },
+            )
+        })
+    }
+}
+
+#[derive(Clone)]
+struct FirstSubmitGateAuthorizer {
+    first_submit_waiting: Arc<tokio::sync::Semaphore>,
+    release_first_submit: Arc<tokio::sync::Semaphore>,
+    later_submit_authorized: Arc<tokio::sync::Semaphore>,
+    first_submit_claimed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl raep_ports::Authorizer for FirstSubmitGateAuthorizer {
+    type Error = std::convert::Infallible;
+
+    fn authorize<'a>(
+        &'a self,
+        principal: &'a str,
+        scope: &'a raep_domain::Scope,
+    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authorization, Self::Error>> {
+        Box::pin(async move {
+            if scope.as_str().starts_with("execution.submit@") {
+                if !self
+                    .first_submit_claimed
+                    .swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    self.first_submit_waiting.add_permits(1);
+                    if let Ok(permit) = self.release_first_submit.acquire().await {
+                        permit.forget();
+                    }
+                } else {
+                    self.later_submit_authorized.add_permits(1);
+                }
+            }
+            Ok(if principal == "alice" {
+                raep_ports::Authorization::Allowed
+            } else {
+                raep_ports::Authorization::Denied {
+                    reason: "not granted".to_owned(),
+                }
+            })
+        })
+    }
+}
+
+#[derive(Clone)]
+struct ExpiringAuthenticator;
+
+impl raep_ports::Authenticator for ExpiringAuthenticator {
+    type Error = raep_http::auth::AuthError;
+
+    fn authenticate<'a>(
+        &'a self,
+        credential: &'a str,
+    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authentication, Self::Error>> {
+        Box::pin(async move {
+            if credential != "short" {
+                return Err(raep_http::auth::AuthError::Invalid);
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_millis() as i64;
+            Ok(raep_ports::Authentication {
+                principal: raep_ports::Principal::new("alice", None, serde_json::json!({})),
+                expires_at_millis: Some(now + 500),
+            })
+        })
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        credential: &'a str,
+    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authentication, Self::Error>> {
+        self.authenticate(credential)
+    }
+}
+
+fn sse_test_router<A, U>(authorizer: A, authenticator: U, event_count: usize) -> axum::Router
+where
+    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
+    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
+{
+    let server = raep_server::ProtocolServer::without_runtime(raep_server::ServerConfig::default())
+        .expect("valid protocol server");
+    let session = server.session("session-1").expect("protocol session");
+    let mut session = session.lock();
+    let pressure_payload = "x".repeat(8 * 1024);
+    for index in 0..event_count {
+        session
+            .delivery_mut()
+            .emit(
+                "session-1",
+                raep_types::StandardFrameType::UserInputAccepted,
+                serde_json::json!({
+                    "turn_id": format!("sse-{index}"),
+                    "execution_id": format!("sse-execution-{index}"),
+                    "origin": {"kind": "user"},
+                    "content": [{"type": "text", "text": pressure_payload.clone()}],
+                    "position": 0
+                }),
+                index as i64,
+            )
+            .expect("seed event");
+    }
+    drop(session);
+    let state = raep_http::router::shared_state(server, authorizer, authenticator, 32)
+        .expect("valid state");
+    raep_http::router::router(state)
+}
+
+async fn serve_router(app: axum::Router) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    address
+}
+
 /// Starts the reference server and returns its address.
 async fn serve() -> SocketAddr {
+    serve_seeded(0).await
+}
+
+async fn serve_seeded(event_count: usize) -> SocketAddr {
+    serve_seeded_with_authorizer(event_count, TestAuthorizer).await
+}
+
+async fn serve_seeded_with_authorizer<A>(event_count: usize, authorizer: A) -> SocketAddr
+where
+    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
+{
     let reference = raep_conformance::reference_runtime::ReferenceRuntime::new();
     let created = raep_ports::SessionAccess::create(&reference, "demo", "seed", "seed-fingerprint")
         .await
@@ -96,8 +251,30 @@ async fn serve() -> SocketAddr {
     let server =
         raep_server::ProtocolServer::with_runtime(raep_server::ServerConfig::default(), runtime)
             .expect("valid config");
-    let state = raep_http::shared_state(server, TestAuthorizer, TestAuthenticator, 1024)
-        .expect("valid state");
+    if event_count > 0 {
+        let pressure_payload = "x".repeat(8 * 1024);
+        let session = server.session("session-1").expect("protocol session");
+        let mut session = session.lock();
+        for index in 0..event_count {
+            session
+                .delivery_mut()
+                .emit(
+                    "session-1",
+                    raep_types::StandardFrameType::UserInputAccepted,
+                    serde_json::json!({
+                        "turn_id": format!("seed-{index}"),
+                        "execution_id": format!("execution-{index}"),
+                        "origin": {"kind": "user"},
+                        "content": [{"type": "text", "text": pressure_payload.clone()}],
+                        "position": 0
+                    }),
+                    index as i64,
+                )
+                .expect("seeded event is contiguous");
+        }
+    }
+    let state =
+        raep_http::shared_state(server, authorizer, TestAuthenticator, 1024).expect("valid state");
     let app = raep_http::router(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
@@ -105,6 +282,206 @@ async fn serve() -> SocketAddr {
         let _ = axum::serve(listener, app).await;
     });
     address
+}
+
+#[derive(Clone)]
+struct SlowConfiguration {
+    entered: Arc<Notify>,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl raep_ports::Configuration for SlowConfiguration {
+    type Error = raep_ports::RuntimeError;
+
+    fn effective<'a>(
+        &'a self,
+        _session: &'a raep_domain::EntityId,
+    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::ConfigurationSnapshot, Self::Error>> {
+        Box::pin(async {
+            Ok(raep_ports::ConfigurationSnapshot {
+                value: serde_json::json!({}),
+                revision: 1,
+            })
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        _session: &'a raep_domain::EntityId,
+        _change: raep_ports::ConfigurationChange,
+    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::ConfigurationOutcome, Self::Error>> {
+        Box::pin(async move {
+            struct CallDrop(Arc<std::sync::atomic::AtomicBool>);
+            impl Drop for CallDrop {
+                fn drop(&mut self) {
+                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let _drop = CallDrop(self.cancelled.clone());
+            self.entered.notify_one();
+            std::future::pending::<()>().await;
+            Ok(raep_ports::ConfigurationOutcome::Applied { revision: 2 })
+        })
+    }
+}
+
+#[derive(Clone)]
+struct PendingObservations;
+
+impl raep_ports::ExecutionObservationPort for PendingObservations {
+    type Error = raep_ports::RuntimeError;
+
+    fn next<'a>(
+        &'a self,
+        _execution: &'a raep_ports::ExecutionId,
+        _after_cursor: u64,
+    ) -> raep_ports::ExecutionObservationFuture<'a, Self::Error> {
+        Box::pin(std::future::pending())
+    }
+}
+
+async fn serve_with_slow_configuration(
+) -> (SocketAddr, Arc<Notify>, Arc<std::sync::atomic::AtomicBool>) {
+    let reference = raep_conformance::reference_runtime::ReferenceRuntime::new();
+    raep_ports::SessionAccess::create(&reference, "demo", "seed", "seed-fingerprint")
+        .await
+        .expect("create initial reference session");
+    let entered = Arc::new(Notify::new());
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let runtime = raep_server::runtime::RuntimeCapabilities::<
+        raep_conformance::reference_runtime::ReferenceRuntime,
+        raep_conformance::reference_runtime::ReferenceRuntime,
+        PendingObservations,
+        raep_server::runtime::Absent,
+        SlowConfiguration,
+        raep_server::runtime::Absent,
+    >::shared(
+        Some(reference.clone()),
+        Some(reference.clone()),
+        Some(PendingObservations),
+        None,
+        Some(SlowConfiguration {
+            entered: entered.clone(),
+            cancelled: cancelled.clone(),
+        }),
+        None,
+        None,
+    );
+    let server =
+        raep_server::ProtocolServer::with_runtime(raep_server::ServerConfig::default(), runtime)
+            .expect("valid config");
+    let state = raep_http::shared_state(server, TestAuthorizer, TestAuthenticator, 32)
+        .expect("valid state");
+    let app = raep_http::router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (address, entered, cancelled)
+}
+
+#[derive(Clone)]
+struct RestartObservations {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl raep_ports::ExecutionObservationPort for RestartObservations {
+    type Error = raep_ports::RuntimeError;
+
+    fn next<'a>(
+        &'a self,
+        _execution: &'a raep_ports::ExecutionId,
+        _after_cursor: u64,
+    ) -> raep_ports::ExecutionObservationFuture<'a, Self::Error> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if call == 0 {
+                return std::future::pending().await;
+            }
+            Ok(Some((
+                1,
+                raep_ports::ExecutionObservation::Settled(
+                    raep_types::ExecutionOutcome::Completed {
+                        stop_reason: Some("recovered after restart".to_owned()),
+                    },
+                ),
+            )))
+        })
+    }
+}
+
+async fn durable_server(
+    path: &std::path::Path,
+    reference: raep_conformance::reference_runtime::ReferenceRuntime,
+    observations: RestartObservations,
+) -> (
+    SocketAddr,
+    tokio::task::JoinHandle<()>,
+    Arc<tokio::sync::Mutex<raep_sqlite::SqliteStore>>,
+) {
+    let store = Arc::new(tokio::sync::Mutex::new(
+        raep_sqlite::SqliteStore::open(path, raep_sqlite::SqliteLimits::default())
+            .await
+            .expect("open durable SQLite store"),
+    ));
+    let journal = Arc::new(
+        raep_server::persistence::DurableJournalAdapter::new(
+            store.clone(),
+            store.clone(),
+            format!(
+                "raep-conformance-{}-{}",
+                std::process::id(),
+                raep_types::FrameId::generate()
+            ),
+            5_000,
+        )
+        .expect("valid durable owner"),
+    );
+    let runtime = raep_server::runtime::RuntimeCapabilities::<
+        raep_conformance::reference_runtime::ReferenceRuntime,
+        raep_conformance::reference_runtime::ReferenceRuntime,
+        RestartObservations,
+        raep_server::runtime::Absent,
+        raep_server::runtime::Absent,
+        raep_server::runtime::Absent,
+    >::shared(
+        Some(reference.clone()),
+        Some(reference),
+        Some(observations),
+        None,
+        None,
+        None,
+        None,
+    );
+    let server =
+        raep_server::ProtocolServer::with_runtime(raep_server::ServerConfig::default(), runtime)
+            .expect("valid server configuration")
+            .with_durable_journal(journal);
+    let state = raep_http::shared_state(server, TestAuthorizer, TestAuthenticator, 32)
+        .expect("valid carrier state");
+    let app = raep_http::router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (address, task, store)
+}
+
+async fn close_sqlite(store: Arc<tokio::sync::Mutex<raep_sqlite::SqliteStore>>) {
+    for _ in 0..100 {
+        if Arc::strong_count(&store) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let store = Arc::try_unwrap(store).expect("server and observation tasks released SQLite");
+    store
+        .into_inner()
+        .close()
+        .await
+        .expect("close SQLite before restart");
 }
 
 async fn websocket(
@@ -164,6 +541,34 @@ async fn send_json(
         .expect("send");
 }
 
+async fn next_with_reference(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    reference: &str,
+) -> serde_json::Value {
+    loop {
+        let frame = next_json(socket).await;
+        if frame["ref"] == reference {
+            return frame;
+        }
+    }
+}
+
+async fn next_operation_result(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    reference: &str,
+) -> serde_json::Value {
+    loop {
+        let frame = next_json(socket).await;
+        if frame["type"] == "OPERATION_RESULT" && frame["ref"] == reference {
+            return frame;
+        }
+    }
+}
+
 fn envelope(kind: &str, session: &str, id: &str, payload: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "version": "1.0",
@@ -209,31 +614,40 @@ async fn a_websocket_connection_executes_real_operations() {
         ),
     )
     .await;
-    let result = next_json(&mut socket).await;
-    assert_eq!(result["type"], "OPERATION_RESULT");
-    assert_eq!(result["ref"], "input-1");
-    assert_eq!(result["payload"]["result"]["kind"], "user_input_accepted");
-
-    let accepted = next_json(&mut socket).await;
-    assert_eq!(accepted["type"], "USER_INPUT_ACCEPTED");
-    assert_eq!(accepted["seq"], 1);
-    let mut previous_sequence = 1;
+    let mut result = None;
+    let mut accepted_sequence = 0;
+    let mut previous_sequence = 0;
+    let mut observations = Vec::new();
+    let mut terminal = false;
     loop {
-        let event = next_json(&mut socket).await;
-        assert_eq!(event["type"], "EXECUTION_OBSERVATION");
-        let sequence = event["seq"].as_u64().expect("sequenced observation");
-        assert_eq!(sequence, previous_sequence + 1);
-        previous_sequence = sequence;
-        if event["payload"]["observation"]["kind"] == "delta" {
-            assert_eq!(
-                event["payload"]["execution_id"],
-                result["payload"]["result"]["execution_id"]
-            );
+        let frame = next_json(&mut socket).await;
+        if frame["type"] == "OPERATION_RESULT" && frame["ref"] == "input-1" {
+            assert_eq!(frame["payload"]["result"]["kind"], "user_input_accepted");
+            result = Some(frame);
+        } else if frame["type"] == "USER_INPUT_ACCEPTED" {
+            let sequence = frame["seq"].as_u64().expect("sequenced acceptance");
+            assert_eq!(sequence, previous_sequence + 1);
+            previous_sequence = sequence;
+            accepted_sequence = sequence;
+        } else if frame["type"] == "EXECUTION_OBSERVATION" {
+            let sequence = frame["seq"].as_u64().expect("sequenced observation");
+            assert_eq!(sequence, previous_sequence + 1);
+            previous_sequence = sequence;
+            terminal = frame["payload"]["observation"]["kind"] == "settled";
+            observations.push(frame);
         }
-        if event["payload"]["observation"]["kind"] == "settled" {
-            assert_eq!(event["payload"]["observation"]["status"], "completed");
+        if result.is_some() && terminal {
             break;
         }
+    }
+    let result = result.expect("correlated operation result");
+    assert_eq!(accepted_sequence, 1);
+    assert!(!observations.is_empty());
+    for observation in observations {
+        assert_eq!(
+            observation["payload"]["execution_id"],
+            result["payload"]["result"]["execution_id"]
+        );
     }
 
     // An unsupported standard operation is answered explicitly.
@@ -245,6 +659,636 @@ async fn a_websocket_connection_executes_real_operations() {
     let error = next_json(&mut socket).await;
     assert_eq!(error["type"], "ERROR");
     assert_eq!(error["payload"]["code"], "UNKNOWN_TYPE");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_admission_keeps_receive_order_when_authorization_finishes_out_of_order() {
+    let authorizer = FirstSubmitGateAuthorizer {
+        first_submit_waiting: Arc::new(tokio::sync::Semaphore::new(0)),
+        release_first_submit: Arc::new(tokio::sync::Semaphore::new(0)),
+        later_submit_authorized: Arc::new(tokio::sync::Semaphore::new(0)),
+        first_submit_claimed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    };
+    let release = authorizer.release_first_submit.clone();
+    let first_waiting = authorizer.first_submit_waiting.clone();
+    let second_authorized = authorizer.later_submit_authorized.clone();
+    let address = serve_seeded_with_authorizer(0, authorizer).await;
+    let mut socket = websocket(address, Some(CREDENTIAL)).await.expect("connect");
+    assert_eq!(next_json(&mut socket).await["type"], "HELLO");
+    send_json(
+        &mut socket,
+        &envelope(
+            "SESSION_ATTACH",
+            "session-1",
+            "ordered-attach",
+            serde_json::json!({"agent_id": "demo", "mode": "controller"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        next_with_reference(&mut socket, "ordered-attach").await["type"],
+        "SESSION_ATTACHED"
+    );
+
+    send_json(
+        &mut socket,
+        &envelope(
+            "USER_INPUT",
+            "session-1",
+            "ordered-first",
+            serde_json::json!({"prompt": "first in receive order"}),
+        ),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(2), first_waiting.acquire())
+        .await
+        .expect("first command reached the controlled authorization")
+        .expect("first authorization gate remains open")
+        .forget();
+
+    send_json(
+        &mut socket,
+        &envelope(
+            "USER_INPUT",
+            "session-1",
+            "ordered-second",
+            serde_json::json!({"prompt": "second in receive order"}),
+        ),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(2), second_authorized.acquire())
+        .await
+        .expect("second authorization finishes while the first is pending")
+        .expect("second authorization gate remains open")
+        .forget();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), socket.next())
+            .await
+            .is_err(),
+        "the later command must not be admitted before the earlier frame"
+    );
+
+    release.add_permits(1);
+    let mut accepted = Vec::new();
+    while accepted.len() < 2 {
+        let frame = tokio::time::timeout(Duration::from_secs(5), next_json(&mut socket))
+            .await
+            .expect("both commands complete after the authorization gate opens");
+        if frame["type"] == "USER_INPUT_ACCEPTED" {
+            accepted.push((
+                frame["ref"].as_str().expect("correlated event").to_owned(),
+                frame["seq"].as_u64().expect("sequenced event"),
+            ));
+        }
+    }
+    assert_eq!(accepted[0], ("ordered-first".to_owned(), 1));
+    assert_eq!(accepted[1].0, "ordered-second");
+    assert!(accepted[1].1 > accepted[0].1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_websocket_consumer_recovers_thousands_of_events_without_overflow() {
+    const EVENT_COUNT: u64 = 5_000;
+    let address = serve_seeded(EVENT_COUNT as usize).await;
+    let mut socket = websocket(address, Some(CREDENTIAL)).await.expect("connect");
+    assert_eq!(next_json(&mut socket).await["type"], "HELLO");
+    send_json(
+        &mut socket,
+        &envelope(
+            "SESSION_ATTACH",
+            "session-1",
+            "slow-consumer-attach",
+            serde_json::json!({
+                "agent_id": "demo",
+                "mode": "observer",
+                "resume_from_seq": 0
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        next_with_reference(&mut socket, "slow-consumer-attach").await["type"],
+        "SESSION_ATTACHED"
+    );
+
+    // Leave the socket unread long enough to fill the bounded WebSocket
+    // writer path and the operating-system send window before draining it.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    for expected in 1..=EVENT_COUNT {
+        let event = next_json(&mut socket).await;
+        assert_eq!(event["type"], "USER_INPUT_ACCEPTED");
+        assert_eq!(event["seq"], expected);
+        assert_eq!(
+            event["payload"]["content"][0]["text"]
+                .as_str()
+                .expect("pressure payload")
+                .len(),
+            8 * 1024
+        );
+        tokio::time::sleep(Duration::from_micros(500)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expired_websocket_closes_with_4001_while_replay_is_queued() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let address = serve_router(sse_test_router(
+        TestAuthorizer,
+        ExpiringAuthenticator,
+        5_000,
+    ))
+    .await;
+    let mut socket = websocket(address, Some("short")).await.expect("connect");
+    assert_eq!(next_json(&mut socket).await["type"], "HELLO");
+    send_json(
+        &mut socket,
+        &envelope(
+            "SESSION_ATTACH",
+            "session-1",
+            "expiry-attach",
+            serde_json::json!({
+                "agent_id": "demo",
+                "mode": "observer",
+                "resume_from_seq": 0
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        next_with_reference(&mut socket, "expiry-attach").await["type"],
+        "SESSION_ATTACHED"
+    );
+    tokio::time::sleep(Duration::from_millis(650)).await;
+    let close = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket
+                .next()
+                .await
+                .expect("WebSocket remains open")
+                .expect("frame")
+            {
+                Message::Close(Some(frame)) => break frame,
+                Message::Close(None) => panic!("close frame includes the expiry code"),
+                Message::Text(_)
+                | Message::Ping(_)
+                | Message::Pong(_)
+                | Message::Binary(_)
+                | Message::Frame(_) => {}
+            }
+        }
+    })
+    .await
+    .expect("expired carrier closes promptly");
+    assert_eq!(u16::from(close.code), 4001);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revoked_websocket_stops_pending_replay_after_the_documented_check() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let address = serve_router(sse_test_router(
+        RevocableAuthorizer {
+            revoked: revoked.clone(),
+        },
+        TestAuthenticator,
+        5_000,
+    ))
+    .await;
+    let mut socket = websocket(address, Some(CREDENTIAL)).await.expect("connect");
+    assert_eq!(next_json(&mut socket).await["type"], "HELLO");
+    send_json(
+        &mut socket,
+        &envelope(
+            "SESSION_ATTACH",
+            "session-1",
+            "revoked-attach",
+            serde_json::json!({
+                "agent_id": "demo",
+                "mode": "observer",
+                "resume_from_seq": 0
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        next_with_reference(&mut socket, "revoked-attach").await["type"],
+        "SESSION_ATTACHED"
+    );
+    revoked.store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    let close = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            match socket
+                .next()
+                .await
+                .expect("WebSocket remains open")
+                .expect("frame")
+            {
+                Message::Close(Some(frame)) => break frame,
+                Message::Close(None) => panic!("close frame includes the revocation code"),
+                Message::Text(_)
+                | Message::Ping(_)
+                | Message::Pong(_)
+                | Message::Binary(_)
+                | Message::Frame(_) => {}
+            }
+        }
+    })
+    .await
+    .expect("revoked carrier closes at its next authority check");
+    assert_eq!(u16::from(close.code), 4003);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancellation_and_close_remain_responsive_during_a_slow_runtime_call() {
+    let (address, entered, cancelled) = serve_with_slow_configuration().await;
+    let mut socket = websocket(address, Some(CREDENTIAL)).await.expect("connect");
+    assert_eq!(next_json(&mut socket).await["type"], "HELLO");
+    send_json(
+        &mut socket,
+        &envelope(
+            "SESSION_ATTACH",
+            "session-1",
+            "attach-slow-runtime",
+            serde_json::json!({"agent_id": "demo", "mode": "controller"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        next_with_reference(&mut socket, "attach-slow-runtime").await["type"],
+        "SESSION_ATTACHED"
+    );
+
+    send_json(
+        &mut socket,
+        &envelope(
+            "USER_INPUT",
+            "session-1",
+            "input-1",
+            serde_json::json!({"prompt": "keep this execution active"}),
+        ),
+    )
+    .await;
+    let accepted = next_operation_result(&mut socket, "input-1").await;
+    let execution_id = accepted["payload"]["result"]["execution_id"]
+        .as_str()
+        .expect("runtime execution identity")
+        .to_owned();
+    assert!(!execution_id.is_empty());
+
+    let entered_wait = entered.notified();
+    tokio::pin!(entered_wait);
+    send_json(
+        &mut socket,
+        &envelope(
+            "SESSION_CONFIGURE",
+            "session-1",
+            "config-slow",
+            serde_json::json!({"expected_revision": 1, "override": {"temperature": 0.2}}),
+        ),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(2), &mut entered_wait)
+        .await
+        .expect("slow runtime call started");
+
+    send_json(
+        &mut socket,
+        &envelope(
+            "ACK",
+            "session-1",
+            "ack-during-slow-runtime",
+            serde_json::json!({"last_seq": 0}),
+        ),
+    )
+    .await;
+    let acknowledged = tokio::time::timeout(
+        Duration::from_secs(2),
+        next_operation_result(&mut socket, "ack-during-slow-runtime"),
+    )
+    .await
+    .expect("independent authorized ACK is not blocked by runtime configuration");
+    assert_eq!(acknowledged["payload"]["result"]["kind"], "acknowledged");
+
+    let mut cancel = envelope(
+        "CANCEL_TURN",
+        "session-1",
+        "cancel-active-turn",
+        serde_json::json!({"reason": "connection stayed responsive"}),
+    );
+    cancel["turn_id"] = serde_json::json!("turn-input-1");
+    send_json(&mut socket, &cancel).await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        next_operation_result(&mut socket, "cancel-active-turn"),
+    )
+    .await
+    .expect("cancellation result is not blocked by configuration");
+    assert_eq!(result["type"], "OPERATION_RESULT");
+    assert_eq!(
+        result["payload"]["result"]["kind"],
+        "cancellation_requested"
+    );
+    assert_eq!(result["payload"]["result"]["execution_id"], execution_id);
+
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    socket
+        .send(Message::Close(None))
+        .await
+        .expect("client close is received while runtime call remains pending");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("server close detection aborts the supervised command");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn durable_restart_replays_and_reconciles_a_pending_terminal_observation() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let database = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .join("target")
+        .join(format!(
+            "raep-conformance-{}-{nonce}.sqlite",
+            std::process::id()
+        ));
+    let reference = raep_conformance::reference_runtime::ReferenceRuntime::new();
+    raep_ports::SessionAccess::create(&reference, "demo", "durable-seed", "durable-fingerprint")
+        .await
+        .expect("create persistent runtime session");
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observations = RestartObservations {
+        calls: calls.clone(),
+    };
+
+    let (address, first_task, first_store) =
+        durable_server(&database, reference.clone(), observations.clone()).await;
+    let mut client = websocket(address, Some(CREDENTIAL)).await.expect("connect");
+    assert_eq!(next_json(&mut client).await["type"], "HELLO");
+    send_json(
+        &mut client,
+        &envelope(
+            "SESSION_ATTACH",
+            "session-1",
+            "durable-attach",
+            serde_json::json!({"agent_id": "demo", "mode": "controller"}),
+        ),
+    )
+    .await;
+    let attached = next_with_reference(&mut client, "durable-attach").await;
+    assert_eq!(attached["type"], "SESSION_ATTACHED", "{attached}");
+    send_json(
+        &mut client,
+        &envelope(
+            "USER_INPUT",
+            "session-1",
+            "durable-input",
+            serde_json::json!({"prompt": "persist this accepted execution"}),
+        ),
+    )
+    .await;
+    let mut execution_id = None;
+    let mut accepted_execution_id = None;
+    let mut accepted_sequence = None;
+    while execution_id.is_none() || accepted_execution_id.is_none() || accepted_sequence.is_none() {
+        let frame = next_json(&mut client).await;
+        if frame["type"] == "OPERATION_RESULT" && frame["ref"] == "durable-input" {
+            execution_id = frame["payload"]["result"]["execution_id"]
+                .as_str()
+                .map(str::to_owned);
+            accepted_sequence = frame["payload"]["result"]["sequence"].as_u64();
+        } else if frame["type"] == "USER_INPUT_ACCEPTED" {
+            accepted_execution_id = frame["payload"]["execution_id"].as_str().map(str::to_owned);
+            accepted_sequence = frame["seq"].as_u64();
+        }
+    }
+    let execution_id = execution_id.expect("accepted operation returned execution id");
+    assert_eq!(
+        accepted_execution_id.as_deref(),
+        Some(execution_id.as_str())
+    );
+    let accepted_sequence = accepted_sequence.expect("accepted event sequence");
+    assert_eq!(accepted_sequence, 1);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while calls.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("first process started observing the accepted execution");
+
+    client
+        .send(Message::Close(None))
+        .await
+        .expect("close first connection");
+    drop(client);
+    first_task.abort();
+    let _ = first_task.await;
+    close_sqlite(first_store).await;
+    tokio::time::sleep(Duration::from_millis(5_100)).await;
+
+    let (address, second_task, second_store) =
+        durable_server(&database, reference.clone(), observations.clone()).await;
+    let mut resumed = websocket(address, Some(CREDENTIAL))
+        .await
+        .expect("reconnect");
+    assert_eq!(next_json(&mut resumed).await["type"], "HELLO");
+    send_json(
+        &mut resumed,
+        &envelope(
+            "SESSION_ATTACH",
+            "session-1",
+            "durable-resume",
+            serde_json::json!({
+                "agent_id": "demo",
+                "mode": "controller",
+                "resume_from_seq": accepted_sequence
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        next_with_reference(&mut resumed, "durable-resume").await["type"],
+        "SESSION_ATTACHED"
+    );
+    let terminal = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let frame = next_json(&mut resumed).await;
+            if frame["type"] == "EXECUTION_OBSERVATION" {
+                break frame;
+            }
+        }
+    })
+    .await
+    .expect("restarted server reconciles the terminal result");
+    assert_eq!(terminal["seq"], accepted_sequence + 1);
+    assert_eq!(terminal["payload"]["execution_id"], execution_id);
+    assert_eq!(terminal["payload"]["turn_id"], "turn-durable-input");
+    assert_eq!(terminal["payload"]["observation"]["kind"], "settled");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    send_json(
+        &mut resumed,
+        &envelope(
+            "USER_INPUT",
+            "session-1",
+            "durable-input",
+            serde_json::json!({"prompt": "persist this accepted execution"}),
+        ),
+    )
+    .await;
+    let replay = next_operation_result(&mut resumed, "durable-input").await;
+    assert_eq!(replay["payload"]["replayed"], true);
+    assert_eq!(replay["payload"]["result"]["execution_id"], execution_id);
+
+    send_json(
+        &mut resumed,
+        &envelope(
+            "ACK",
+            "session-1",
+            "durable-ack",
+            serde_json::json!({"last_seq": accepted_sequence + 1}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        next_with_reference(&mut resumed, "durable-ack").await["type"],
+        "OPERATION_RESULT"
+    );
+    resumed
+        .send(Message::Close(None))
+        .await
+        .expect("close resumed connection");
+    drop(resumed);
+    second_task.abort();
+    let _ = second_task.await;
+    close_sqlite(second_store).await;
+    tokio::time::sleep(Duration::from_millis(5_100)).await;
+
+    let (address, third_task, third_store) =
+        durable_server(&database, reference, observations).await;
+    let mut caught_up = websocket(address, Some(CREDENTIAL))
+        .await
+        .expect("reconnect again");
+    assert_eq!(next_json(&mut caught_up).await["type"], "HELLO");
+    send_json(
+        &mut caught_up,
+        &envelope(
+            "SESSION_ATTACH",
+            "session-1",
+            "durable-caught-up",
+            serde_json::json!({
+                "agent_id": "demo",
+                "mode": "observer",
+                "resume_from_seq": accepted_sequence + 1
+            }),
+        ),
+    )
+    .await;
+    let attached = next_with_reference(&mut caught_up, "durable-caught-up").await;
+    assert_eq!(attached["type"], "SESSION_ATTACHED", "{attached}");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), caught_up.next())
+            .await
+            .is_err()
+    );
+    caught_up
+        .send(Message::Close(None))
+        .await
+        .expect("close caught-up connection");
+    drop(caught_up);
+    third_task.abort();
+    let _ = third_task.await;
+    close_sqlite(third_store).await;
+    let _ = std::fs::remove_file(&database);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sse_revocation_discards_large_pending_replay_before_emitting_another_event() {
+    use tower::ServiceExt;
+
+    let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let app = sse_test_router(
+        RevocableAuthorizer {
+            revoked: revoked.clone(),
+        },
+        TestAuthenticator,
+        5_000,
+    );
+    let request = axum::http::Request::get("/raep/v1/sessions/session-1/events")
+        .header("authorization", format!("Bearer {CREDENTIAL}"))
+        .header("last-event-id", "0")
+        .body(axum::body::Body::empty())
+        .expect("valid request");
+    let response = app.oneshot(request).await.expect("SSE response");
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let hello = body.next().await.expect("hello chunk").expect("valid body");
+    assert!(String::from_utf8_lossy(&hello).contains("HELLO"));
+
+    revoked.store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::advance(Duration::from_secs(15)).await;
+    let denied = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let chunk = body.next().await.expect("terminal authorization error");
+            let text = String::from_utf8_lossy(&chunk.expect("valid body")).into_owned();
+            assert!(
+                !text.contains("USER_INPUT_ACCEPTED"),
+                "queued replay escaped after authority was revoked"
+            );
+            if text.contains("FORBIDDEN") {
+                break text;
+            }
+        }
+    })
+    .await
+    .expect("authorization is rechecked before draining pending replay");
+    assert!(denied.contains("authority revoked"));
+    assert!(body.next().await.is_none());
+}
+
+#[tokio::test]
+async fn sse_credential_expiry_stops_pending_replay() {
+    use tower::ServiceExt;
+
+    let app = sse_test_router(TestAuthorizer, ExpiringAuthenticator, 5_000);
+    let request = axum::http::Request::get("/raep/v1/sessions/session-1/events")
+        .header("authorization", "Bearer short")
+        .header("last-event-id", "0")
+        .body(axum::body::Body::empty())
+        .expect("valid request");
+    let response = app.oneshot(request).await.expect("SSE response");
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let hello = body.next().await.expect("hello chunk").expect("valid body");
+    assert!(String::from_utf8_lossy(&hello).contains("HELLO"));
+
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    let expired = body
+        .next()
+        .await
+        .expect("credential expiry event")
+        .expect("valid body");
+    let expired = String::from_utf8_lossy(&expired);
+    assert!(expired.contains("UNAUTHENTICATED"));
+    assert!(!expired.contains("USER_INPUT_ACCEPTED"));
+    assert!(body.next().await.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -368,13 +1412,20 @@ async fn http_errors_are_typed_not_false_successes() {
     let address = serve().await;
     let client = reqwest::Client::new();
     let post = |body: serde_json::Value, credential: &str| {
-        client
+        let request = client
             .post(format!(
                 "http://{address}/raep/v1/sessions/session-1/commands"
             ))
             .header("authorization", format!("Bearer {credential}"))
-            .json(&body)
-            .send()
+            .json(&body);
+        let request = if body["type"] == "SESSION_ATTACH" {
+            request
+        } else {
+            request
+                .header("x-raep-attachment-id", "test-attachment")
+                .header("x-raep-attachment-generation", "1")
+        };
+        request.send()
     };
 
     let unauthenticated = post(

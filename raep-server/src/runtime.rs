@@ -292,7 +292,8 @@ impl ExecutionObservationPort for Absent {
     fn next<'a>(
         &'a self,
         _execution: &'a raep_ports::ExecutionId,
-    ) -> BoxFuture<'a, Result<Option<raep_ports::ExecutionObservation>, Self::Error>> {
+        _after_cursor: u64,
+    ) -> raep_ports::ExecutionObservationFuture<'a, Self::Error> {
         Self::unsupported()
     }
 }

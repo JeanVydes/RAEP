@@ -31,7 +31,11 @@ impl SessionDelivery {
     ) -> Result<Self, DeliveryError> {
         Ok(Self {
             sequencer: Sequencer::from_high_water(high_water),
-            replay: ReplayWindow::with_consumer_limit(replay_capacity, max_consumers)?,
+            replay: ReplayWindow::resume_at_with_consumer_limit(
+                replay_capacity,
+                max_consumers,
+                high_water,
+            )?,
         })
     }
 
@@ -60,6 +64,16 @@ impl SessionDelivery {
         Ok(event)
     }
 
+    /// Restores one retained event without advancing the durable high-water
+    /// mark or allocating a new sequence.
+    pub fn restore(&mut self, event: Envelope<Value>) -> Result<(), DeliveryError> {
+        let sequence = event.seq.ok_or(DeliveryError::NonContiguous {
+            sequence: 0,
+            expected: self.replay.high_water(),
+        })?;
+        self.replay.restore(sequence, event)
+    }
+
     /// Numbers and publishes one standard event.
     ///
     /// # Errors
@@ -86,13 +100,33 @@ impl SessionDelivery {
         reference: Option<raep_types::FrameId>,
         timestamp: i64,
     ) -> Result<Envelope<Value>, DeliveryError> {
+        let event =
+            self.prepare_correlated(session_id, kind, payload, turn_id, reference, timestamp)?;
+        self.publish(event)
+    }
+
+    /// Allocates the next event sequence and creates its envelope without
+    /// making it visible in the in-memory replay window.
+    ///
+    /// Durable publishers append the returned envelope before calling
+    /// [`Self::publish`]. The allocated sequence is burned if that append
+    /// fails, making the gap explicit instead of reusing an identity.
+    pub fn prepare_correlated(
+        &mut self,
+        session_id: &str,
+        kind: StandardFrameType,
+        payload: Value,
+        turn_id: Option<raep_types::TurnId>,
+        reference: Option<raep_types::FrameId>,
+        timestamp: i64,
+    ) -> Result<Envelope<Value>, DeliveryError> {
         let sequence = self.reserve()?;
         let mut event = Envelope::new(FrameType::Standard(kind), payload, timestamp);
         event.session_id = session_id.to_owned();
         event.turn_id = turn_id;
         event.seq = Some(sequence);
         event.reference = reference;
-        self.publish(event)
+        Ok(event)
     }
 
     /// Reads retained events after a cursor.

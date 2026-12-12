@@ -248,17 +248,26 @@ pub trait ExecutionControl {
     ) -> BoxFuture<'a, Result<(), Self::Error>>;
 }
 
-/// Follows an execution's event stream.
+/// Future returned by an execution-observation read.
+pub type ExecutionObservationFuture<'a, E> =
+    BoxFuture<'a, Result<Option<(u64, ExecutionObservation)>, E>>;
+
+/// Follows an execution's replayable event stream.
 pub trait ExecutionObservationPort {
     /// Adapter-specific failure.
     type Error: AdapterError;
 
-    /// Returns the next observation, or `None` once the execution settled and
-    /// its stream closed.
+    /// Returns the first observation after `after_cursor`, with its strictly
+    /// increasing stream cursor, or `None` when no later observation exists.
+    /// Each call is an independent read: multiple observers may start at
+    /// cursor zero without consuming events from one another. The adapter must
+    /// retain enough execution history to resume a pending accepted execution
+    /// after a process restart.
     fn next<'a>(
         &'a self,
         execution: &'a ExecutionId,
-    ) -> BoxFuture<'a, Result<Option<ExecutionObservation>, Self::Error>>;
+        after_cursor: u64,
+    ) -> ExecutionObservationFuture<'a, Self::Error>;
 }
 
 /// Bounded history retrieval owned by the runtime.
