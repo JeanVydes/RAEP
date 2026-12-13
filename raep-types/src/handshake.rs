@@ -106,8 +106,8 @@ pub struct AttachRequest {
     pub after: Option<StreamPosition>,
     /// Create a new session for an agent or access an existing session.
     pub target: SessionTarget,
-    /// Remote role, independent of authentication.
-    pub mode: AttachMode,
+    /// Explicit attachment intent. Only replacement may displace a live controller.
+    pub access: AttachAccess,
     /// Stable request identity across retransmissions.
     pub invocation: InvocationId,
 }

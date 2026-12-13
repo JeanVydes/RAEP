@@ -123,7 +123,35 @@ pub enum SessionTarget {
     /// Existing variant.
     Existing(SessionId),
 }
-/// Requested remote role; the host must authorize it.
+/// Requested access. Possession of an attachment or client identifier is
+/// never authority. A controller request requires a fresh control grant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AttachAccess {
+    /// Observe without acquiring or replacing control.
+    Observe,
+    /// Acquire control only if the controller slot is vacant.
+    AcquireController,
+    /// Atomically replace the specified live controller of an existing session.
+    /// Fail on a stale expectation instead of displacing a newer controller.
+    ReplaceController {
+        /// Public identity to compare, not a credential.
+        expected: AttachmentId,
+    },
+}
+
+impl AttachAccess {
+    /// Effective role on success. Never use this projection for admission:
+    /// acquisition and conditional replacement have different preconditions.
+    pub fn mode(&self) -> AttachMode {
+        match self {
+            Self::Observe => AttachMode::Observer,
+            Self::AcquireController | Self::ReplaceController { .. } => AttachMode::Controller,
+        }
+    }
+}
+
+/// Effective remote role after successful authorization and admission.
 #[derive(
     Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Eq, Hash, Ord, PartialOrd,
 )]
@@ -205,4 +233,41 @@ pub struct ProtocolError {
     pub code: ErrorCode,
     /// Public diagnostic without internal credentials or traces.
     pub message: String,
+    /// Optional retention snapshot for a replay rejection. Never parse the
+    /// diagnostic string or treat this as authorization to advance an ACK.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_gap: Option<ReplayGap>,
+}
+
+/// Public retention snapshot at a failed replay or attachment attempt.
+/// Not an event, a replacement cursor, an ACK, or permission to skip a gap.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplayGap {
+    /// Actual stream identity, not the untrusted requested identity.
+    pub stream: StreamId,
+    /// Earliest retained event, absent if the replay buffer is empty.
+    pub earliest: Option<Sequence>,
+    /// Last emitted position, absent only before the first event.
+    pub high_water: Option<Sequence>,
+}
+
+impl ProtocolError {
+    /// Reject a request or control frame without disclosing stream metadata.
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            replay_gap: None,
+        }
+    }
+
+    /// Return authorized stream bounds without pretending a replay succeeded.
+    pub fn replay_unavailable(message: impl Into<String>, gap: ReplayGap) -> Self {
+        Self {
+            code: ErrorCode::Standard(StandardErrorCode::ReplayUnavailable),
+            message: message.into(),
+            replay_gap: Some(gap),
+        }
+    }
 }

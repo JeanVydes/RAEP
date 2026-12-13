@@ -101,3 +101,46 @@ fn contradictory_settlement_or_cancellation_is_never_accepted() -> Result<(), se
     }
     Ok(())
 }
+
+#[test]
+fn replacing_control_requires_an_explicit_expected_attachment() -> Result<(), serde_json::Error> {
+    let access: AttachAccess =
+        serde_json::from_value(json!({"replace_controller":{"expected":"prior"}}))?;
+    assert_eq!(access.mode(), AttachMode::Controller);
+    for bad in [
+        json!({"observe":{"expected":"prior"}}),
+        json!({"replace_controller":{}}),
+        json!({"replace_controller":{"expected":""}}),
+        json!({"acquire_controller":{"takeover":true}}),
+    ] {
+        assert!(serde_json::from_value::<AttachAccess>(bad).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn replay_rejection_preserves_an_empty_retained_window() -> Result<(), serde_json::Error> {
+    let gap = ReplayGap {
+        stream: StreamId::generate(),
+        earliest: None,
+        high_water: Sequence::new(17),
+    };
+    let rejection = ProtocolError::replay_unavailable("prefix expired", gap);
+    let response = Frame::from(Envelope::new(
+        FrameId::generate(),
+        10,
+        Correlation {
+            request: FrameId::generate(),
+        },
+        Response::Rejected(rejection),
+    ));
+    let wire = serde_json::to_value(&response)?;
+    assert_eq!(
+        wire.pointer("/message/payload/replay_gap/high_water"),
+        Some(&json!(17))
+    );
+    assert_eq!(serde_json::from_value::<Frame>(wire)?, response);
+    let plain = ProtocolError::new(ErrorCode::Standard(StandardErrorCode::Forbidden), "denied");
+    assert!(serde_json::to_value(plain)?.get("replay_gap").is_none());
+    Ok(())
+}
