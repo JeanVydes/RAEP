@@ -110,6 +110,7 @@ pub(crate) fn content_parts(request: &Request) -> &[ContentPart] {
         | Request::Discover(_)
         | Request::Attach(_)
         | Request::Detach(_)
+        | Request::Presentation(_)
         | Request::Resource(_)
         | Request::Invoke(_)
         | Request::Cancel(_)
@@ -235,7 +236,11 @@ pub(crate) async fn execute_admitted(
                 .transfer(context, &request)
                 .await?,
         ),
-        Request::Discover(_) | Request::Attach(_) | Request::Detach(_) | Request::Resource(_) => {
+        Request::Discover(_)
+        | Request::Attach(_)
+        | Request::Detach(_)
+        | Request::Presentation(_)
+        | Request::Resource(_) => {
             return Err(EffectFailure::rejected(
                 StandardErrorCode::InvalidPrecondition,
                 "request cannot run as an admitted session effect",
