@@ -104,6 +104,14 @@ impl NetworkCarrier {
         if !std::mem::take(&mut self.usable) {
             return Err(Error::Closed);
         }
+        // Local input may have won selection and taken longer than the
+        // original read budget. Never start another effect in that gap.
+        if self
+            .read_until
+            .is_some_and(|until| tokio::time::Instant::now() >= until)
+        {
+            return Err(Error::Deadline);
+        }
         self.binding.as_mut().ok_or(Error::Closed)
     }
 }

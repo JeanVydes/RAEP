@@ -158,3 +158,41 @@ async fn cancelling_exclusive_read_still_requires_reconnect() {
     ));
     client.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn expired_selected_read_prevents_new_effect_even_before_next_receive() {
+    let (origin, runtime, _tasks) = host().await;
+    let endpoint = Endpoint::new(&origin, "alice")
+        .unwrap()
+        .with_limits(Limits {
+            io_timeout: Duration::from_millis(500),
+            ..Default::default()
+        })
+        .unwrap();
+    for carrier in [
+        endpoint.http_sse().await.unwrap(),
+        endpoint.websocket().await.unwrap(),
+    ] {
+        let mut client = connect(carrier).await;
+        assert!(
+            timeout(Duration::from_millis(10), client.receive_selectable())
+                .await
+                .is_err()
+        );
+        tokio::time::sleep(Duration::from_millis(510)).await;
+        let submit = frame(Request::Submit(SubmitRequest {
+            attachment: client.attachment().unwrap().attachment.clone(),
+            invocation: InvocationId::generate(),
+            message: Message {
+                id: MessageId::generate(),
+                content: Content::new(vec![ContentPart::Text("not sent".into())]).unwrap(),
+            },
+        }));
+        assert!(matches!(
+            client.send(submit).await,
+            Err(raep_client::SendError::Carrier(NetworkError::Deadline))
+        ));
+        client.shutdown().await.unwrap();
+        assert_eq!(runtime.execution_count(), 0);
+    }
+}
