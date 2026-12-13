@@ -49,6 +49,10 @@ def complete(peer, execution, interaction, invocation):
         reply = peer.request("respond_interaction", payload, "interaction_received")
         assert reply == interaction
     assert observed(peer, execution, "interaction") == {"resolved": interaction}
+    check_message(peer, execution)
+
+
+def check_message(peer, execution):
     message = observed(peer, execution, "message")["opened"]
     added = observed(peer, execution, "message")["part_added"]
     assert added["message"] == message and added["index"] == 0
@@ -157,3 +161,64 @@ def exercise(connect, peer_class, url, token):
         # Discovery acts as a barrier against extra events or unsolicited replies.
         discovery(peer)
         assert not peer.events
+
+def projection(connect, peer_class, url, token):
+    """Authority and negotiated support are both necessary for a challenge."""
+    tools = ("client_tools",)
+    with closing(connect(url, token)) as ws:
+        owner = peer_class(ws, capabilities=tools)
+        owner.attach({"create": "demo"}, "create")
+        execution = submit(owner, "lookup", "run tool")
+        target = {"existing": owner.binding["session"]}
+
+        def prefix(peer):
+            lifecycle(peer, execution, "admitted")
+            lifecycle(peer, execution, "active")
+            return observed(peer, execution, "tool")["requested"]
+
+        call = prefix(owner)
+        opened = observed(owner, execution, "interaction")["opened"]
+        assert opened["request"] == {"client_tool": call}
+
+        # Read the same history as a tool-capable observer, then as a
+        # controller without tool negotiation. Neither sees the challenge.
+        previous = owner.binding["attachment"]
+        for index, (caps, access) in enumerate([
+            (tools, "observe"), ((), {"replace_controller": {"expected": previous}}),
+        ]):
+            with closing(connect(url, token)) as reader:
+                peer = peer_class(reader, capabilities=caps)
+                peer.binding = peer.request("attach", {
+                    "invocation": f"read-{index}", "target": target,
+                    "access": access, "after": None,
+                }, "attached")
+                assert peer.binding["mode"] == ("observer" if index == 0 else "controller")
+                assert prefix(peer) == call
+                peer.event("withheld")
+                assert peer.position() == owner.position()
+                peer.ack()
+                if index == 1:
+                    # Reacquire before the prior controller's socket closes.
+                    with closing(connect(url, token)) as active:
+                        live = peer_class(active, capabilities=tools)
+                        live.binding = live.request("attach", {
+                            "invocation": "restore", "target": target, "after": None,
+                            "access": {"replace_controller": {"expected": peer.binding["attachment"]}},
+                        }, "attached")
+                        assert prefix(live) == call
+                        assert observed(live, execution, "interaction") == {"opened": opened}
+                        finish_tool(live, execution, opened["id"], call["id"])
+
+
+def finish_tool(peer, execution, interaction, tool):
+    settlement = {"id": tool, "result": {"success": [{"text": "found"}]}}
+    receipt = peer.request("respond_interaction", {
+        "attachment": peer.binding["attachment"], "invocation": "answer",
+        "interaction": interaction, "answer": {"client_tool": settlement},
+    }, "interaction_received")
+    assert receipt == interaction
+    assert observed(peer, execution, "interaction") == {"resolved": interaction}
+    assert observed(peer, execution, "tool") == {"settled": settlement}
+    check_message(peer, execution)
+    lifecycle(peer, execution, "settled", "completed")
+    peer.ack()

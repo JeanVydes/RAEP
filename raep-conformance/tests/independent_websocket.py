@@ -195,15 +195,15 @@ def receive(ws, kind=None):
 
 class Peer:
     """One in-flight request. Do not silently drop intervening events."""
-    def __init__(self, ws, after=None):
+    def __init__(self, ws, after=None, capabilities=()):
         self.ws = ws
         self.events = []
         self.sequence = 0 if after is None else after["sequence"]
         _, _, offer = receive(ws, "control.hello")
         assert offer["limits"]["max_frame_bytes"] > 0
-        send(ws, "control.negotiate", {"client": "python", "capabilities": ["future_feature"]})
+        send(ws, "control.negotiate", {"client": "python", "capabilities": ["future_feature", *capabilities]})
         _, _, welcome = receive(ws, "control.welcome")
-        assert welcome["connection"] and welcome["capabilities"] == CORE
+        assert welcome["connection"] and welcome["capabilities"] == dict(CORE, standard=list(capabilities))
 
     def request(self, kind, payload, expected):
         request = send(self.ws, "request." + kind, payload)
@@ -235,6 +235,8 @@ class Peer:
         metadata = header["metadata"]
         assert metadata["session"] == self.binding["session"]
         assert metadata["position"] == self.position(), metadata
+        if expected == "withheld":
+            assert payload == {} and metadata.get("request") is None
         return payload
 
     def position(self):
@@ -310,5 +312,8 @@ if __name__ == "__main__":
     elif len(sys.argv) == 4 and sys.argv[1] == "exercise":
         from independent_agent import exercise
         exercise(connect_websocket, Peer, sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 4 and sys.argv[1] == "projection":
+        from independent_agent import projection
+        projection(connect_websocket, Peer, sys.argv[2], sys.argv[3])
     else:
-        raise SystemExit("expected server | client URL TOKEN | exercise URL TOKEN")
+        raise SystemExit("expected server | (client|exercise|projection) URL TOKEN")

@@ -161,6 +161,29 @@ async fn rust_client(address: SocketAddr) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rust_and_python_clients_interoperate_with_rust_server_core_replay_profile() {
     let host = ReferenceRuntime::interactive();
+    let (address, mut tasks) = serve(&host).await;
+    rust_client(address).await;
+    python_client(address, "exercise").await;
+    assert_eq!(host.session_count(), 2);
+    assert_eq!(
+        host.execution_count(),
+        3,
+        "retransmissions must not start fresh executions"
+    );
+    tasks.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn independent_tool_peer_observes_only_authorized_challenges_at_the_same_position() {
+    let host = ReferenceRuntime::client_tools();
+    let (address, mut tasks) = serve(&host).await;
+    python_client(address, "projection").await;
+    assert_eq!(host.session_count(), 1);
+    assert_eq!(host.execution_count(), 1);
+    tasks.shutdown().await;
+}
+
+async fn serve(host: &ReferenceRuntime) -> (SocketAddr, tokio::task::JoinSet<()>) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -176,13 +199,5 @@ async fn rust_and_python_clients_interoperate_with_rust_server_core_replay_profi
     let address = listener.local_addr().unwrap();
     let mut tasks = tokio::task::JoinSet::new();
     tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
-    rust_client(address).await;
-    python_client(address, "exercise").await;
-    assert_eq!(host.session_count(), 2);
-    assert_eq!(
-        host.execution_count(),
-        3,
-        "retransmissions must not start fresh executions"
-    );
-    tasks.shutdown().await;
+    (address, tasks)
 }
