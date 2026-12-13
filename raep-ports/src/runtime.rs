@@ -120,16 +120,44 @@ pub enum Recovery {
 /// For non-idempotent operations this does not imply permission to retry.
 #[derive(Clone, Debug)]
 pub struct InvocationContext {
+    negotiated: raep_types::CapabilitySet,
+    key: OperationKey,
+    fingerprint: Fingerprint,
+}
+impl InvocationContext {
+    /// Binds one request to the admitted key. Principal and invocation cannot
+    /// be changed independently of the identity used by the receipt journal.
+    pub fn new(
+        key: OperationKey,
+        fingerprint: Fingerprint,
+        negotiated: raep_types::CapabilitySet,
+    ) -> Self {
+        Self {
+            key,
+            fingerprint,
+            negotiated,
+        }
+    }
     /// Negotiated mechanisms for planning only. Support never grants permission.
-    pub negotiated: raep_types::CapabilitySet,
+    pub fn negotiated(&self) -> &raep_types::CapabilitySet {
+        &self.negotiated
+    }
     /// Verified identity, not a value supplied by the operation payload.
-    pub principal: Principal,
+    pub fn principal(&self) -> &Principal {
+        self.key.principal()
+    }
     /// Caller correlation identity.
-    pub invocation: InvocationId,
+    pub fn invocation(&self) -> &InvocationId {
+        self.key.invocation()
+    }
     /// Stable identity scoped to the caller and resource.
-    pub key: OperationKey,
+    pub fn key(&self) -> &OperationKey {
+        &self.key
+    }
     /// Canonical semantics used to reject conflicting key reuse.
-    pub fingerprint: Fingerprint,
+    pub fn fingerprint(&self) -> &Fingerprint {
+        &self.fingerprint
+    }
 }
 
 /// An adapter-owned checkpoint, unrelated to a protocol stream position.

@@ -82,21 +82,24 @@ fn call(
     caps: &CapabilitySet,
 ) -> DispatchResult {
     let invocation = InvocationId::new("invoke").unwrap();
-    let context = InvocationContext {
-        negotiated: caps.clone(),
-        principal: Principal {
-            subject: SubjectId::new("user").unwrap(),
-            tenant: None,
-        },
-        invocation: invocation.clone(),
-        key: OperationKey::new("user", "session", "invoke").unwrap(),
-        fingerprint: Fingerprint::new("semantic").unwrap(),
-    };
+    let resource = ResourceRef::Session(SessionId::new("session").unwrap());
+    let context = InvocationContext::new(
+        OperationKey::new(
+            Principal {
+                subject: SubjectId::new("user").unwrap(),
+                tenant: None,
+            },
+            resource.clone(),
+            invocation.clone(),
+        ),
+        Fingerprint::new([1; 32]),
+        caps.clone(),
+    );
     let request = InvokeRequest {
         attachment: AttachmentId::new("client").unwrap(),
         invocation,
         contract: descriptor(version).id,
-        resource: ResourceRef::Session(SessionId::new("session").unwrap()),
+        resource,
         input,
     };
     tokio::runtime::Builder::new_current_thread()

@@ -261,9 +261,10 @@ impl OperationRegistry {
         ctx: &InvocationContext,
         request: &InvokeRequest,
     ) -> DispatchResult {
-        let entry = self.applicable(&request.contract, &request.resource, &ctx.negotiated)?;
+        let entry = self.applicable(&request.contract, &request.resource, ctx.negotiated())?;
         let descriptor = &entry.descriptor;
-        if ctx.invocation != request.invocation
+        if ctx.invocation() != &request.invocation
+            || ctx.key().resource() != &request.resource
             || !bounded(&request.input, self.max_payload_bytes)
             || !entry.input.is_valid(&request.input)
         {

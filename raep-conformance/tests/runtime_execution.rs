@@ -8,30 +8,28 @@ use raep_server::runtime::RuntimeBinding;
 use raep_types::{
     AgentId, CapabilitySet, Content, ContentPart, Event, ExecutionId, ExecutionLifecycle,
     ExecutionObservation, ExecutionOutcome, InteractionEvent, InvocationId, Message, MessageId,
-    Principal, SessionId, SubjectId, TenantId,
+    Principal, ResourceRef, SessionId, SubjectId, TenantId,
 };
 
-fn caller(action: &str, resource: &str) -> InvocationContext {
-    InvocationContext {
-        negotiated: CapabilitySet::new(),
-        principal: Principal {
-            subject: SubjectId::new("alice").unwrap(),
-            tenant: None,
-        },
-        invocation: InvocationId::new(action).unwrap(),
-        key: OperationKey::new("alice", resource, action).unwrap(),
-        fingerprint: Fingerprint::new(action).unwrap(),
-    }
+fn caller(action: &str, resource: ResourceRef) -> InvocationContext {
+    let principal = Principal {
+        subject: SubjectId::new("alice").unwrap(),
+        tenant: None,
+    };
+    InvocationContext::new(
+        OperationKey::new(principal, resource, InvocationId::new(action).unwrap()),
+        Fingerprint::new([1; 32]),
+        CapabilitySet::new(),
+    )
 }
-
 async fn create(binding: &RuntimeBinding) -> SessionId {
-    let ctx = caller("create", "demo");
-    let agents = binding.agents().discover(&ctx.principal).await.unwrap();
+    let ctx = caller("create", ResourceRef::Agent(AgentId::new("demo").unwrap()));
+    let agents = binding.agents().discover(ctx.principal()).await.unwrap();
     assert_eq!(agents[0].id, AgentId::new("demo").unwrap());
     let sessions = binding.sessions();
     let session = sessions.create(&ctx, &agents[0].id).await.unwrap();
     assert_eq!(sessions.create(&ctx, &agents[0].id).await.unwrap(), session);
-    assert!(sessions.exists(&ctx.principal, &session).await.unwrap());
+    assert!(sessions.exists(ctx.principal(), &session).await.unwrap());
     session
 }
 
@@ -74,7 +72,7 @@ async fn input_retries_join_one_execution_without_consuming_another_observers_cu
     assert!(binding.steering().is_none());
     let session = create(&binding).await;
     let input = message();
-    let ctx = caller("submit", session.as_str());
+    let ctx = caller("submit", ResourceRef::Session(session.clone()));
     let first = binding
         .execution()
         .submit(&ctx, &session, input.clone())
@@ -100,8 +98,11 @@ async fn input_retries_join_one_execution_without_consuming_another_observers_cu
         1
     );
     assert!(second_read.last().unwrap().1.is_terminal());
-    let mut conflict = ctx.clone();
-    conflict.fingerprint = Fingerprint::new("changed").unwrap();
+    let conflict = InvocationContext::new(
+        ctx.key().clone(),
+        Fingerprint::new([2; 32]),
+        ctx.negotiated().clone(),
+    );
     assert!(matches!(
         binding
             .execution()
@@ -117,7 +118,7 @@ async fn an_idle_read_is_not_settlement_and_cancel_retry_emits_one_terminal() {
     let host = ReferenceRuntime::interactive();
     let binding = host.bind_operations(operations::registry(host.clone()).unwrap());
     let session = create(&binding).await;
-    let ctx = caller("submit", session.as_str());
+    let ctx = caller("submit", ResourceRef::Session(session.clone()));
     let id = binding
         .execution()
         .submit(&ctx, &session, message())
@@ -132,14 +133,24 @@ async fn an_idle_read_is_not_settlement_and_cancel_retry_emits_one_terminal() {
     assert!(read(&binding, &id, Some(checkpoint.clone()))
         .await
         .is_empty());
-    let closing = caller("close", session.as_str());
+    let closing = caller("close", ResourceRef::Session(session.clone()));
     assert!(matches!(
         binding.sessions().close(&closing, &session).await,
         Err(RuntimeError::Conflict { .. })
     ));
-    let cancel = caller("cancel", id.as_str());
-    let mut foreign = cancel.clone();
-    foreign.principal.tenant = Some(TenantId::new("another").unwrap());
+    let cancel = caller("cancel", ResourceRef::Execution(id.clone()));
+    let foreign = InvocationContext::new(
+        OperationKey::new(
+            Principal {
+                tenant: Some(TenantId::new("another").unwrap()),
+                ..cancel.principal().clone()
+            },
+            cancel.key().resource().clone(),
+            cancel.invocation().clone(),
+        ),
+        cancel.fingerprint().clone(),
+        cancel.negotiated().clone(),
+    );
     assert!(matches!(
         binding.execution().cancel(&foreign, &id).await,
         Err(RuntimeError::NotFound)
@@ -158,7 +169,7 @@ async fn an_idle_read_is_not_settlement_and_cancel_retry_emits_one_terminal() {
     binding.sessions().close(&closing, &session).await.unwrap();
     assert!(!binding
         .sessions()
-        .exists(&ctx.principal, &session)
+        .exists(ctx.principal(), &session)
         .await
         .unwrap());
     assert!(matches!(
@@ -176,13 +187,16 @@ async fn concurrent_invocations_isolate_replies_expiry_and_terminal_observations
     let other = binding
         .sessions()
         .create(
-            &caller("create-other", "demo"),
+            &caller(
+                "create-other",
+                ResourceRef::Agent(AgentId::new("demo").unwrap()),
+            ),
             &AgentId::new("demo").unwrap(),
         )
         .await
         .unwrap();
-    let a = caller("first", session.as_str());
-    let b = caller("second", session.as_str());
+    let a = caller("first", ResourceRef::Session(session.clone()));
+    let b = caller("second", ResourceRef::Session(session.clone()));
     let (left, right) = tokio::join!(
         binding.execution().submit(&a, &session, message()),
         binding.execution().submit(&b, &session, message())
@@ -194,12 +208,12 @@ async fn concurrent_invocations_isolate_replies_expiry_and_terminal_observations
         let target = raep_types::ResourceRef::Execution(id.clone());
         assert!(binding
             .resources()
-            .belongs_to(&a.principal, &session, &target)
+            .belongs_to(a.principal(), &session, &target)
             .await
             .unwrap());
         assert!(!binding
             .resources()
-            .belongs_to(&a.principal, &other, &target)
+            .belongs_to(a.principal(), &other, &target)
             .await
             .unwrap());
     }
@@ -215,7 +229,7 @@ async fn concurrent_invocations_isolate_replies_expiry_and_terminal_observations
             _ => None,
         })
         .unwrap();
-    let reply = caller("reply", session.as_str());
+    let reply = caller("reply", ResourceRef::Session(session.clone()));
     let answer = InteractionAnswer::Approval(ApprovalDecision::Approve);
     assert!(binding
         .interactions()

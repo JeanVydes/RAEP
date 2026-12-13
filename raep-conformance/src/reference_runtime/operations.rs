@@ -138,7 +138,7 @@ impl OperationHandler for Count {
                 })?,
             };
             let message = Message {
-                id: MessageId::new(ctx.invocation.as_str())
+                id: MessageId::new(ctx.invocation().as_str())
                     .map_err(|_| RuntimeError::InvalidIdentifier)?,
                 content: Content::new(vec![ContentPart::Text(input.text)])
                     .map_err(|_| RuntimeError::InvalidIdentifier)?,
