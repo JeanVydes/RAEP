@@ -46,6 +46,9 @@ impl Peer {
         config.admission.observation_tasks = std::num::NonZeroUsize::MIN;
         config.admission.effect_tasks = std::num::NonZeroUsize::MIN;
         let server = ProtocolServer::with_runtime(config, binding).unwrap();
+        Self::connected(server, capabilities).create().await
+    }
+    pub(super) fn connected(server: ProtocolServer, capabilities: CapabilitySet) -> Self {
         let principal = Principal {
             subject: SubjectId::new("alice").unwrap(),
             tenant: None,
@@ -70,7 +73,11 @@ impl Peer {
         };
         let agent = AgentId::new("demo").unwrap();
         peer.grant(StandardScope::Control, ResourceRef::Agent(agent.clone()));
-        let response = peer
+        peer
+    }
+    pub(super) async fn create(self) -> (Self, Attachment) {
+        let agent = AgentId::new("demo").unwrap();
+        let response = self
             .send(Request::Attach(AttachRequest {
                 target: SessionTarget::Create(agent),
                 access: AttachAccess::AcquireController,
@@ -81,6 +88,6 @@ impl Peer {
         let Response::Attached(binding) = response else {
             panic!("attachment rejected: {response:?}")
         };
-        (peer, binding)
+        (self, binding)
     }
 }

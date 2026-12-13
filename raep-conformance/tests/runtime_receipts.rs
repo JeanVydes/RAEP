@@ -16,6 +16,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "runtime_receipts/continuity.rs"]
+mod continuity;
 #[path = "runtime_receipts/peer.rs"]
 mod peer;
 use peer::{now, Peer};
