@@ -3,7 +3,8 @@
 
 This file intentionally imports no RAEP package and implements its own RFC
 6455 framing, handshake, envelope handling, correlation and replay checks.
-The supported interop profile is core attach, event replay, ACK and resume.
+The standalone server checks both Rust and Python clients; the full agent
+exercise runs only against the real Rust server through its public carrier.
 """
 
 import base64
@@ -14,6 +15,8 @@ import socket
 import struct
 import sys
 import time
+from contextlib import closing
+from itertools import count
 from urllib.parse import urlsplit
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -44,7 +47,7 @@ class WebSocket:
             self.connection.sendall(header + payload)
 
     def receive(self):
-        while True:
+        for _ in range(32):
             first = self.file.read(2)
             if not first:
                 return None
@@ -52,6 +55,8 @@ class WebSocket:
                 raise AssertionError("short WebSocket frame header")
             opcode = first[0] & 0x0F
             masked = bool(first[1] & 0x80)
+            if masked == self.client_side or first[0] & 0xf0 != 0x80:
+                raise AssertionError('expected an unfragmented WebSocket frame with correct masking')
             length = first[1] & 0x7F
             if length == 126:
                 length = struct.unpack("!H", self._read_exact(2))[0]
@@ -75,6 +80,8 @@ class WebSocket:
                 raise AssertionError(f"expected a text frame, received opcode {opcode}")
             return json.loads(payload.decode("utf-8"))
 
+        raise AssertionError("too many transport controls without a message")
+
     def _read_exact(self, count):
         value = self.file.read(count)
         if len(value) != count:
@@ -94,17 +101,19 @@ class WebSocket:
 
 def accept_websocket(connection):
     connection.settimeout(8)
-    file = connection.makefile("rwb", buffering=0)
-    request = file.readline().decode("ascii").strip().split()
+    file = connection.makefile("rb")
+    request = file.readline(8192).decode("ascii").strip().split()
     assert len(request) == 3 and request[0] == "GET", "invalid WebSocket request"
     headers = {}
-    while True:
-        line = file.readline()
+    for _ in range(64):
+        line = file.readline(8192)
         if line in (b"\r\n", b"\n", b""):
             break
         name, value = line.decode("latin-1").split(":", 1)
         headers[name.lower()] = value.strip()
-    assert headers.get("sec-websocket-protocol") == "raep.v1", "RAEP subprotocol missing"
+    else:
+        raise AssertionError("oversized upgrade headers")
+    assert headers.get("sec-websocket-protocol") == "raep.v2", "RAEP subprotocol missing"
     assert headers.get("authorization") == "Bearer alice", "authentication failed"
     key = headers.get("sec-websocket-key")
     assert key, "WebSocket key missing"
@@ -114,7 +123,7 @@ def accept_websocket(connection):
         "Upgrade: websocket\r\n"
         "Connection: Upgrade\r\n"
         f"Sec-WebSocket-Accept: {accept}\r\n"
-        "Sec-WebSocket-Protocol: raep.v1\r\n\r\n"
+        "Sec-WebSocket-Protocol: raep.v2\r\n\r\n"
     )
     connection.sendall(response.encode("ascii"))
     return WebSocket(connection, file, client_side=False)
@@ -135,200 +144,171 @@ def connect_websocket(url, token):
         f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\n"
         "Upgrade: websocket\r\nConnection: Upgrade\r\n"
         f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
-        "Sec-WebSocket-Protocol: raep.v1\r\n"
+        "Sec-WebSocket-Protocol: raep.v2\r\n"
         f"Authorization: Bearer {token}\r\n\r\n"
     )
     connection.sendall(request.encode("ascii"))
-    file = connection.makefile("rwb", buffering=0)
-    status = file.readline().decode("ascii").strip()
+    file = connection.makefile("rb")
+    status = file.readline(8192).decode("ascii").strip()
     headers = {}
-    while True:
-        line = file.readline()
+    for _ in range(64):
+        line = file.readline(8192)
         if line in (b"\r\n", b"\n", b""):
             break
         name, value = line.decode("latin-1").split(":", 1)
         headers[name.lower()] = value.strip()
+    else:
+        raise AssertionError("oversized upgrade headers")
     assert " 101 " in status, f"upgrade failed: {status}"
     expected = base64.b64encode(hashlib.sha1((key + GUID).encode("ascii")).digest()).decode("ascii")
     assert headers.get("sec-websocket-accept") == expected, "invalid WebSocket accept key"
-    assert headers.get("sec-websocket-protocol") == "raep.v1", "server did not select raep.v1"
+    assert headers.get("sec-websocket-protocol") == "raep.v2", "server did not select raep.v2"
     return WebSocket(connection, file, client_side=True)
 
 
-def frame(kind, identifier, session, payload, sequence=None, reference=None):
-    value = {
-        "version": "1.0",
-        "id": identifier,
-        "session_id": session,
-        "timestamp": int(time.time() * 1000),
-        "type": kind,
-        "payload": payload,
-    }
-    if sequence is not None:
-        value["seq"] = sequence
-    if reference is not None:
-        value["ref"] = reference
-    return value
+IDS = count(1)
+CORE = {"standard": [], "extensions": []}
 
 
-def read_until(ws, predicate):
-    for _ in range(32):
-        value = ws.receive()
-        if value is None:
-            raise AssertionError("peer closed before the expected response")
-        if predicate(value):
+def send(ws, kind, payload, metadata=None):
+    identifier = f"python-frame-{next(IDS)}"
+    ws.send(json.dumps({
+        "header": {"version": "2.0", "id": identifier,
+                   "timestamp": time.time_ns() // 1_000_000, "metadata": metadata},
+        "message": {"type": kind, "payload": payload},
+    }))
+    return identifier
+
+
+def receive(ws, kind=None):
+    frame = ws.receive()
+    assert frame is not None, f"closed while awaiting {kind}"
+    header, message = frame["header"], frame["message"]
+    assert header["version"] == "2.0" and header["id"], header
+    assert isinstance(header["timestamp"], int)
+    if kind is not None:
+        assert message["type"] == kind, message
+    if message["type"].startswith(("request.", "control.")):
+        assert header["metadata"] is None
+    return header, message["type"], message["payload"]
+
+
+class Peer:
+    """One in-flight request. Do not silently drop intervening events."""
+    def __init__(self, ws, after=None):
+        self.ws = ws
+        self.events = []
+        self.sequence = 0 if after is None else after["sequence"]
+        _, _, offer = receive(ws, "control.hello")
+        assert offer["limits"]["max_frame_bytes"] > 0
+        send(ws, "control.negotiate", {"client": "python", "capabilities": ["future_feature"]})
+        _, _, welcome = receive(ws, "control.welcome")
+        assert welcome["connection"] and welcome["capabilities"] == CORE
+
+    def request(self, kind, payload, expected):
+        request = send(self.ws, "request." + kind, payload)
+        for _ in range(64):
+            header, name, value = receive(self.ws)
+            if name.startswith("event."):
+                assert len(self.events) < 64
+                self.events.append((header, name, value))
+                continue
+            assert header["metadata"] == {"request": request}, header
+            assert name == "response." + expected, (name, value)
             return value
-    raise AssertionError("expected response was not received")
+        raise AssertionError(f"no correlated answer to {kind}")
+
+    def attach(self, target, invocation, after=None):
+        self.binding = self.request("attach", {
+            "invocation": invocation, "target": target, "mode": "controller", "after": after,
+        }, "attached")
+        assert self.binding["mode"] == "controller" and self.binding["attachment"]
+        if "existing" in target:
+            assert self.binding["session"] == target["existing"]
+        if after is not None:
+            assert self.binding["stream"] == after["stream"]
+
+    def event(self, expected):
+        header, name, payload = self.events.pop(0) if self.events else receive(self.ws)
+        assert name == "event." + expected, (name, payload)
+        self.sequence += 1
+        metadata = header["metadata"]
+        assert metadata["session"] == self.binding["session"]
+        assert metadata["position"] == self.position(), metadata
+        return payload
+
+    def position(self):
+        return {"stream": self.binding["stream"], "sequence": self.sequence}
+
+    def ack(self):
+        assert self.sequence > 0
+        send(self.ws, "control.ack", {
+            "attachment": self.binding["attachment"], "position": self.position(),
+        })
 
 
-def event(sequence):
-    return frame(
-        "USER_INPUT_ACCEPTED",
-        f"python-event-{sequence}",
-        "session-1",
-        {
-            "turn_id": f"turn-{sequence}",
-            "execution_id": f"execution-{sequence}",
-            "origin": {"kind": "user"},
-            "content": [{"type": "text", "text": "independent peer event"}],
-            "position": 0,
-        },
-        sequence=sequence,
-    )
+def interop_server(ws, index):
+    send(ws, "control.hello", {
+        "server_version": "python-peer", "capabilities": ["future_feature"],
+        "limits": {"max_frame_bytes": 1048576, "replay_buffer_events": 16},
+    })
+    _, _, offer = receive(ws, "control.negotiate")
+    assert offer["client"]
+    send(ws, "control.welcome", {"connection": f"connection-{index}", "capabilities": CORE})
+    header, _, attach = receive(ws, "request.attach")
+    assert attach["target"] == {"existing": "session-1"} and attach["mode"] == "controller"
+    after = {"stream": "stream-1", "sequence": 1} if index == 2 else None
+    assert attach.get("after") == after, attach
+    binding = f"attachment-{index}"
+    sequence = 2 if index == 2 else 1
+    send(ws, "response.attached", {
+        "session": "session-1", "attachment": binding, "stream": "stream-1",
+        "mode": "controller", "high_water": sequence,
+    }, {"request": header["id"]})
+    position = {"stream": "stream-1", "sequence": sequence}
+    send(ws, "event.execution", {
+        "execution_id": "execution-1",
+        "observation": {"kind": "lifecycle", "value": {
+            "phase": "active" if sequence == 2 else "admitted",
+        }},
+    }, {"session": "session-1", "position": position, "request": None})
+    _, _, ack = receive(ws, "control.ack")
+    assert ack == {"attachment": binding, "position": position}, ack
 
 
-def hello():
-    return frame(
-        "HELLO",
-        "python-hello",
-        "",
-        {
-            "server_version": "python-independent-peer/0.1",
-            "wire_versions": ["1.0"],
-            "capabilities": ["execution"],
-            "limits": {},
-        },
-    )
-
-
-def python_client(url, token):
-    ws = connect_websocket(url, token)
-    try:
-        negotiated = ws.receive()
-        assert negotiated["type"] == "HELLO" and "1.0" in negotiated["payload"]["wire_versions"]
-        attach_id = "python-client-attach"
-        ws.send(json.dumps(frame(
-            "SESSION_ATTACH", attach_id, "session-1",
-            {"agent_id": "demo", "mode": "controller", "resume_from_seq": 0},
-        )))
-        attached = read_until(ws, lambda value: value.get("ref") == attach_id)
-        assert attached["type"] == "SESSION_ATTACHED", attached
-        replay = read_until(ws, lambda value: value.get("seq") is not None)
-        assert replay["seq"] == 1 and replay["type"] == "USER_INPUT_ACCEPTED", replay
-
-        unsupported_id = "python-client-unsupported"
-        ws.send(json.dumps(frame(
-            "SESSION_COMPACT", unsupported_id, "session-1", {"strategy": "summarize"},
-        )))
-        unsupported = read_until(ws, lambda value: value.get("ref") == unsupported_id)
-        assert unsupported["type"] == "ERROR", unsupported
-        assert unsupported["payload"]["code"] == "CAPABILITY_REQUIRED", unsupported
-
-        ack_id = "python-client-ack"
-        ws.send(json.dumps(frame(
-            "ACK", ack_id, "session-1",
-            {"last_seq": 1, "consumer_id": attach_id},
-        )))
-        acknowledged = read_until(ws, lambda value: value.get("ref") == ack_id)
-        assert acknowledged["type"] == "OPERATION_RESULT", acknowledged
-        assert acknowledged["payload"]["result"]["kind"] == "acknowledged", acknowledged
-    finally:
-        ws.close()
-
-
-def python_server(port_file):
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind(("127.0.0.1", 0))
-    listener.listen(8)
-    listener.settimeout(10)
-    print(f"READY {listener.getsockname()[1]}", file=port_file, flush=True)
-    try:
-        # The Rust client attaches, receives a replay event, ACKs, disconnects,
-        # reconnects from its confirmed cursor, then receives the next event.
-        for index in (1, 2):
+def python_server():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        listener.settimeout(10)
+        print(f"READY {listener.getsockname()[1]}", flush=True)
+        # The Rust client connects twice; Python independently checks the same peer.
+        for index in (1, 2, 3):
             connection, _ = listener.accept()
-            ws = accept_websocket(connection)
-            try:
-                ws.send(json.dumps(hello()))
-                attach = ws.receive()
-                assert attach["type"] == "SESSION_ATTACH" and attach["session_id"] == "session-1", attach
-                resume = attach["payload"].get("resume_from_seq", 0)
-                assert resume == (0 if index == 1 else 1), (index, resume)
-                ws.send(json.dumps(frame(
-                    "SESSION_ATTACHED", f"python-attached-{index}", "session-1",
-                    {"created": False, "mode": "controller", "last_seq": resume},
-                    reference=attach["id"],
-                )))
-                if index == 1:
-                    ws.send(json.dumps(event(1)))
-                    ack = ws.receive()
-                    assert ack["type"] == "ACK" and ack["payload"]["last_seq"] == 1, ack
-                    assert ack["payload"]["consumer_id"] == attach["id"], ack
-                    ws.send(json.dumps(frame(
-                        "OPERATION_RESULT", "python-ack-result", "session-1",
-                        {"result": {"kind": "acknowledged", "last_seq": 1}, "replayed": False},
-                        reference=ack["id"],
-                    )))
-                else:
-                    ws.send(json.dumps(event(2)))
-                # Let the client finish reading and close the connection.
-                time.sleep(0.15)
-            finally:
-                ws.close()
+            with closing(accept_websocket(connection)) as ws:
+                interop_server(ws, index)
 
-        # A second independent client implementation talks to this same
-        # independent server, completing the client/server cross matrix.
-        connection, _ = listener.accept()
-        ws = accept_websocket(connection)
-        try:
-            ws.send(json.dumps(hello()))
-            attach = ws.receive()
-            assert attach["type"] == "SESSION_ATTACH" and attach["session_id"] == "session-1", attach
-            ws.send(json.dumps(frame(
-                "SESSION_ATTACHED", "python-self-attached", "session-1",
-                {"created": False, "mode": "controller", "last_seq": 0},
-                reference=attach["id"],
-            )))
-            ws.send(json.dumps(event(1)))
-            first = ws.receive()
-            if first["type"] == "SESSION_COMPACT":
-                ws.send(json.dumps(frame(
-                    "ERROR", "python-unsupported-result", "session-1",
-                    {"code": "CAPABILITY_REQUIRED", "message": "compaction is not installed", "retryable": False},
-                    reference=first["id"],
-                )))
-                ack = ws.receive()
-            else:
-                ack = first
-            assert ack["type"] == "ACK" and ack["payload"]["last_seq"] == 1, ack
-            ws.send(json.dumps(frame(
-                "OPERATION_RESULT", "python-self-ack-result", "session-1",
-                {"result": {"kind": "acknowledged", "last_seq": 1}, "replayed": False},
-                reference=ack["id"],
-            )))
-        finally:
-            ws.close()
-    finally:
-        listener.close()
+
+def self_check(url, token):
+    with closing(connect_websocket(url, token)) as ws:
+        peer = Peer(ws)
+        peer.attach({"existing": "session-1"}, "python-attach")
+        assert peer.event("execution") == {
+            "execution_id": "execution-1",
+            "observation": {"kind": "lifecycle", "value": {"phase": "admitted"}},
+        }
+        peer.ack()
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        raise SystemExit("usage: independent_websocket.py client URL TOKEN | server")
-    if sys.argv[1] == "client" and len(sys.argv) == 4:
-        python_client(sys.argv[2], sys.argv[3])
-    elif sys.argv[1] == "server" and len(sys.argv) == 2:
-        python_server(sys.stdout)
+    if not __debug__:
+        raise SystemExit("peer checks require assertions")
+    if sys.argv[1:] == ["server"]:
+        python_server()
+    elif len(sys.argv) == 4 and sys.argv[1] == "client":
+        self_check(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 4 and sys.argv[1] == "exercise":
+        from independent_agent import exercise
+        exercise(connect_websocket, Peer, sys.argv[2], sys.argv[3])
     else:
-        raise SystemExit("invalid independent peer arguments")
+        raise SystemExit("expected server | client URL TOKEN | exercise URL TOKEN")
