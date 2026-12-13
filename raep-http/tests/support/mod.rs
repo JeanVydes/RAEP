@@ -28,7 +28,7 @@ impl Authenticator for Token {
     ) -> BoxFuture<'a, Result<Authentication, AuthError>> {
         Box::pin(async move {
             let subject = match credential {
-                "alice" | "renewed" | "expired" => "alice",
+                "alice" | "renewed" | "expired" | "short" => "alice",
                 "bob" => "bob",
                 _ => return Err(AuthError::Invalid),
             };
@@ -37,7 +37,20 @@ impl Authenticator for Token {
                     subject: SubjectId::new(subject).unwrap(),
                     tenant: None,
                 },
-                expires_at_millis: (credential == "expired").then_some(1),
+                expires_at_millis: match credential {
+                    "expired" => Some(1),
+                    "short" => Some(
+                        i64::try_from(
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap()
+                                .as_millis(),
+                        )
+                        .unwrap()
+                        .saturating_add(200),
+                    ),
+                    _ => None,
+                },
             })
         })
     }

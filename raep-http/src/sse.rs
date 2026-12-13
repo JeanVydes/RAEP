@@ -18,7 +18,7 @@ use raep_types::{
     AttachmentId, Control, Envelope, FrameId, ProtocolError, Replay, Sequence,
     StandardErrorCode as Code, StreamPosition,
 };
-use std::convert::Infallible;
+use std::{convert::Infallible, time::Duration};
 
 struct Subscription<A, U> {
     state: Shared<A, U>,
@@ -33,12 +33,18 @@ impl<A: Authorizer + Sync, U> Subscription<A, U> {
         let server = &self.state.server;
         // Pull one at the consumer's pace: each item is reauthorized after any
         // previous network stall. No queue of stale authorized projections.
-        let event = server
-            .next_events(&self.connection, id, &self.state.authorizer, 1)
-            .await
-            .ok()?
-            .into_iter()
-            .next()?;
+        let pull = server.next_events(&self.connection, id, &self.state.authorizer, 1);
+        // The request credential can be shorter lived than the negotiated
+        // connection. An idle keepalive must not retain its exclusive reader.
+        let batch = if let Some(expiry) = self.credential_expiry {
+            let remaining = u64::try_from(expiry.checked_sub(now())?).ok()?;
+            tokio::time::timeout(Duration::from_millis(remaining), pull)
+                .await
+                .ok()?
+        } else {
+            pull.await
+        };
+        let event = batch.ok()?.into_iter().next()?;
         let fields = self.state.sse.event(&event).ok()?;
         let output = Event::default()
             .event(fields.event)
@@ -106,11 +112,16 @@ async fn subscribe<A: Authorizer + Sync, U: Authenticator>(
             .control(&connection, control, &state.authorizer, now())
             .await?;
     }
+    let credential_expiry = identity
+        .expires_at_millis
+        .into_iter()
+        .chain(connection.expires_at_millis())
+        .min();
     Ok(Subscription {
         state,
         connection,
         reader,
-        credential_expiry: identity.expires_at_millis,
+        credential_expiry,
     })
 }
 

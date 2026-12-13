@@ -103,3 +103,30 @@ async fn one_effect_replays_with_fresh_correlation_and_sse_ack() {
         StatusCode::NO_CONTENT
     );
 }
+
+#[tokio::test]
+async fn idle_sse_expires_with_the_shorter_request_credential() {
+    let (app, _) = deployment();
+    let conn = negotiate(&app).await;
+    let binding = attach(&app, &conn, AttachAccess::Observe).await;
+    let get = |token: &str| {
+        HttpRequest::get("/raep/v2/sessions/s1/events")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-raep-connection-id", conn.as_str())
+            .header("x-raep-attachment-id", binding.attachment.as_str())
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = app.clone().oneshot(get("short")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    assert!(tokio::time::timeout(Duration::from_secs(3), stream.next())
+        .await
+        .unwrap()
+        .is_none());
+    // No new negotiation or reassignment was needed.
+    assert_eq!(
+        app.oneshot(get("alice")).await.unwrap().status(),
+        StatusCode::OK
+    );
+}
