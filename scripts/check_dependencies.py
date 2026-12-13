@@ -13,34 +13,21 @@ from pathlib import Path
 import subprocess
 import sys
 
-# crate -> crates it must not depend on (directly or transitively)
+# Restrict production layers independently of test-only consumers.
+INDEPENDENT = {"raep-server", "raep-http", "raep-client", "raep-conformance"}
+PURE = {"tokio", "axum"}
 FORBIDDEN = {
-    "raep-types": [
-        "raep-ports",
-        "raep-application",
-        "raep-server",
-        "raep-http",
-        "raep-client",
-        "raep-conformance",
-        "tokio",
-        "axum",
-    ],
-    "raep-core": ["raep-application", "raep-server", "raep-http", "raep-client", "raep-conformance"],
-    "raep-domain": ["raep-types", "raep-ports", "raep-server", "raep-http", "raep-client"],
-    "raep-ports": ["raep-server", "raep-http", "raep-client", "raep-conformance"],
-    "raep-transport": ["raep-server", "raep-http", "raep-client", "tokio", "axum"],
-    "raep-server": ["raep-http", "raep-client", "raep-conformance"],
-    "raep-client": ["raep-server", "raep-http", "raep-conformance"],
-    "raep-memory": ["raep-server", "raep-http", "raep-client"],
+    "raep-types": INDEPENDENT | PURE | {"raep-ports", "raep-core", "raep-memory", "raep-transport"},
+    "raep-core": INDEPENDENT | PURE | {"raep-ports", "raep-memory", "raep-transport"},
+    "raep-ports": INDEPENDENT | {"raep-memory"},
+    "raep-transport": INDEPENDENT | PURE,
+    "raep-server": {"raep-http", "raep-client", "raep-conformance"},
+    "raep-client": {"raep-server", "raep-http", "raep-conformance"},
+    "raep-memory": INDEPENDENT,
+    "raep-http": {"raep-conformance"},
 }
-
-# every crate in the workspace that must stay independent of the reference consumers
-NO_REFERENCE_CONSUMERS = [
-    "raep-types", "raep-core", "raep-domain", "raep-ports", "raep-application",
-    "raep-memory", "raep-transport", "raep-server", "raep-http", "raep-client",
-    "raep-conformance",
-]
-REFERENCE_REPOS = ["norte-code", "norte", "norte_code", "faceta", "terminalui"]
+REFERENCE_REPOS = ("norte", "faceta", "terminalui", "icr", "async-openai", "aws-sdk-bedrock")
+RETIRED = {"raep-application", "raep-domain"}
 FORBIDDEN_STORAGE_PACKAGES = {
     "raep-sqlite", "rusqlite", "tokio-rusqlite", "sqlx", "diesel",
     "sled", "rocksdb", "redb",
@@ -49,25 +36,32 @@ FORBIDDEN_STORAGE_PACKAGES = {
 
 def metadata():
     out = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--all-features", "--offline"],
+        ["cargo", "metadata", "--format-version", "1", "--all-features", "--locked", "--offline"],
         capture_output=True, text=True, check=False,
     )
     if out.returncode != 0:
         out = subprocess.run(
-            ["cargo", "metadata", "--format-version", "1", "--all-features"],
+            ["cargo", "metadata", "--format-version", "1", "--all-features", "--locked"],
             capture_output=True, text=True, check=True,
         )
     return json.loads(out.stdout)
 
 
 def graph(meta):
-    packages = {p["id"]: p["name"] for p in meta["packages"]}
-    edges = {}
-    for node in meta["resolve"]["nodes"]:
-        edges[packages[node["id"]]] = {
-            packages[d["pkg"]] for d in node["deps"] if d["pkg"] in packages
+    names = {p["id"]: p["name"] for p in meta["packages"]}
+    # Use package IDs throughout traversal. Two versions of one package can
+    # have different dependency trees; neither may mask the other.
+    edges = {
+        node["id"]: {
+            dep["pkg"] for dep in node["deps"]
+            if any(kind["kind"] != "dev" for kind in dep["dep_kinds"])
         }
-    return edges
+        for node in meta["resolve"]["nodes"]
+    }
+    return {
+        names[root]: {names[dep] for dep in reachable(edges, root)}
+        for root in meta["workspace_members"]
+    }
 
 
 def reachable(edges, start):
@@ -81,24 +75,21 @@ def reachable(edges, start):
     return seen
 
 
-def violations(edges):
+def violations(graph, packages):
     failures = []
     for crate, forbidden in FORBIDDEN.items():
-        if crate not in edges:
+        if crate not in graph:
             failures.append(f"missing expected crate {crate}")
             continue
-        transitive = reachable(edges, crate)
-        for banned in forbidden:
-            if banned in transitive:
-                failures.append(f"{crate} must not depend on {banned}")
-    for crate in NO_REFERENCE_CONSUMERS:
-        transitive = reachable(edges, crate) if crate in edges else set()
-        for name in transitive:
-            lowered = name.lower()
-            if any(ref in lowered for ref in REFERENCE_REPOS):
-                failures.append(f"{crate} must not depend on reference consumer {name}")
-    for name in sorted(set(edges) & FORBIDDEN_STORAGE_PACKAGES):
-        failures.append(f"RAEP must not ship a production storage backend dependency: {name}")
+        for banned in sorted(forbidden & graph[crate]):
+            failures.append(f"{crate} must not depend on {banned}")
+    # All dependencies, including dev-only and renamed dependencies.
+    for name in sorted(packages):
+        normalized = name.lower().replace("_", "-")
+        if any(normalized == ref or normalized.startswith(ref + "-") for ref in REFERENCE_REPOS):
+            failures.append(f"forbidden consumer dependency: {name}")
+        if name in RETIRED | FORBIDDEN_STORAGE_PACKAGES:
+            failures.append(f"forbidden runtime or storage package: {name}")
     return failures
 
 
@@ -111,30 +102,37 @@ def storage_files():
     ]
 
 
-def self_test(edges):
-    """A deliberately wrong edge must be detected by the same checker."""
-    synthetic = dict(edges)
-    synthetic.setdefault("raep-types", set()).add("raep-server")
-    detected = any("raep-types must not depend on raep-server" in f
-                   for f in violations(synthetic))
-    if not detected:
-        print("SELF-TEST FAILED: the checker does not detect a known violation")
-        return 1
-    print("self-test: a forbidden edge is detected")
-    return 0
+def self_test():
+    # A renamed, transitive dependency behind the first of two versions
+    # must not disappear when the graph also contains a harmless version.
+    def node(package, *dependencies):
+        return {"id": package, "deps": [
+            {"pkg": dep, "dep_kinds": [{"kind": None}]} for dep in dependencies
+        ]}
+
+    fixture = {
+        "workspace_members": ["raep-types"],
+        "packages": [{"id": p, "name": p.split("@")[0]}
+                     for p in ("raep-types", "bridge@1", "bridge@2", "raep-server")],
+        "resolve": {"nodes": [
+            node("raep-types", "bridge@1"), node("bridge@1", "raep-server"),
+            node("bridge@2"), node("raep-server"),
+        ]},
+    }
+    if "raep-types must not depend on raep-server" not in violations(graph(fixture), set()):
+        sys.exit("self-test: hidden transitive dependency not detected")
 
 
 def main():
-    edges = graph(metadata())
-    failures = violations(edges)
+    meta = metadata()
+    edges = graph(meta)
+    failures = violations(edges, {p["name"] for p in meta["packages"]})
     failures.extend(
         f"RAEP must not ship SQL schema or migration files: {path.relative_to(Path(__file__).resolve().parent.parent)}"
         for path in storage_files()
     )
     if "--self-test" in sys.argv:
-        status = self_test(edges)
-        if status:
-            return status
+        self_test()
     for failure in failures:
         print("FAIL:", failure)
     if failures:

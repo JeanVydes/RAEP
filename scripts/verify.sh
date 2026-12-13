@@ -10,14 +10,22 @@ PY=${PY:-.venv/bin/python}
 echo "== fmt"
 cargo fmt --all -- --check
 
+echo "== lint policy and source review"
+python3 scripts/check_sources.py
+
 echo "== check (all features)"
-cargo check --workspace --all-features --locked
+cargo check --workspace --all-targets --all-features --locked
 
 echo "== clippy"
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
-echo "== tests (all features)"
+cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
+
+echo "== tests (all features, including conformance, process recovery and independent peers)"
 cargo test --workspace --all-features --locked
+
+echo "== public API documentation"
+RUSTDOCFLAGS="${RUSTDOCFLAGS:-} -D warnings" cargo doc --workspace --no-deps --all-features --locked
 
 echo "== doc tests"
 cargo test --workspace --doc --all-features --locked
@@ -26,17 +34,11 @@ echo "== tests (no default features)"
 cargo test --workspace --no-default-features --locked
 
 echo "== MSRV"
-if rustup toolchain list 2>/dev/null | grep -q '^1.89.0'; then
-  cargo +1.89.0 check --workspace --all-features --locked
-elif [ "${RAEP_ALLOW_SKIPPED_MSRV:-0}" = "1" ]; then
-  echo "WAIVED: MSRV toolchain 1.89.0 is not installed (RAEP_ALLOW_SKIPPED_MSRV=1)"
-  MSRV_WAIVED=1
-else
-  echo "FAILED: MSRV toolchain 1.89.0 is not installed (rust-version = 1.89)"
-  echo "Install it with: rustup toolchain install 1.89.0"
-  echo "Set RAEP_ALLOW_SKIPPED_MSRV=1 only to run the rest locally; CI never waives it."
-  exit 1
-fi
+cargo +1.89.0 check --workspace --all-features --locked
+
+echo "== supply chain and unused dependencies"
+cargo deny --locked check
+cargo machete
 
 echo "== dependency graph"
 python3 scripts/check_dependencies.py --self-test
@@ -53,9 +55,4 @@ echo "== spec: registries agree"
 echo "== spec: links"
 "$PY" scripts/check_links.py
 
-echo "== done"
-if [ "${MSRV_WAIVED:-0}" = "1" ]; then
-  echo "== all runnable checks passed; MSRV was WAIVED, not verified"
-else
-  echo "== all checks passed"
-fi
+echo "== all checks passed"
