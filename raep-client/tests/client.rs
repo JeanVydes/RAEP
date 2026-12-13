@@ -13,6 +13,8 @@ use std::{
 mod interruption;
 #[path = "client/recovery.rs"]
 mod recovery;
+#[path = "client/selectable.rs"]
+mod selectable;
 #[path = "client/stream.rs"]
 mod stream;
 
@@ -32,6 +34,8 @@ struct Script {
 }
 #[derive(Clone, Copy, Debug)]
 enum Fault {
+    ReadWait,
+    ReadError,
     Write,
     Stall,
     Close,
@@ -63,6 +67,7 @@ impl Script {
         self.outbound.lock().unwrap().last().unwrap().clone()
     }
 }
+impl CancelSafeRead for Script {}
 impl Carrier for Script {
     type Error = std::io::Error;
     async fn send(&mut self, frame: Frame) -> Result<(), Self::Error> {
@@ -75,7 +80,12 @@ impl Carrier for Script {
         }
     }
     async fn recv(&mut self) -> Result<Option<Frame>, Self::Error> {
-        Ok(self.inbound.lock().unwrap().pop_front())
+        let fault = self.fault.lock().unwrap().take();
+        match fault {
+            Some(Fault::ReadWait) => std::future::pending().await,
+            Some(Fault::ReadError) => Err(std::io::Error::other("read failed")),
+            _ => Ok(self.inbound.lock().unwrap().pop_front()),
+        }
     }
     async fn shutdown(&mut self) -> Result<(), Self::Error> {
         let fault = self.fault.lock().unwrap().take();

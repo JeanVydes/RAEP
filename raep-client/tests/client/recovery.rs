@@ -1,7 +1,7 @@
 //! Transport loss, idempotency and explicit reconnect.
 use super::*;
 
-fn cancel_poll(future: impl Future) {
+pub(super) fn cancel_poll(future: impl Future) {
     let mut future = std::pin::pin!(future);
     assert!(future
         .as_mut()

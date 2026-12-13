@@ -14,16 +14,14 @@ impl<C: Carrier> Client<C> {
     /// EOF returns None. Cancellation or invalid peer state requires reconnection.
     ///
     /// # Errors
-    /// Returns transport failures, invalid correlation, stream mismatch,
-    /// conflicting duplicates or local backpressure.
+    /// Returns transport, protocol, ordering or backpressure errors.
     pub async fn receive(&mut self) -> Result<Option<Processed>, NextError<C::Error>> {
         self.read_frame(ReadMode::Exclusive).await
     }
 
-    /// Race one read against local work. Dropping this future while pending
-    /// leaves the connection, requests and confirmation window intact. Once
-    /// ready, process the result: dropping a returned frame is not cancellation.
-    /// This never makes a concurrent write or a cancelled send safe.
+    /// Race a pending read against local work without losing requests,
+    /// confirmations or the connection. Process a ready result: cancellation
+    /// safety does not cover discarded frames or interrupted writes.
     ///
     /// # Errors
     /// As for [Self::receive]. EOF, carrier errors and invalid frames still
