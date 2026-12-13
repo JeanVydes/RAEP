@@ -9,6 +9,15 @@ use thiserror::Error;
 /// protocol must not collapse them into one.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum DeliveryError {
+    /// The complete wire envelope could not be serialized within the effective
+    /// frame bound. No actual size is claimed after early termination.
+    #[error("event at sequence {sequence} exceeds the {limit} byte frame limit")]
+    FrameLimit {
+        /// Uncommitted or recovered sequence.
+        sequence: u64,
+        /// Effective minimum of frame and retained byte limits.
+        limit: usize,
+    },
     /// Event metadata does not belong to this session and stream.
     #[error("position belongs to another stream")]
     WrongStream,

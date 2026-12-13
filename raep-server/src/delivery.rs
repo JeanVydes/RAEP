@@ -2,7 +2,7 @@
 //! durable commit succeeds. Replay, live delivery and ACK all use that stream.
 use crate::{
     attachments::{AttachmentError, AttachmentSet},
-    config::ReplayLimits,
+    config::ServerConfig,
 };
 use raep_core::{DeliveryError, ReplayWindow};
 use raep_types::{
@@ -25,6 +25,7 @@ pub struct SessionDelivery {
     stream: StreamId,
     replay: ReplayWindow<Retained>,
     max_bytes: usize,
+    frame_bytes: usize,
 }
 
 fn failure(code: Code, message: &str) -> ProtocolError {
@@ -55,10 +56,14 @@ impl SessionDelivery {
     pub fn new(
         session: SessionId,
         stream: StreamId,
-        limits: &ReplayLimits,
+        config: &ServerConfig,
         high_water: u64,
     ) -> Result<Self, DeliveryError> {
+        let limits = &config.replay;
         let max_bytes = limits.bytes.get();
+        let frame_bytes = usize::try_from(config.connection.frame_bytes.get())
+            .map_err(|_| DeliveryError::InvalidLimit)?
+            .min(max_bytes);
         let replay = ReplayWindow::resume_at_with_consumer_limit(
             limits.events.get(),
             limits.consumers.get(),
@@ -69,6 +74,7 @@ impl SessionDelivery {
             session,
             stream,
             replay,
+            frame_bytes,
             max_bytes,
         })
     }
@@ -115,15 +121,10 @@ impl SessionDelivery {
         Ok(envelope)
     }
     fn check_size(&self, event: &Envelope<Event>) -> Result<usize, DeliveryError> {
-        let bytes = serde_json::to_vec(event).map_or(usize::MAX, |v| v.len());
-        if bytes > self.max_bytes {
-            return Err(DeliveryError::ItemTooLarge {
-                sequence: event.header.metadata.position.sequence.get(),
-                bytes,
-                limit: self.max_bytes,
-            });
-        }
-        Ok(bytes)
+        crate::encoded_size(event, self.frame_bytes).ok_or(DeliveryError::FrameLimit {
+            sequence: event.header.metadata.position.sequence.get(),
+            limit: self.frame_bytes,
+        })
     }
     fn retained(&self, event: Envelope<Event>) -> Result<(u64, Retained), DeliveryError> {
         let meta = &event.header.metadata;
@@ -187,7 +188,8 @@ impl SessionDelivery {
             DeliveryError::CursorInFuture { .. } => {
                 failure(Code::InvalidPrecondition, "cursor is ahead of stream")
             }
-            DeliveryError::ItemTooLarge { .. }
+            DeliveryError::FrameLimit { .. }
+            | DeliveryError::ItemTooLarge { .. }
             | DeliveryError::ConsumerLimit { .. }
             | DeliveryError::SequenceExhausted
             | DeliveryError::GenerationExhausted

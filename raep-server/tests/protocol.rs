@@ -16,8 +16,8 @@ fn principal() -> Principal {
     }
 }
 fn stream(capacity: usize, start: u64) -> SessionDelivery {
-    let mut limits = ServerConfig::default().replay;
-    limits.events = capacity.try_into().unwrap();
+    let mut limits = ServerConfig::default();
+    limits.replay.events = capacity.try_into().unwrap();
     SessionDelivery::new(SessionId::generate(), StreamId::generate(), &limits, start).unwrap()
 }
 fn event() -> Event {
@@ -62,7 +62,7 @@ fn restored_suffix_is_bound_to_the_exact_session_stream_and_snapshot() {
     let mut restored = SessionDelivery::new(
         live.session().clone(),
         live.stream().clone(),
-        &ServerConfig::default().replay,
+        &ServerConfig::default(),
         3,
     )
     .unwrap();
@@ -281,4 +281,37 @@ fn stable_invocation_replays_over_a_new_attachment_but_changed_semantics_conflic
             Err(ServerError::IdempotencyConflict)
         ));
     }
+}
+
+#[test]
+fn frame_limit_is_applied_before_storage_and_when_recovering_a_larger_peers_stream() {
+    let live = stream(2, 0);
+    let frame = live.prepare(event(), None, 0).unwrap();
+    let size = serde_json::to_vec(&frame).unwrap().len();
+    let mut config = ServerConfig::default();
+    config.connection.frame_bytes = u64::try_from(size - 1).unwrap().try_into().unwrap();
+    let mut small =
+        SessionDelivery::new(live.session().clone(), live.stream().clone(), &config, 0).unwrap();
+    assert!(matches!(
+        small.prepare(event(), None, 0),
+        Err(DeliveryError::FrameLimit { .. })
+    ));
+    assert!(matches!(
+        small.publish(frame.clone()),
+        Err(DeliveryError::FrameLimit { .. })
+    ));
+    assert_eq!(small.high_water(), 0);
+    let mut restricted =
+        SessionDelivery::new(live.session().clone(), live.stream().clone(), &config, 1).unwrap();
+    assert!(matches!(
+        restricted.restore(frame.clone()),
+        Err(DeliveryError::FrameLimit { .. })
+    ));
+    config.connection.frame_bytes = u64::try_from(size).unwrap().try_into().unwrap();
+    config.replay.bytes = size.try_into().unwrap();
+    let mut exact =
+        SessionDelivery::new(live.session().clone(), live.stream().clone(), &config, 0).unwrap();
+    exact.publish(frame).unwrap();
+    emit(&mut exact);
+    assert_eq!(exact.oldest_retained(), Some(2));
 }
