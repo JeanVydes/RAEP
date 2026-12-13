@@ -187,6 +187,41 @@ impl OperationRegistry {
     pub fn descriptors(&self) -> impl Iterator<Item = &OperationDescriptor> {
         self.entries.values().map(|entry| &entry.descriptor)
     }
+    /// Resolves every action, including nested and fallback components, against
+    /// the very same contracts used for dispatch. A valid view is not a grant.
+    ///
+    /// # Errors
+    /// Rejects unavailable capabilities, unknown versions and inapplicable targets.
+    pub fn validate_view(
+        &self,
+        view: &raep_types::ValidatedView,
+        negotiated: &CapabilitySet,
+    ) -> Result<(), OperationError> {
+        if !negotiated.contains(raep_types::StandardCapability::Presentation) {
+            return Err(OperationError::Capability);
+        }
+        for id in view.operations() {
+            self.applicable(id, &view.as_view().resource, negotiated)?;
+        }
+        Ok(())
+    }
+
+    fn applicable(
+        &self,
+        id: &OperationContractId,
+        resource: &ResourceRef,
+        negotiated: &CapabilitySet,
+    ) -> Result<&Entry, OperationError> {
+        let entry = self.entries.get(id).ok_or(OperationError::Unknown)?;
+        if !entry.descriptor.requires.is_subset(negotiated) {
+            return Err(OperationError::Capability);
+        }
+        if !entry.descriptor.resources.contains(&resource.kind()) {
+            return Err(OperationError::Resource);
+        }
+        Ok(entry)
+    }
+
     /// Checks a delayed result against the contract from its accepted execution.
     ///
     /// # Errors
@@ -209,17 +244,8 @@ impl OperationRegistry {
         request: &InvokeRequest,
         negotiated: &CapabilitySet,
     ) -> DispatchResult {
-        let entry = self
-            .entries
-            .get(&request.contract)
-            .ok_or(OperationError::Unknown)?;
+        let entry = self.applicable(&request.contract, &request.resource, negotiated)?;
         let descriptor = &entry.descriptor;
-        if !descriptor.requires.is_subset(negotiated) {
-            return Err(OperationError::Capability);
-        }
-        if !descriptor.resources.contains(&request.resource.kind()) {
-            return Err(OperationError::Resource);
-        }
         if ctx.invocation != request.invocation
             || !bounded(&request.input, self.max_payload_bytes)
             || !entry.input.is_valid(&request.input)
@@ -267,3 +293,6 @@ fn bounded(value: &Value, limit: usize) -> bool {
     }
     shallow(value, 128) && serde_json::to_writer(Budget(limit), value).is_ok()
 }
+
+#[cfg(test)]
+mod tests;

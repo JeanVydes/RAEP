@@ -228,10 +228,11 @@ pub trait ExecutionObservationPort: Send + Sync {
 
 /// Concurrent response delivery under [`RuntimeFuture`] effect rules.
 pub trait InteractionAccess: Send + Sync {
-    /// Hands over one response; the host validates the outstanding request.
+    /// Hands over one response. The host checks the session and caller against the pending interaction and any retained receipt.
     fn respond<'a>(
         &'a self,
         ctx: &'a InvocationContext,
+        session: &'a SessionId,
         interaction: &'a InteractionId,
         answer: InteractionAnswer,
     ) -> RuntimeFuture<'a, ()>;
@@ -239,6 +240,15 @@ pub trait InteractionAccess: Send + Sync {
 
 /// Concurrent, read-only, cancellable [`RuntimeFuture`] resource lookup.
 pub trait ResourceAccess: Send + Sync {
+    /// Checks a non-session target against the attached host session without
+    /// reading its content. An unknown, invisible or unrelated target must
+    /// return false or an error. This proof never replaces authorization.
+    fn belongs_to<'a>(
+        &'a self,
+        principal: &'a Principal,
+        session: &'a SessionId,
+        resource: &'a ResourceRef,
+    ) -> RuntimeFuture<'a, bool>;
     /// Resolves only a resource exposed to this principal.
     fn resolve<'a>(
         &'a self,
@@ -310,10 +320,11 @@ pub trait OperationHandler: OperationSpec + Send + Sync {
 /// grants permission or triggers a second generic response. [`RuntimeFuture`]
 /// governs concurrent delivery, cancellation and ambiguous external effects.
 pub trait ClientTools: Send + Sync {
-    /// Delivers exactly one matching client-tool settlement.
+    /// Delivers one settlement to a matching interaction in the given session.
     fn settle<'a>(
         &'a self,
         ctx: &'a InvocationContext,
+        session: &'a SessionId,
         interaction: &'a InteractionId,
         result: raep_types::ToolSettlement,
     ) -> RuntimeFuture<'a, ()>;
