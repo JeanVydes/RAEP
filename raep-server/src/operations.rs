@@ -288,19 +288,6 @@ impl OperationRegistry {
 // Count encoded bytes without allocating a duplicate payload. Refuse nesting
 // beyond the deserializer's own safe depth, including host-generated outputs.
 fn bounded(value: &Value, limit: usize) -> bool {
-    struct Budget(usize);
-    impl std::io::Write for Budget {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_sub(buf.len())
-                .ok_or_else(|| std::io::Error::other("payload limit"))?;
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     fn shallow(value: &Value, remaining: u8) -> bool {
         let Some(child_depth) = remaining.checked_sub(1) else {
             return false;
@@ -311,7 +298,7 @@ fn bounded(value: &Value, limit: usize) -> bool {
             _ => true,
         }
     }
-    shallow(value, 128) && serde_json::to_writer(Budget(limit), value).is_ok()
+    shallow(value, 128) && crate::encoded_size(value, limit).is_some()
 }
 
 #[cfg(test)]
