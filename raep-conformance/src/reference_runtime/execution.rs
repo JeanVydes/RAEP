@@ -53,22 +53,13 @@ impl Run {
     }
 
     fn ask(&mut self, id: &ExecutionId, now_ms: i64) -> Result<(), RuntimeError> {
-        let expires_at_ms = now_ms
-            .checked_add(60_000)
-            .ok_or_else(|| conflict("clock exhausted"))?;
-        let call = ToolCallId::generate();
-        let name = ToolName::new("lookup").map_err(|_| RuntimeError::InvalidIdentifier)?;
+        let call = self.request_tool(id)?;
         let result = Content::new(vec![ContentPart::Text("found".into())])
             .map_err(|_| RuntimeError::InvalidIdentifier)?;
         for value in [
-            ToolObservation::Requested(ToolCall {
-                id: call.clone(),
-                name,
-                arguments: serde_json::json!({"term":"café"}),
-            }),
-            ToolObservation::Started(call.clone()),
+            ToolObservation::Started(call.id.clone()),
             ToolObservation::Settled(ToolSettlement {
-                id: call,
+                id: call.id,
                 result: ToolResult::Success(result),
             }),
         ] {
@@ -77,10 +68,39 @@ impl Run {
                 value,
             }));
         }
+        self.open(
+            id,
+            now_ms,
+            InteractionRequest::Approval("Show result?".into()),
+        )
+    }
+
+    fn request_tool(&mut self, id: &ExecutionId) -> Result<ToolCall, RuntimeError> {
+        let call = ToolCall {
+            id: ToolCallId::generate(),
+            name: ToolName::new("lookup").map_err(|_| RuntimeError::InvalidIdentifier)?,
+            arguments: serde_json::json!({"term":"café"}),
+        };
+        self.events.push(Event::Tool(Observed {
+            execution: id.clone(),
+            value: ToolObservation::Requested(call.clone()),
+        }));
+        Ok(call)
+    }
+
+    fn open(
+        &mut self,
+        id: &ExecutionId,
+        now_ms: i64,
+        request: InteractionRequest,
+    ) -> Result<(), RuntimeError> {
+        let expires_at_ms = now_ms
+            .checked_add(60_000)
+            .ok_or_else(|| conflict("clock exhausted"))?;
         let opened = InteractionOpened {
             id: InteractionId::generate(),
             expires_at_ms,
-            request: InteractionRequest::Approval("Show result?".into()),
+            request,
         };
         self.events
             .push(interaction(id, InteractionEvent::Opened(opened.clone())));
@@ -128,6 +148,13 @@ impl ReferenceRuntime {
             settlement: None,
         };
         match self.profile {
+            Profile::ClientTools => {
+                if !ctx.negotiated.contains(StandardCapability::ClientTools) {
+                    return Err(RuntimeError::Unsupported);
+                }
+                let call = run.request_tool(&id)?;
+                run.open(&id, state.now_ms, InteractionRequest::ClientTool(call))?;
+            }
             Profile::Conversation => run.answer(&id),
             Profile::Interactive => run.ask(&id, state.now_ms)?,
         }
@@ -207,49 +234,4 @@ impl ExecutionObservationPort for ReferenceRuntime {
     }
 }
 
-impl InteractionAccess for ReferenceRuntime {
-    fn respond<'a>(
-        &'a self,
-        ctx: &'a InvocationContext,
-        session: &'a SessionId,
-        requested: &'a InteractionId,
-        answer: InteractionAnswer,
-    ) -> RuntimeFuture<'a, ()> {
-        Box::pin(async move {
-            let mut state = self.state();
-            for (id, run) in &mut state.runs {
-                if run.submit.owner != ctx.principal || &run.session != session {
-                    continue;
-                }
-                if let Some(receipt) = &run.settlement {
-                    if receipt.matches(ctx)? {
-                        return Ok(());
-                    }
-                }
-                let Some(opened) = run
-                    .interaction
-                    .as_ref()
-                    .filter(|opened| opened.id == *requested)
-                else {
-                    continue;
-                };
-                if !opened.request.accepts(&answer) {
-                    return Err(conflict("incompatible answer"));
-                }
-                run.interaction = None;
-                run.events.push(interaction(
-                    id,
-                    InteractionEvent::Resolved(requested.clone()),
-                ));
-                if answer == InteractionAnswer::Approval(ApprovalDecision::Approve) {
-                    run.answer(id);
-                } else {
-                    run.finish(id, ExecutionOutcome::Cancelled);
-                }
-                run.settlement = Some(Receipt::new(ctx));
-                return Ok(());
-            }
-            Err(RuntimeError::NotFound)
-        })
-    }
-}
+mod replies;

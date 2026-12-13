@@ -21,6 +21,7 @@ enum Profile {
     #[default]
     Conversation,
     Interactive,
+    ClientTools,
 }
 
 /// A fixture for consumers that exercise RAEP through its actual host ports.
@@ -100,22 +101,34 @@ impl ReferenceRuntime {
             ..Self::default()
         }
     }
-    /// Installs this same instance in every required port, with no optional capabilities.
+    /// A host requiring negotiated client-tool interactions for each submission.
+    /// A matching client answer, not the observation alone, completes the tool.
+    pub fn client_tools() -> Self {
+        Self {
+            profile: Profile::ClientTools,
+            ..Self::default()
+        }
+    }
+    /// Installs the core ports and exactly the optional ports of this profile.
     pub fn binding(&self) -> RuntimeBinding {
         self.bind_operations(OperationRegistry::new(8, 16 * 1024, 64 * 1024))
     }
     /// Uses caller-supplied registrations instead of an empty registry.
     pub fn bind_operations(&self, operations: OperationRegistry) -> RuntimeBinding {
         let host = Arc::new(self.clone());
-        RuntimeBinding::new(
+        let binding = RuntimeBinding::new(
             host.clone(),
             host.clone(),
             host.clone(),
             host.clone(),
             host.clone(),
-            host,
+            host.clone(),
             operations,
-        )
+        );
+        match self.profile {
+            Profile::ClientTools => binding.with_client_tools(host),
+            Profile::Conversation | Profile::Interactive => binding,
+        }
     }
     fn state(&self) -> MutexGuard<'_, State> {
         self.state

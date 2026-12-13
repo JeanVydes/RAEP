@@ -132,6 +132,7 @@ def exercise(connect, peer_class, url, token):
         terminal = lifecycle(peer, second, "settled", "cancelled")
         assert not peer.events
         old_attachment = peer.binding["attachment"]
+        assert peer.request("detach", {"attachment": old_attachment}, "detached") == old_attachment
 
     with closing(connect(url, token)) as ws:
         peer = peer_class(ws, after)

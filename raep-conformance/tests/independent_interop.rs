@@ -3,133 +3,23 @@
 //! The Python peer is a separate standard-library implementation. Both Rust
 //! and Python clients exercise it, and both clients exercise the Rust server.
 
-use futures_util::{SinkExt, StreamExt};
-use raep_client::{Carrier, Client, Processed};
 use raep_conformance::reference_runtime::{operations, ReferenceRuntime};
 use raep_types::{
-    AttachMode, AttachRequest, ClientId, DiscoverRequest, Envelope, Event, ExecutionLifecycle,
-    ExecutionObservation, Frame, FrameId, InvocationId, Negotiate, Request, Response, SessionId,
-    SessionTarget,
+    DiscoverRequest, Event, ExecutionLifecycle, ExecutionObservation, Frame, Request, Response,
+    SessionId, SessionTarget,
 };
+#[path = "support/ws.rs"]
+mod ws;
+use ws::{attach, connect, connect_carrier, receive, request, response, Connection};
 #[path = "support/auth.rs"]
 mod auth;
 use auth::{AllowAlice, Authenticator, TOKEN};
-
 use std::{
     io::{BufRead, BufReader},
     net::SocketAddr,
     process::{Child, Command, Stdio},
     time::Duration,
 };
-use tokio_tungstenite::{
-    tungstenite::{client::IntoClientRequest, Message},
-    WebSocketStream,
-};
-
-type Socket = WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-#[derive(Debug, thiserror::Error)]
-#[error("WebSocket carrier failed: {0}")]
-struct CarrierError(String);
-
-struct WebSocketCarrier(Socket);
-
-impl Carrier for WebSocketCarrier {
-    type Error = CarrierError;
-
-    async fn send(&mut self, envelope: Frame) -> Result<(), Self::Error> {
-        let text =
-            serde_json::to_string(&envelope).map_err(|error| CarrierError(error.to_string()))?;
-        self.0
-            .send(Message::Text(text.into()))
-            .await
-            .map_err(|error| CarrierError(error.to_string()))
-    }
-    async fn recv(&mut self) -> Result<Option<Frame>, Self::Error> {
-        loop {
-            match self.0.next().await {
-                Some(Ok(Message::Text(text))) => {
-                    let envelope = serde_json::from_str(text.as_str())
-                        .map_err(|error| CarrierError(error.to_string()))?;
-                    return Ok(Some(envelope));
-                }
-                Some(Ok(Message::Close(_))) | None => return Ok(None),
-                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => continue,
-                Some(Ok(Message::Binary(_))) => {
-                    return Err(CarrierError(
-                        "binary frame is outside the text profile".into(),
-                    ))
-                }
-                Some(Err(error)) => return Err(CarrierError(error.to_string())),
-            }
-        }
-    }
-    async fn shutdown(&mut self) -> Result<(), Self::Error> {
-        self.0
-            .send(Message::Close(None))
-            .await
-            .map_err(|error| CarrierError(error.to_string()))
-    }
-}
-
-async fn connect_carrier(address: SocketAddr) -> WebSocketCarrier {
-    let mut request = format!("ws://{address}/raep/v2/ws")
-        .into_client_request()
-        .expect("valid test WebSocket URL");
-    request
-        .headers_mut()
-        .insert("Sec-WebSocket-Protocol", "raep.v2".parse().expect("header"));
-    request
-        .headers_mut()
-        .insert("Authorization", "Bearer alice".parse().expect("header"));
-    let (socket, response) = tokio_tungstenite::connect_async(request)
-        .await
-        .expect("WebSocket connects");
-    assert_eq!(response.headers()["Sec-WebSocket-Protocol"], "raep.v2");
-    WebSocketCarrier(socket)
-}
-
-type Connection = Client<WebSocketCarrier>;
-
-async fn connect(address: SocketAddr) -> Connection {
-    let offer = Negotiate {
-        client: ClientId::new("rust").unwrap(),
-        capabilities: Vec::new(),
-    };
-    Client::connect(connect_carrier(address).await, offer, 8)
-        .await
-        .unwrap()
-}
-
-async fn receive(client: &mut Connection) -> Processed {
-    tokio::time::timeout(Duration::from_secs(5), client.receive())
-        .await
-        .expect("receive stalled")
-        .expect("valid frame")
-        .expect("connection still open")
-}
-
-fn request(message: Request) -> Envelope<Request> {
-    Envelope::new(FrameId::generate(), 1, (), message)
-}
-
-async fn response(client: &mut Connection, id: FrameId) -> Response {
-    let Frame::Response(envelope) = receive(client).await.frame else {
-        panic!("expected response")
-    };
-    assert_eq!(envelope.header.metadata.request, id);
-    envelope.message
-}
-
-fn attach(target: SessionTarget) -> AttachRequest {
-    AttachRequest {
-        target,
-        mode: AttachMode::Controller,
-        invocation: InvocationId::generate(),
-        after: None,
-    }
-}
-
 async fn confirm_phase(client: &mut Connection, sequence: u64, phase: ExecutionLifecycle) {
     let received = receive(client).await;
     let Frame::Event(envelope) = &received.frame else {
@@ -278,7 +168,8 @@ async fn rust_and_python_clients_interoperate_with_rust_server_core_replay_profi
     host.advance_to(i64::try_from(now).unwrap());
     let runtime = host.bind_operations(operations::registry(host.clone()).unwrap());
     let server =
-        raep_server::ProtocolServer::with_runtime(raep_server::ServerConfig::default(), runtime);
+        raep_server::ProtocolServer::with_runtime(raep_server::ServerConfig::default(), runtime)
+            .unwrap();
     let state = raep_http::shared_state(server, AllowAlice, Authenticator, 32).unwrap();
     let app = raep_http::router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

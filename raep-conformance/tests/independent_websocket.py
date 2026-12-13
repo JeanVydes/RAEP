@@ -220,7 +220,7 @@ class Peer:
 
     def attach(self, target, invocation, after=None):
         self.binding = self.request("attach", {
-            "invocation": invocation, "target": target, "mode": "controller", "after": after,
+            "invocation": invocation, "target": target, "access": "acquire_controller", "after": after,
         }, "attached")
         assert self.binding["mode"] == "controller" and self.binding["attachment"]
         if "existing" in target:
@@ -256,7 +256,7 @@ def interop_server(ws, index):
     assert offer["client"]
     send(ws, "control.welcome", {"connection": f"connection-{index}", "capabilities": CORE})
     header, _, attach = receive(ws, "request.attach")
-    assert attach["target"] == {"existing": "session-1"} and attach["mode"] == "controller"
+    assert attach["target"] == {"existing": "session-1"} and attach["access"] == "acquire_controller"
     after = {"stream": "stream-1", "sequence": 1} if index == 2 else None
     assert attach.get("after") == after, attach
     binding = f"attachment-{index}"
