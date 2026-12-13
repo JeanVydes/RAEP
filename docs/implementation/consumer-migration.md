@@ -30,6 +30,30 @@ without owning wire encoding, transport, receipt correlation or replay.
 The portable client also remains usable with a platform's own minimal
 `Carrier` where the supplied native carrier is not available.
 
+## Interactive input without a second client
+
+Keep one task in charge of the portable `Client`. With the native carrier,
+select between the next `client.receive_selectable()` and a bounded channel
+of application commands. If a command wins, send it from the same task and
+select again. A dropped **pending read** in this API preserves the
+connection, attachment, partial transport input and all protocol cursors.
+It does not give the application another reader or a second request table.
+See the [interactive client example](../../example/project/src/bin/client/conversation.rs).
+
+Check the resulting correlation when receiving the command's response.
+Apply observations in order before confirming them, including interaction
+requests and events that arrive before a receipt. A cancellation or
+interaction response is an ordinary authorized command, not a local change
+to the execution or stream. Keep command delivery bounded and avoid
+permanently prioritizing it over observations.
+
+The opt-in read API is available only for carriers that guarantee a
+cancel-safe read. Do not mark a custom carrier safe unless it preserves
+partial frames and pending setup across cancellation. A terminal read
+error or a dropped **write** still needs the normal reconnection and
+uncertainty handling. Do not put sends in a selection branch that can
+cancel them unless that ambiguity is intended.
+
 ## Norte Code migration boundary
 
 The current Norte Code adapter is not just a carrier: its public surface also
