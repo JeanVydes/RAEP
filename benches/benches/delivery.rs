@@ -18,6 +18,8 @@ use std::time::Duration;
 mod journal;
 #[path = "delivery/loopback.rs"]
 mod loopback;
+#[path = "delivery/supplement.rs"]
+mod supplement;
 
 #[path = "../../raep-conformance/tests/support/auth.rs"]
 mod auth;
@@ -272,6 +274,6 @@ fn client(c: &mut Criterion) {
 criterion_group! {
     name = benches;
     config = Criterion::default().sample_size(10).warm_up_time(Duration::from_millis(250)).measurement_time(Duration::from_secs(2));
-    targets = codec, validation, sequencing, publication, replay, admission, client, journal::workloads, loopback::workloads
+    targets = codec, validation, sequencing, publication, replay, admission, client, journal::workloads, loopback::workloads, supplement::workloads
 }
 criterion_main!(benches);

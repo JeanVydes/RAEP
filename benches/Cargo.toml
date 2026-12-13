@@ -15,6 +15,7 @@ raep-client = { path = "../raep-client" }
 raep-ports = { path = "../raep-ports" }
 raep-memory = { path = "../raep-memory" }
 raep-http = { path = "../raep-http" }
+raep-transport = { path = "../raep-transport" }
 serde_json.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros"] }
 axum = { version = "0.8", features = ["ws"] }
