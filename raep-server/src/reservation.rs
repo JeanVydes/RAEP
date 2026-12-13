@@ -6,15 +6,19 @@ use std::sync::Arc;
 
 use raep_core::Reservation;
 use raep_ports::{
-    DurableAdmission, DurableSessionJournal, OperationIntent, OperationReservation,
-    PendingExecution,
+    DurableAdmission, DurableSessionJournal, InteractionDenial, OperationIntent,
+    OperationReservation, PendingExecution,
 };
-use raep_types::{AttachMode, AttachmentId, InvocationOutcome, OperationContractId, Response};
+use raep_types::{
+    AttachMode, AttachmentId, InteractionId, InvocationOutcome, OperationContractId, Response,
+    StandardErrorCode,
+};
 
 use crate::{
     admission::{Decision, OperationReceipt},
+    bounds::ReplyLimit,
     connection::ConnectionContext,
-    effects::EffectFailure,
+    effects::{protocol_error, EffectFailure},
     server::ProtocolServer,
     session::{PersistenceBinding, Session},
     ServerError,
@@ -49,6 +53,10 @@ pub(crate) struct AdmittedOperation {
     pub(crate) receipt: OperationReceipt,
     session: Arc<Session>,
     owner: ReservationOwner,
+    interaction: Option<InteractionId>,
+    starts_execution: bool,
+    close: bool,
+    epoch: u64,
 }
 
 impl ProtocolServer {
@@ -59,6 +67,8 @@ impl ProtocolServer {
         intent: OperationIntent,
         now_millis: i64,
         retry_with_stable_key: bool,
+        starts_execution: bool,
+        close: bool,
         authority: AdmissionAuthority<'_>,
     ) -> Result<AdmissionResult, ServerError> {
         if self.journal.is_some() {
@@ -87,7 +97,7 @@ impl ProtocolServer {
                 if controller_required && mode != AttachMode::Controller {
                     return Err(ServerError::NotAuthorizedAttachment);
                 }
-                if state.attachments.is_closed() {
+                if !state.attachments.accepts_effects() {
                     return Err(ServerError::SessionClosed);
                 }
             }
@@ -96,6 +106,19 @@ impl ProtocolServer {
                 return Err(ServerError::InvalidDurableBinding)
             }
         }
+        if starts_execution {
+            let state = session.state();
+            if state.pending.len().saturating_add(state.starting)
+                >= self.config().admission.executions_per_session.get()
+            {
+                return Err(ServerError::TaskLimit);
+            }
+        }
+        let epoch = session.state().epoch;
+        let interaction = match &intent {
+            OperationIntent::RespondInteraction { interaction, .. } => Some(interaction.clone()),
+            _ => None,
+        };
         if let Some(journal) = &self.journal {
             let fencing_token = Self::fence(&session)?.ok_or(ServerError::InvalidDurableBinding)?;
             let result = journal
@@ -113,14 +136,22 @@ impl ProtocolServer {
                 )
                 .await?;
             return match result {
-                DurableAdmission::Reserved => Ok(AdmissionResult::Execute(AdmittedOperation {
-                    receipt,
-                    session: session.clone(),
-                    owner: ReservationOwner::Durable {
-                        journal: journal.clone(),
-                        fencing_token,
-                    },
-                })),
+                DurableAdmission::Reserved => {
+                    begin(&session, starts_execution, close);
+                    Ok(AdmissionResult::Execute(AdmittedOperation {
+                        receipt,
+                        session: session.clone(),
+                        interaction,
+                        starts_execution,
+                        close,
+                        epoch,
+                        owner: ReservationOwner::Durable {
+                            journal: journal.clone(),
+                            fencing_token,
+                        },
+                    }))
+                }
+                DurableAdmission::InteractionDenied(denial) => Err(denied(denial)),
                 DurableAdmission::Replayed { outcome } => Ok(AdmissionResult::Replay(outcome)),
                 DurableAdmission::InFlight => Err(ServerError::OperationInFlight),
                 DurableAdmission::Indeterminate => Err(ServerError::Indeterminate),
@@ -143,10 +174,34 @@ impl ProtocolServer {
         };
         match decision {
             Decision::Execute(receipt, reservation) => {
+                if let OperationIntent::RespondInteraction {
+                    interaction,
+                    answer,
+                } = &intent
+                {
+                    let mut state = session.state();
+                    if let Err(denial) =
+                        state
+                            .interactions
+                            .claim(&receipt.key, interaction, answer, now_millis)
+                    {
+                        let denial = denied(denial);
+                        let outcome = Response::Rejected(denial.protocol_error());
+                        state
+                            .admission
+                            .settle(&reservation, outcome.clone(), now_millis)?;
+                        return Ok(AdmissionResult::Replay(outcome));
+                    }
+                }
+                begin(&session, starts_execution, close);
                 Ok(AdmissionResult::Execute(AdmittedOperation {
                     receipt,
                     session: session.clone(),
                     owner: ReservationOwner::Volatile(Some(reservation)),
+                    interaction,
+                    starts_execution,
+                    close,
+                    epoch,
                 }))
             }
             Decision::Replay { outcome, .. } => Ok(AdmissionResult::Replay(outcome)),
@@ -162,17 +217,40 @@ impl AdmittedOperation {
         contract: Option<OperationContractId>,
         result: Result<Response, EffectFailure>,
         now: i64,
+        reply: &ReplyLimit,
     ) -> Result<Response, ServerError> {
-        let (outcome, indeterminate) = match result {
+        let (outcome, mut indeterminate) = match result {
             Ok(response) => (response, false),
             Err(EffectFailure::Rejected(error)) => (Response::Rejected(error), false),
             Err(EffectFailure::Indeterminate(error)) => (Response::Rejected(error), true),
         };
+        let mut outcome = reply.check(outcome).unwrap_or_else(|| {
+            indeterminate = true;
+            Response::Rejected(ServerError::Indeterminate.protocol_error())
+        });
         let _lane = self
             .session
             .delivery_permit()
             .await
             .map_err(|_| ServerError::Indeterminate)?;
+        if self.session.state().epoch != self.epoch {
+            return Err(ServerError::LostOwnership);
+        }
+        let mut pending = self.pending(contract, &outcome);
+        if pending.as_ref().is_some_and(|next| {
+            !self.starts_execution
+                || self
+                    .session
+                    .state()
+                    .pending
+                    .contains_key(&next.execution_id)
+        }) {
+            // A host side effect might have happened. Never commit a success
+            // for an execution identity we cannot bind to this operation.
+            outcome = Response::Rejected(ServerError::Indeterminate.protocol_error());
+            indeterminate = true;
+            pending = None;
+        }
         match &mut self.owner {
             ReservationOwner::Volatile(reservation) => {
                 if indeterminate {
@@ -181,10 +259,18 @@ impl AdmittedOperation {
                     }
                 } else {
                     let key = reservation.as_ref().ok_or(ServerError::Indeterminate)?;
-                    self.session
-                        .state()
-                        .admission
-                        .settle(key, outcome.clone(), now)?;
+                    let mut state = self.session.state();
+                    let interactions = if let Some(id) = &self.interaction {
+                        let mut next = state.interactions.clone();
+                        next.settle(&self.receipt.key, id, &outcome)?;
+                        Some(next)
+                    } else {
+                        None
+                    };
+                    state.admission.settle(key, outcome.clone(), now)?;
+                    if let Some(interactions) = interactions {
+                        state.interactions = interactions;
+                    }
                     reservation.take();
                 }
             }
@@ -219,12 +305,18 @@ impl AdmittedOperation {
                 }
             }
         }
-        if let Some(pending) = self.pending(contract, &outcome) {
+        {
             let mut state = self.session.state();
-            if state.pending.contains_key(&pending.execution_id) {
-                return Err(ServerError::Indeterminate);
+            if let Some(pending) = pending {
+                state.pending.insert(pending.execution_id.clone(), pending);
             }
-            state.pending.insert(pending.execution_id.clone(), pending);
+            if self.close {
+                match &outcome {
+                    Response::Closed(_) => state.attachments.close(),
+                    Response::Rejected(_) if !indeterminate => state.attachments.cancel_close(),
+                    _ => {}
+                }
+            }
         }
         self.session.wake();
         Ok(outcome)
@@ -253,10 +345,39 @@ impl AdmittedOperation {
 
 impl Drop for AdmittedOperation {
     fn drop(&mut self) {
+        if self.starts_execution {
+            let mut state = self.session.state();
+            state.starting = state.starting.saturating_sub(1);
+        }
         if let ReservationOwner::Volatile(reservation) = &mut self.owner {
             if let Some(reservation) = reservation.take() {
                 self.session.state().admission.abandon(reservation);
             }
         }
     }
+}
+
+fn begin(session: &Session, starts_execution: bool, close: bool) {
+    let mut state = session.state();
+    if starts_execution {
+        state.starting += 1;
+    }
+    if close {
+        state.attachments.begin_close();
+    }
+}
+
+fn denied(denial: InteractionDenial) -> ServerError {
+    let (code, detail) = match denial {
+        InteractionDenial::NotFound => (StandardErrorCode::NotFound, "interaction is not pending"),
+        InteractionDenial::InvalidPrecondition => (
+            StandardErrorCode::InvalidPrecondition,
+            "interaction answer is incompatible or expired",
+        ),
+        InteractionDenial::Conflict => (
+            StandardErrorCode::Conflict,
+            "an interaction answer is already admitted",
+        ),
+    };
+    ServerError::Wire(protocol_error(code, detail))
 }

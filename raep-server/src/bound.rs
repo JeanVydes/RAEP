@@ -1,10 +1,10 @@
 //! Admission and runtime execution for an authorized session binding.
 use crate::{
     admission::OperationReceipt,
+    bounds::ReplyLimit,
     connection::ConnectionContext,
     dispatch::{release, AdmissionBarrier, RequestClock},
-    effects::{self, protocol_error, EffectFailure},
-    request_policy,
+    effects, request_policy,
     reservation::{AdmissionAuthority, AdmissionResult},
     server::ProtocolServer,
     session::Session,
@@ -13,8 +13,8 @@ use crate::{
 use raep_core::OperationKey;
 use raep_ports::{Authorizer, InvocationContext, OperationIntent, ScopeCheck};
 use raep_types::{
-    ContentPart, Idempotency, InvocationOutcome, Request, Response, Scope, SessionId,
-    StandardErrorCode, StandardScope,
+    ContentPart, Idempotency, InvocationMode, InvocationOutcome, Request, Response, Scope,
+    SessionId, StandardScope,
 };
 use std::sync::Arc;
 
@@ -26,6 +26,7 @@ impl ProtocolServer {
         generation: u64,
         request: Request,
         clock: &RequestClock,
+        reply: &ReplyLimit,
         mut barrier: Option<AdmissionBarrier>,
     ) -> Result<Response, ServerError> {
         let descriptor = match &request {
@@ -59,10 +60,17 @@ impl ProtocolServer {
             || descriptor.is_some_and(|d| {
                 matches!(d.idempotency, Idempotency::RequestId | Idempotency::Natural)
             });
+        let starts_execution = matches!(&request, Request::Submit(_))
+            || descriptor.is_some_and(|d| d.mode == InvocationMode::Asynchronous);
+        let close = matches!(&request, Request::Close(_));
         let intent = match &request {
             Request::Submit(input) => OperationIntent::Submission {
                 input: Box::new(input.message.clone()),
                 negotiated: connection.capabilities().clone(),
+            },
+            Request::RespondInteraction(input) => OperationIntent::RespondInteraction {
+                interaction: input.interaction.clone(),
+                answer: Box::new(input.answer.clone()),
             },
             Request::Invoke(input) => OperationIntent::Invocation {
                 contract: input.contract.clone(),
@@ -77,6 +85,8 @@ impl ProtocolServer {
                 intent,
                 clock.now()?,
                 retry,
+                starts_execution,
+                close,
                 AdmissionAuthority::Current {
                     connection,
                     attachment: &attachment,
@@ -96,51 +106,16 @@ impl ProtocolServer {
         };
         let runtime = self.runtime.clone();
         let work_session = session.clone();
+        let reply = ReplyLimit {
+            request: reply.request.clone(),
+            bytes: reply.bytes,
+        };
         let worker = self.tasks.spawn(task_slot, async move {
-            let start = crate::control::wall_millis()?;
-            // The effect already has authority from ordered admission.
-            // Replacement revokes only work that has not been admitted.
-            let close = matches!(&request, Request::Close(_));
-            let mut claimed = None;
-            let mut closed_for_request = false;
-            let check = if close {
-                closed_for_request = work_session.state().attachments.begin_close();
-                if closed_for_request {
-                    Ok(())
-                } else {
-                    Err(protocol_error(
-                        StandardErrorCode::InvalidPrecondition,
-                        "session is already closing",
-                    ))
-                }
-            } else if let Request::RespondInteraction(answer) = &request {
-                work_session.claim_interaction(answer, start).map(|()| {
-                    claimed = Some(answer.interaction.clone());
-                })
-            } else {
-                Ok(())
-            };
-            let result = match check {
-                Ok(()) => {
-                    effects::execute_admitted(&runtime, &context, work_session.id(), request).await
-                }
-                Err(error) => Err(EffectFailure::Rejected(error)),
-            };
-            if matches!(&result, Err(EffectFailure::Rejected(_))) {
-                if let Some(id) = claimed {
-                    work_session.release_interaction(&id);
-                }
-                if closed_for_request {
-                    work_session.state().attachments.cancel_close();
-                }
-            }
+            let result =
+                effects::execute_admitted(&runtime, &context, work_session.id(), request).await;
             let response = admitted
-                .settle(contract, result, crate::control::wall_millis()?)
+                .settle(contract, result, crate::control::wall_millis()?, &reply)
                 .await?;
-            if matches!(response, Response::Closed(_)) {
-                work_session.state().attachments.close();
-                work_session.wake();
-            }
             Ok::<Response, ServerError>(response)
         })?;
         release(&mut barrier);

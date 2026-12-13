@@ -10,7 +10,7 @@ version.workspace = true
 raep-transport = { path = "../raep-transport" }
 axum = { version = "0.8", features = ["ws"] }
 raep-core = { path = "../raep-core" }
-futures-util = "0.3"
+futures-util = { version = "0.3", features = ["sink"] }
 raep-server = { path = "../raep-server" }
 raep-ports = { path = "../raep-ports" }
 raep-types = { path = "../raep-types" }

@@ -8,7 +8,6 @@ use raep_types::{Event, ExecutionId};
 
 use crate::{
     control::wall_millis,
-    interactions,
     runtime::RuntimeBinding,
     server::ProtocolServer,
     session::{PersistenceBinding, Session},
@@ -30,12 +29,25 @@ impl ProtocolServer {
             let Ok(slot) = self.observers.reserve() else {
                 break;
             };
-            if !session.state().watching.insert(execution.clone()) {
-                continue;
-            }
+            let (epoch, fence) = {
+                let mut state = session.state();
+                let fence = match &state.persistence {
+                    PersistenceBinding::Volatile => None,
+                    PersistenceBinding::Owned(lease) => Some(lease.fencing_token),
+                    _ => return Err(ServerError::LostOwnership),
+                };
+                if !state.pending.contains_key(&execution)
+                    || state.uncertain.contains(&execution)
+                    || !state.watching.insert(execution.clone())
+                {
+                    continue;
+                }
+                (state.epoch, fence)
+            };
             let guard = WatchLease {
                 session: session.clone(),
                 execution,
+                epoch,
             };
             let worker = ObservationWorker {
                 runtime: self.runtime.clone(),
@@ -43,15 +55,16 @@ impl ProtocolServer {
                 owner: self.owner.clone(),
                 lease_millis: self.lease_millis,
                 challenge_limit: self.config().admission.receipts_per_session.get(),
-                fence_at_start: Self::fence(session)?,
+                fence_at_start: fence,
+                epoch,
             };
             self.observers.spawn(slot, async move {
                 if worker.run(&guard.session, &guard.execution).await.is_err() {
-                    guard
-                        .session
-                        .state()
-                        .uncertain
-                        .insert(guard.execution.clone());
+                    let mut state = guard.session.state();
+                    if state.epoch == guard.epoch {
+                        state.uncertain.insert(guard.execution.clone());
+                    }
+                    drop(state);
                     guard.session.wake();
                 }
             })?;
@@ -63,11 +76,16 @@ impl ProtocolServer {
 struct WatchLease {
     session: Arc<Session>,
     execution: ExecutionId,
+    epoch: u64,
 }
 
 impl Drop for WatchLease {
     fn drop(&mut self) {
-        self.session.state().watching.remove(&self.execution);
+        let mut state = self.session.state();
+        if state.epoch == self.epoch {
+            state.watching.remove(&self.execution);
+        }
+        drop(state);
         self.session.wake();
     }
 }
@@ -79,12 +97,19 @@ struct ObservationWorker {
     lease_millis: i64,
     challenge_limit: usize,
     fence_at_start: Option<u64>,
+    epoch: u64,
 }
 
 impl ObservationWorker {
     async fn run(&self, session: &Session, id: &ExecutionId) -> Result<(), ServerError> {
         loop {
-            let pending = session.state().pending.get(id).cloned();
+            let pending = {
+                let state = session.state();
+                if state.epoch != self.epoch {
+                    return Ok(());
+                }
+                state.pending.get(id).cloned()
+            };
             let Some(pending) = pending else {
                 return Ok(());
             };
@@ -152,6 +177,9 @@ impl ObservationWorker {
     }
 
     async fn fence(&self, session: &Session) -> Result<Option<u64>, ServerError> {
+        if session.state().epoch != self.epoch {
+            return Err(ServerError::LostOwnership);
+        }
         let Some(journal) = &self.journal else {
             return Ok(None);
         };
@@ -210,9 +238,11 @@ impl ObservationWorker {
             }
             let mut projected = current.clone();
             projected.advance(&event, &cursor)?;
-            let interactions = if matches!(&event, Event::Interaction(_)) || event.is_terminal() {
+            let interactions = if self.journal.is_none()
+                && (matches!(&event, Event::Interaction(_)) || event.is_terminal())
+            {
                 let mut projected = state.interactions.clone();
-                interactions::record_event(&mut projected, &event, self.challenge_limit)?;
+                projected.observe(&event, self.challenge_limit)?;
                 Some(projected)
             } else {
                 None

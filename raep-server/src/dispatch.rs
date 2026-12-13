@@ -4,11 +4,10 @@
 use std::time::Instant;
 
 use raep_ports::{Authorization, Authorizer, ScopeCheck};
-use raep_types::{
-    AttachMode, Correlation, DiscoveryResult, Envelope, FrameId, Request, ResourceRef, Response,
-};
+use raep_types::{AttachMode, Correlation, Envelope, FrameId, Request, ResourceRef, Response};
 
 use crate::{
+    bounds::ReplyLimit,
     connection::ConnectionContext,
     effects,
     request_policy::{self, PolicyError, RequestAuthority},
@@ -88,18 +87,43 @@ impl ProtocolServer {
         now_millis: i64,
         barrier: Option<AdmissionBarrier>,
     ) -> Envelope<Response> {
-        let request = frame.header.id;
+        let read = matches!(
+            &frame.message,
+            Request::Discover(_) | Request::Resource(_) | Request::Presentation(_)
+        );
+        let reply = ReplyLimit {
+            request: frame.header.id,
+            bytes: self.config().connection.frame_bytes.get(),
+        };
         let clock = RequestClock::new(now_millis);
         let result = self
-            .dispatch_request(connection, frame.message, authorizer, &clock, barrier)
+            .dispatch_request(
+                connection,
+                frame.message,
+                authorizer,
+                &clock,
+                &reply,
+                barrier,
+            )
             .await;
         let response = result.unwrap_or_else(|error| Response::Rejected(error.protocol_error()));
-        Envelope::new(
+        let mut output = Envelope::new(
             FrameId::generate(),
             clock.now().unwrap_or(now_millis),
-            Correlation { request },
+            Correlation {
+                request: reply.request,
+            },
             response,
-        )
+        );
+        if crate::encoded_size(&output, reply.bytes).is_none() {
+            let error = if read {
+                ServerError::TaskLimit
+            } else {
+                ServerError::Indeterminate
+            };
+            output.message = Response::Rejected(error.protocol_error());
+        }
+        output
     }
 
     async fn dispatch_request<A: Authorizer + Sync>(
@@ -108,6 +132,7 @@ impl ProtocolServer {
         request: Request,
         authorizer: &A,
         clock: &RequestClock,
+        reply: &ReplyLimit,
         mut barrier: Option<AdmissionBarrier>,
     ) -> Result<Response, ServerError> {
         self.validate_connection(connection, clock.now()?)?;
@@ -180,8 +205,10 @@ impl ProtocolServer {
             }
             request => {
                 let (session, generation) = binding.ok_or(ServerError::NotAuthorizedAttachment)?;
-                self.dispatch_bound(connection, session, generation, request, clock, barrier)
-                    .await
+                self.dispatch_bound(
+                    connection, session, generation, request, clock, reply, barrier,
+                )
+                .await
             }
         }
     }
@@ -244,79 +271,6 @@ impl ProtocolServer {
         } else {
             Err(ServerError::ResourceUnavailable)
         }
-    }
-
-    async fn discover<A: Authorizer + Sync>(
-        &self,
-        authorizer: &A,
-        connection: &ConnectionContext,
-    ) -> Result<Response, ServerError> {
-        let agents = self
-            .runtime
-            .agents()
-            .discover(connection.principal())
-            .await?;
-        let mut operations = Vec::new();
-        for contract in self
-            .runtime
-            .operations()
-            .descriptors()
-            .filter(|contract| contract.requires.is_subset(connection.capabilities()))
-        {
-            let check = ScopeCheck {
-                scope: raep_types::Scope::Standard(raep_types::StandardScope::Discover),
-                resource: ResourceRef::Server,
-                operation: Some(contract.id.clone()),
-            };
-            match self.authorize(authorizer, connection, &check).await {
-                Ok(()) => operations.push(contract.clone()),
-                Err(ServerError::Forbidden) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(Response::Discovery(DiscoveryResult { agents, operations }))
-    }
-
-    async fn present<A: Authorizer + Sync>(
-        &self,
-        authorizer: &A,
-        connection: &ConnectionContext,
-        target: ResourceRef,
-    ) -> Result<Response, ServerError> {
-        use raep_types::{PresentationLimits, ValidatedView};
-        let raw = self
-            .runtime
-            .presentation()
-            .ok_or(ServerError::CapabilityRequired)?
-            .view(connection.principal(), &target)
-            .await?;
-        if raw.resource != target {
-            return Err(ServerError::ResourceUnavailable);
-        }
-        let view = ValidatedView::new(raw, &PresentationLimits::default())
-            .map_err(|_| ServerError::InvalidDurableBinding)?;
-        self.runtime
-            .operations()
-            .validate_view(&view, connection.capabilities())
-            .map_err(|_| ServerError::InvalidDurableBinding)?;
-        for contract in view.operations() {
-            let descriptor = self
-                .runtime
-                .operations()
-                .get(contract)
-                .ok_or(ServerError::ResourceUnavailable)?;
-            self.authorize(
-                authorizer,
-                connection,
-                &ScopeCheck {
-                    scope: descriptor.scope.clone(),
-                    resource: target.clone(),
-                    operation: Some(contract.clone()),
-                },
-            )
-            .await?;
-        }
-        Ok(Response::Presentation(view.into_view()))
     }
 }
 

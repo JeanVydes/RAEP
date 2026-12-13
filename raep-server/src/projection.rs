@@ -15,7 +15,7 @@ impl ProtocolServer {
         authorizer: &A,
         connection: &ConnectionContext,
         session: &SessionId,
-        mode: AttachMode,
+        mode: &AttachMode,
         event: Envelope<Event>,
     ) -> Result<Envelope<Event>, ServerError> {
         let support = connection.capabilities();
@@ -46,7 +46,7 @@ impl ProtocolServer {
                 {
                     return Ok(event);
                 }
-                if mode != AttachMode::Controller
+                if *mode != AttachMode::Controller
                     || !support.contains(StandardCapability::ClientTools)
                 {
                     return Ok(event.withheld());
@@ -76,9 +76,35 @@ impl ProtocolServer {
             | Event::Withheld(_) => return Ok(event),
         };
         match self.authorize(authorizer, connection, &check).await {
-            Ok(()) => Ok(event),
-            Err(ServerError::Forbidden) => Ok(event.withheld()),
-            Err(error) => Err(error),
+            Ok(()) => {}
+            Err(ServerError::Forbidden) => return Ok(event.withheld()),
+            Err(error) => return Err(error),
         }
+        if let Event::Presentation(view) = &event.message {
+            match self
+                .require_bound_resource(connection, session, &view.resource)
+                .await
+            {
+                Ok(()) => {}
+                Err(ServerError::ResourceUnavailable) => return Ok(event.withheld()),
+                Err(error) => return Err(error),
+            }
+            match self
+                .authorized_view(
+                    authorizer,
+                    connection,
+                    view.clone(),
+                    *mode == AttachMode::Controller,
+                )
+                .await
+            {
+                Ok(_) => {}
+                Err(ServerError::Forbidden | ServerError::CapabilityRequired) => {
+                    return Ok(event.withheld())
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(event)
     }
 }

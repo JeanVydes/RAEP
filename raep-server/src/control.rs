@@ -134,25 +134,44 @@ impl ProtocolServer {
             self.validate_connection(connection, wall_millis()?)?;
             self.prepare_session(&session).await?;
             self.watch_pending(&session)?;
-            {
+            let (events, mode, closed) = {
                 let state = session.state();
-                if state
+                let mode = state
                     .attachments
                     .mode_for_generation(attachment, connection.principal(), generation)
-                    .is_none()
-                {
-                    return Err(ServerError::NotAuthorizedAttachment);
-                }
+                    .ok_or(ServerError::NotAuthorizedAttachment)?;
                 let events = state
                     .delivery
                     .events(&state.attachments, attachment, generation, max_items)
                     .map_err(ServerError::Wire)?;
-                if !events.is_empty() || state.attachments.is_closed() {
-                    return Ok(events);
-                }
-                if !state.uncertain.is_empty() {
+                if events.is_empty() && !state.uncertain.is_empty() {
                     return Err(ServerError::Indeterminate);
                 }
+                (events, mode, state.attachments.is_closed())
+            };
+            if !events.is_empty() {
+                let mut projected = Vec::with_capacity(events.len());
+                for event in events {
+                    projected.push(
+                        self.project_event(authorizer, connection, session.id(), &mode, event)
+                            .await?,
+                    );
+                }
+                self.validate_connection(connection, wall_millis()?)?;
+                let state = session.state();
+                let current = state
+                    .attachments
+                    .mode_for_generation(attachment, connection.principal(), generation)
+                    .ok_or(ServerError::NotAuthorizedAttachment)?;
+                if current == mode {
+                    return Ok(projected);
+                }
+                // A replacement during authorization invalidated disclosure
+                // decisions for the previous role. Reevaluate as an observer.
+                continue;
+            }
+            if closed {
+                return Ok(events);
             }
             // Notify on new journal events, reassignment or detach. A deadline
             // recheck also prevents indefinitely retaining an expired stream.

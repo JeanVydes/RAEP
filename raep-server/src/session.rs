@@ -6,13 +6,13 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use raep_ports::{OwnershipLease, PendingExecution, PendingSubmission};
-use raep_types::{ExecutionId, InteractionId, SessionId, StreamId};
+use raep_ports::{InteractionLedger, OwnershipLease, PendingExecution, PendingSubmission};
+use raep_types::{ExecutionId, SessionId, StreamId};
 use tokio::sync::{Notify, Semaphore, SemaphorePermit};
 
 use crate::{
     admission::AdmissionPipeline, attachments::AttachmentSet, config::ServerConfig,
-    delivery::SessionDelivery, interactions::Challenge,
+    delivery::SessionDelivery,
 };
 
 /// A faulted durable stream is never treated as a new volatile stream.
@@ -30,7 +30,9 @@ pub(crate) struct SessionState {
     pub(crate) persistence: PersistenceBinding,
     pub(crate) pending: BTreeMap<ExecutionId, PendingExecution>,
     pub(crate) submissions: Vec<PendingSubmission>,
-    pub(crate) interactions: BTreeMap<InteractionId, Challenge>,
+    pub(crate) interactions: InteractionLedger,
+    pub(crate) starting: usize,
+    pub(crate) epoch: u64,
     pub(crate) watching: BTreeSet<ExecutionId>,
     pub(crate) uncertain: BTreeSet<ExecutionId>,
 }
@@ -63,7 +65,9 @@ impl Session {
                 },
                 pending: BTreeMap::new(),
                 submissions: Vec::new(),
-                interactions: BTreeMap::new(),
+                interactions: InteractionLedger::default(),
+                starting: 0,
+                epoch: 0,
                 watching: BTreeSet::new(),
                 uncertain: BTreeSet::new(),
             }),
