@@ -94,3 +94,21 @@ provider account.
 - `presentation`: [a semantic view](../raep-conformance/tests/presentation.rs)
   points at a registered operation. Authorization of the action remains a
   separate check from viewing it.
+
+## Processing incremental output
+
+Keep one `raep_client::MessageAssembler` per authorized session stream.
+Construct it with the attachment, the sequence from your last applied cursor
+(or `None` at origin), a limit on retained message IDs and a byte budget.
+The returned high-water mark is not an applied cursor. See
+`through_settlement` in the [client scenarios](../raep-conformance/tests/scenarios.rs).
+
+Pass each `Processed` frame to `apply` in order, including observations that
+are not message parts. A close yields an `Observed<Message>` with typed parts;
+an execution outcome is not a substitute for close. Apply the result before
+`confirm_processed`, then use `acknowledge_confirmed` for the cumulative ACK.
+The client suppresses duplicates and the assembler checks the next position,
+part index, execution and UTF-8 byte offset. On an error do not confirm the
+frame. Recover missing positions before continuing. Preserve partial messages
+across a reconnect at the same applied cursor, or rebuild from a trusted
+boundary; a suffix starting midway through a message is not enough.

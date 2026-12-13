@@ -5,7 +5,7 @@ mod auth;
 #[path = "support/ws.rs"]
 mod ws;
 
-use raep_client::Client;
+use raep_client::{Client, MessageAssembler};
 use raep_conformance::{
     reference_runtime::ReferenceRuntime,
     scenarios::{check_client_tool, check_replay, TraceError},
@@ -80,11 +80,34 @@ async fn event(client: &mut Connection) -> Envelope<Event> {
 
 async fn through_settlement(client: &mut Connection) -> Vec<Envelope<Event>> {
     let mut trace = Vec::new();
+    let mut output = MessageAssembler::new(
+        client.attachment().unwrap(),
+        client.cursor().map(|position| position.sequence),
+        NonZeroUsize::new(4).unwrap(),
+        NonZeroUsize::new(4096).unwrap(),
+    );
+    let mut completed = None;
     for _ in 0..32 {
-        let item = event(client).await;
+        let received = receive(client).await;
+        if let Some(message) = output.apply(&received).unwrap() {
+            assert!(completed.replace(message).is_none());
+        }
+        client.confirm_processed(&received).unwrap();
+        let Frame::Event(item) = received.frame else {
+            panic!("expected an observation")
+        };
         let settled = item.message.is_terminal();
         trace.push(item);
         if settled {
+            let message = completed.expect("terminal frame must not synthesize output");
+            assert_eq!(
+                trace.last().unwrap().message.execution(),
+                Some(&message.execution)
+            );
+            assert_eq!(
+                message.value.content.as_slice(),
+                &[ContentPart::Text("café!".into())]
+            );
             return trace;
         }
     }
