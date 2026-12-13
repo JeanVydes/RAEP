@@ -1,5 +1,6 @@
 //! Physical socket setup and the initial negotiation deadline.
 use super::*;
+use futures_util::SinkExt;
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 /// Validates the subprotocol and authenticates before accepting a physical socket.
 pub async fn upgrade<A, U>(
@@ -69,4 +70,8 @@ where
         return;
     }
     let _ = owner.drive(&mut socket).await;
+    // Receiving a close queues the peer acknowledgement. Flush it outside
+    // the cancellable receive branch, without extending connection authority.
+    drop(owner);
+    let _ = timeout(WRITE_DEADLINE, socket.flush()).await;
 }
