@@ -130,8 +130,7 @@ impl<T> ReplayWindow<T> {
         if let Some((_, item)) = self.items.pop_front() {
             self.retained_bytes = self
                 .retained_bytes
-                .checked_sub((self.encoded_size)(&item))
-                .unwrap_or_default();
+                .saturating_sub((self.encoded_size)(&item));
         }
     }
 
