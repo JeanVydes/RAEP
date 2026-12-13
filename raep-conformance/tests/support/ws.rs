@@ -7,7 +7,12 @@ use raep_types::{
     AttachAccess, AttachRequest, ClientId, Envelope, Frame, FrameId, InvocationId, Negotiate,
     Request, Response, SessionTarget,
 };
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    collections::VecDeque,
+    net::SocketAddr,
+    ops::{Deref, DerefMut},
+    time::Duration,
+};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 pub(crate) async fn connect_carrier(address: SocketAddr) -> WebSocketCarrier {
@@ -27,7 +32,32 @@ pub(crate) async fn connect_carrier(address: SocketAddr) -> WebSocketCarrier {
     WebSocketCarrier(socket)
 }
 
-pub(crate) type Connection = Client<WebSocketCarrier>;
+pub(crate) struct Connection {
+    client: Client<WebSocketCarrier>,
+    before_reply: VecDeque<Processed>,
+}
+
+impl From<Client<WebSocketCarrier>> for Connection {
+    fn from(client: Client<WebSocketCarrier>) -> Self {
+        Self {
+            client,
+            before_reply: VecDeque::new(),
+        }
+    }
+}
+
+impl Deref for Connection {
+    type Target = Client<WebSocketCarrier>;
+    fn deref(&self) -> &Self::Target {
+        &self.client
+    }
+}
+
+impl DerefMut for Connection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.client
+    }
+}
 
 pub(crate) async fn connect(address: SocketAddr) -> Connection {
     let offer = Negotiate {
@@ -37,9 +67,17 @@ pub(crate) async fn connect(address: SocketAddr) -> Connection {
     Client::connect(connect_carrier(address).await, offer, 8)
         .await
         .unwrap()
+        .into()
 }
 
 pub(crate) async fn receive(client: &mut Connection) -> Processed {
+    if let Some(buffered) = client.before_reply.pop_front() {
+        return buffered;
+    }
+    receive_wire(client).await
+}
+
+async fn receive_wire(client: &mut Connection) -> Processed {
     tokio::time::timeout(Duration::from_secs(5), client.receive())
         .await
         .expect("receive stalled")
@@ -52,11 +90,22 @@ pub(crate) fn request(message: Request) -> Envelope<Request> {
 }
 
 pub(crate) async fn response(client: &mut Connection, id: FrameId) -> Response {
-    let Frame::Response(envelope) = receive(client).await.frame else {
-        panic!("expected response")
-    };
-    assert_eq!(envelope.header.metadata.request, id);
-    envelope.message
+    // Receipts and observations are independent. Preserve observations that
+    // arrive first, in order, without ACK or application confirmation.
+    for _ in 0..32 {
+        let incoming = receive_wire(client).await;
+        match &incoming.frame {
+            Frame::Response(envelope) => {
+                assert_eq!(envelope.header.metadata.request, id);
+                if let Frame::Response(envelope) = incoming.frame {
+                    return envelope.message;
+                }
+            }
+            Frame::Event(_) => client.before_reply.push_back(incoming),
+            other => panic!("unexpected frame while awaiting a receipt: {other:?}"),
+        }
+    }
+    panic!("the fixture did not receive its correlated response")
 }
 
 pub(crate) fn attach(target: SessionTarget) -> AttachRequest {

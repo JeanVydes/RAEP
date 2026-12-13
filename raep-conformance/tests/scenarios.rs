@@ -224,9 +224,10 @@ async fn client_tool_reply_must_match_once_and_late_cancel_cannot_reopen_work() 
         client: ClientId::generate(),
         capabilities: vec![AdvertisedCapability::Known(StandardCapability::ClientTools)],
     };
-    let mut client = Client::connect(connect_carrier(address).await, offer, 8)
+    let mut client: Connection = Client::connect(connect_carrier(address).await, offer, 8)
         .await
-        .unwrap();
+        .unwrap()
+        .into();
     let binding = create(&mut client).await;
     let Response::Accepted(receipt) = call(&mut client, submission(&binding)).await else {
         panic!("submit failed")
