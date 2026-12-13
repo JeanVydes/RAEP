@@ -1,7 +1,9 @@
 //! Host-owned observations are pulled under a single cursor per execution.
 //! Only after the journal accepts an event does it enter live delivery.
 
-use std::{sync::Arc, time::Duration};
+mod poll;
+
+use std::sync::Arc;
 
 use raep_ports::{DurableSessionJournal, JournalEntry, ObservationCursor, PendingExecution};
 use raep_types::{Event, ExecutionId};
@@ -113,29 +115,7 @@ impl ObservationWorker {
             let Some(pending) = pending else {
                 return Ok(());
             };
-            // Renew under the same per-session permit even when the host has
-            // no events. Never proceed with an earlier fence.
-            if self.journal.is_some() {
-                let _permit = session
-                    .delivery_permit()
-                    .await
-                    .map_err(|_| ServerError::SessionClosed)?;
-                self.fence(session).await?;
-            }
-            let poll_millis = u64::try_from(self.lease_millis.checked_div(2).unwrap_or(1).max(1))
-                .map_err(|_| ServerError::InvalidDurableBinding)?;
-            let observed = tokio::time::timeout(
-                Duration::from_millis(poll_millis),
-                self.runtime.observation().next(id, pending.cursor.as_ref()),
-            )
-            .await;
-            let Ok(response) = observed else {
-                continue;
-            };
-            let Some((cursor, event)) = response? else {
-                tokio::time::sleep(Duration::from_millis(40)).await;
-                continue;
-            };
+            let (cursor, event) = self.observe(session, id, pending.cursor.as_ref()).await?;
             if pending.cursor.as_ref() == Some(&cursor) || event.execution() != Some(id) {
                 return Err(ServerError::InvalidDurableBinding);
             }
@@ -174,46 +154,6 @@ impl ObservationWorker {
                 .map_err(|_| ServerError::Indeterminate)?;
         }
         Ok(())
-    }
-
-    async fn fence(&self, session: &Session) -> Result<Option<u64>, ServerError> {
-        if session.state().epoch != self.epoch {
-            return Err(ServerError::LostOwnership);
-        }
-        let Some(journal) = &self.journal else {
-            return Ok(None);
-        };
-        let expected = self.fence_at_start.ok_or(ServerError::LostOwnership)?;
-        if ProtocolServer::fence(session)? != Some(expected) {
-            return Err(ServerError::LostOwnership);
-        }
-        let now = wall_millis()?;
-        let renew_before = now
-            .checked_add(self.lease_millis.checked_div(2).unwrap_or(1))
-            .ok_or(ServerError::LostOwnership)?;
-        if matches!(&session.state().persistence, PersistenceBinding::Owned(lease)
-            if lease.expires_at_millis > renew_before)
-        {
-            return Ok(Some(expected));
-        }
-        let lease = match journal
-            .acquire(session.id().as_str(), &self.owner, self.lease_millis)
-            .await
-        {
-            Ok(lease) => lease,
-            Err(error) => {
-                session.state().persistence = PersistenceBinding::ReloadRequired;
-                session.wake();
-                return Err(error.into());
-            }
-        };
-        let mut state = session.state();
-        if lease.fencing_token != expected {
-            state.persistence = PersistenceBinding::ReloadRequired;
-            return Err(ServerError::LostOwnership);
-        }
-        state.persistence = PersistenceBinding::Owned(lease);
-        Ok(Some(expected))
     }
 
     async fn publish(
