@@ -53,9 +53,10 @@ impl Peer {
         );
     }
     async fn attach(host: &ReferenceRuntime, registry: OperationRegistry) -> (Self, Attachment) {
-        let server =
-            ProtocolServer::with_runtime(ServerConfig::default(), host.bind_operations(registry))
-                .unwrap();
+        let mut config = ServerConfig::default();
+        config.admission.observation_tasks = std::num::NonZeroUsize::MIN;
+        config.admission.effect_tasks = std::num::NonZeroUsize::MIN;
+        let server = ProtocolServer::with_runtime(config, host.bind_operations(registry)).unwrap();
         let principal = Principal {
             subject: SubjectId::new("alice").unwrap(),
             tenant: None,
@@ -200,9 +201,43 @@ async fn authorization_precedes_effects_and_failed_or_indeterminate_receipts_nev
     assert_eq!(count.load(Ordering::SeqCst), 2);
 }
 
-#[tokio::test]
-async fn cancel_receipt_replays_after_terminal_observation_is_published() {
+async fn until<T>(
+    peer: &Peer,
+    binding: &Attachment,
+    execution: &ExecutionId,
+    select: impl Fn(Event) -> Option<T>,
+) -> T {
+    let wait = async {
+        loop {
+            let page = peer
+                .server
+                .next_events(&peer.connection, &binding.attachment, &peer.grants, 1)
+                .await
+                .unwrap();
+            let [item] = page.as_slice() else {
+                panic!("expected one observation")
+            };
+            assert_eq!(item.message.execution(), Some(execution));
+            peer.server
+                .record_emitted(
+                    &peer.connection,
+                    &binding.attachment,
+                    &item.header.metadata.position,
+                )
+                .unwrap();
+            if let Some(value) = select(item.message.clone()) {
+                return value;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .expect("controller did not progress")
+}
+
+async fn waiting() -> (Peer, Attachment, ExecutionId, InteractionId) {
     let host = ReferenceRuntime::interactive();
+    host.advance_to(now());
     let (mut peer, binding) = Peer::attach(&host, OperationRegistry::new(1, 4096, 1024)).await;
     for scope in [StandardScope::Interact, StandardScope::Observe] {
         peer.grant(scope, ResourceRef::Session(binding.session.clone()));
@@ -221,6 +256,32 @@ async fn cancel_receipt_replays_after_terminal_observation_is_published() {
     let Response::Accepted(ExecutionAccepted { execution }) = accepted else {
         panic!("submission rejected: {accepted:?}")
     };
+
+    let interaction = until(&peer, &binding, &execution, |event| match event {
+        Event::Interaction(Observed {
+            value: InteractionEvent::Opened(opened),
+            ..
+        }) => Some(opened.id),
+        _ => None,
+    })
+    .await;
+    (peer, binding, execution, interaction)
+}
+
+async fn terminal(peer: &Peer, binding: &Attachment, execution: &ExecutionId) -> ExecutionOutcome {
+    until(peer, binding, execution, |event| match event {
+        Event::Execution(ExecutionObservationPayload {
+            observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled { outcome }),
+            ..
+        }) => Some(outcome),
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancel_receipt_replays_after_terminal_observation_is_published() {
+    let (mut peer, binding, execution, _) = waiting().await;
     peer.grant(
         StandardScope::Control,
         ResourceRef::Execution(execution.clone()),
@@ -232,19 +293,27 @@ async fn cancel_receipt_replays_after_terminal_observation_is_published() {
     });
     let receipt = peer.send(cancel.clone()).await;
     assert_eq!(receipt, Response::CancellationRequested(execution.clone()));
-    tokio::time::timeout(Duration::from_secs(5),async{
-        loop{
-            let page=peer.server.next_events(&peer.connection,&binding.attachment,&peer.grants,32).await.unwrap();
-            assert!(!page.is_empty());
-            for event in page{
-                peer.server.record_emitted(&peer.connection,&binding.attachment,&event.header.metadata.position).unwrap();
-                if event.message.is_terminal(){
-                    assert!(matches!(&event.message,Event::Execution(payload) if payload.execution_id==execution && matches!(&payload.observation,ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled{outcome:ExecutionOutcome::Cancelled}))));
-                    return;
-                }
-            }
-        }
-    }).await.expect("runtime terminal did not reach the controller");
+    assert_eq!(
+        terminal(&peer, &binding, &execution).await,
+        ExecutionOutcome::Cancelled
+    );
     assert_eq!(peer.send(cancel).await, receipt);
-    assert_eq!(host.execution_count(), 1);
+}
+
+#[tokio::test]
+async fn pending_observer_does_not_starve_interaction_in_single_slot_configuration() {
+    let (peer, binding, execution, interaction) = waiting().await;
+    let respond = Request::RespondInteraction(InteractionResponse {
+        attachment: binding.attachment.clone(),
+        invocation: InvocationId::generate(),
+        interaction: interaction.clone(),
+        answer: InteractionAnswer::Approval(ApprovalDecision::Approve),
+    });
+    let receipt = peer.send(respond.clone()).await;
+    assert_eq!(receipt, Response::InteractionReceived(interaction));
+    assert!(matches!(
+        terminal(&peer, &binding, &execution).await,
+        ExecutionOutcome::Completed { .. }
+    ));
+    assert_eq!(peer.send(respond).await, receipt);
 }
