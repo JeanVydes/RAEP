@@ -34,7 +34,13 @@ impl ExecutionObservationPort for SlowRead {
             // longer than two complete lease periods to finish.
             match self.0.fetch_add(1, Ordering::SeqCst) {
                 0 => return Ok(None),
-                1 => tokio::time::sleep(Duration::from_millis(650)).await,
+                1 => {
+                    return Err(RuntimeError::Failed {
+                        message: "transient host read".into(),
+                        retryable: true,
+                    })
+                }
+                2 => tokio::time::sleep(Duration::from_millis(650)).await,
                 _ => {
                     return Err(RuntimeError::Failed {
                         message: "the same host read was restarted".into(),
@@ -140,7 +146,7 @@ async fn deliver(journal: Option<Arc<MemoryJournal>>) {
     };
     assert_eq!(event.message.execution(), Some(&accepted.execution));
     assert!(event.message.is_terminal());
-    assert_eq!(read.0.load(Ordering::SeqCst), 2);
+    assert_eq!(read.0.load(Ordering::SeqCst), 3);
     if let Some(store) = journal {
         let persisted = store.entries(binding.session.as_str());
         let [entry] = persisted.as_slice() else {

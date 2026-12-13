@@ -6,7 +6,7 @@ use crate::{
     session::{PersistenceBinding, Session},
     ServerError,
 };
-use raep_ports::ObservationCursor;
+use raep_ports::{ObservationCursor, RuntimeError};
 use raep_types::{Event, ExecutionId};
 use std::time::Duration;
 
@@ -21,8 +21,15 @@ impl ObservationWorker {
     ) -> Result<(ObservationCursor, Event), ServerError> {
         let read = async {
             loop {
-                if let Some(item) = self.runtime.observation().next(id, after).await? {
-                    return Ok(item);
+                // Only the host can declare this cursor read safe to repeat.
+                // Keep retry backoff inside the lease-renewing future.
+                match self.runtime.observation().next(id, after).await {
+                    Ok(Some(item)) => return Ok(item),
+                    Ok(None)
+                    | Err(RuntimeError::Failed {
+                        retryable: true, ..
+                    }) => {}
+                    Err(error) => return Err(error.into()),
                 }
                 tokio::time::sleep(Duration::from_millis(40)).await;
             }
