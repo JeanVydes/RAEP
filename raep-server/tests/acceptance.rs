@@ -225,8 +225,7 @@ fn a_slow_host_effect_does_not_block_an_independent_session() {
                 Response::Accepted(_)
             ));
             f.host.resume.notify_one();
-        })
-        .await;
+        });
         assert!(matches!(first, Response::Accepted(_)));
         assert_eq!(f.host.calls.load(Ordering::SeqCst), 2);
     })
