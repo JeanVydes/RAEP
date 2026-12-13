@@ -1051,6 +1051,7 @@ dependencies = [
  "criterion",
  "futures-util",
  "raep-client",
+ "raep-conformance",
  "raep-core",
  "raep-http",
  "raep-memory",

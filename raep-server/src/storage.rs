@@ -20,14 +20,28 @@ impl ProtocolServer {
             .delivery_permit()
             .await
             .map_err(|_| ServerError::SessionClosed)?;
+        let renew_before = crate::control::wall_millis()?
+            .checked_add(self.lease_millis.checked_div(2).unwrap_or(1))
+            .ok_or(ServerError::LostOwnership)?;
         let needs_load = match &session.state().persistence {
             PersistenceBinding::Unloaded | PersistenceBinding::ReloadRequired => true,
+            PersistenceBinding::Owned(lease) if lease.expires_at_millis > renew_before => {
+                return Ok(())
+            }
             PersistenceBinding::Owned(_) => false,
             PersistenceBinding::Volatile => return Err(ServerError::InvalidDurableBinding),
         };
-        let lease = journal
+        let lease = match journal
             .acquire(session.id().as_str(), &self.owner, self.lease_millis)
-            .await?;
+            .await
+        {
+            Ok(lease) => lease,
+            Err(error) => {
+                session.state().persistence = PersistenceBinding::ReloadRequired;
+                session.wake();
+                return Err(error.into());
+            }
+        };
         if !needs_load {
             let mut state = session.state();
             let same_fence = matches!(&state.persistence, PersistenceBinding::Owned(previous)
@@ -47,7 +61,7 @@ impl ProtocolServer {
                 session.id().as_str(),
                 self.config().replay.events.get(),
                 self.config().replay.bytes.get(),
-                self.config().admission.executions_per_session.get(),
+                self.config().admission.receipts_per_session.get(),
                 lease.fencing_token,
             )
             .await?;
@@ -77,6 +91,10 @@ impl ProtocolServer {
             delivery.restore(entry.envelope)?;
         }
         delivery.finish_restore()?;
+        if snapshot.pending_executions.len() > self.config().admission.executions_per_session.get()
+        {
+            return Err(ServerError::TaskLimit);
+        }
         let mut pending = std::collections::BTreeMap::new();
         for entry in snapshot.pending_executions {
             if pending.insert(entry.execution_id.clone(), entry).is_some() {

@@ -50,6 +50,7 @@ impl ProtocolServer {
         let (session, generation) = self.find_binding(connection, attachment)?;
         self.authorize_observation(authorizer, connection, session.id())
             .await?;
+        self.prepare_session(&session).await?;
         self.validate_connection(connection, wall_millis()?)?;
         let mut state = session.state();
         if state
@@ -131,6 +132,7 @@ impl ProtocolServer {
             self.authorize_observation(authorizer, connection, session.id())
                 .await?;
             self.validate_connection(connection, wall_millis()?)?;
+            self.prepare_session(&session).await?;
             self.watch_pending(&session)?;
             {
                 let state = session.state();
@@ -174,9 +176,18 @@ impl ProtocolServer {
         position: &StreamPosition,
     ) -> Result<(), ProtocolError> {
         let result = (|| {
-            self.validate_connection(connection, wall_millis()?)?;
+            let now_millis = wall_millis()?;
+            self.validate_connection(connection, now_millis)?;
             let (session, generation) = self.find_binding(connection, attachment)?;
             let mut state = session.state();
+            if matches!(
+                &state.persistence,
+                crate::session::PersistenceBinding::ReloadRequired
+                    | crate::session::PersistenceBinding::Unloaded
+            ) || matches!(&state.persistence, crate::session::PersistenceBinding::Owned(lease) if lease.expires_at_millis <= now_millis)
+            {
+                return Err(ServerError::LostOwnership);
+            }
             if state
                 .attachments
                 .mode_for_generation(attachment, connection.principal(), generation)

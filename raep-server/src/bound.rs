@@ -5,7 +5,7 @@ use crate::{
     dispatch::{release, AdmissionBarrier, RequestClock},
     effects::{self, protocol_error, EffectFailure},
     request_policy,
-    reservation::AdmissionResult,
+    reservation::{AdmissionAuthority, AdmissionResult},
     server::ProtocolServer,
     session::Session,
     ServerError,
@@ -13,7 +13,7 @@ use crate::{
 use raep_core::OperationKey;
 use raep_ports::{Authorizer, InvocationContext, OperationIntent, ScopeCheck};
 use raep_types::{
-    AttachMode, ContentPart, Idempotency, InvocationOutcome, Request, Response, Scope, SessionId,
+    ContentPart, Idempotency, InvocationOutcome, Request, Response, Scope, SessionId,
     StandardErrorCode, StandardScope,
 };
 use std::sync::Arc;
@@ -71,7 +71,19 @@ impl ProtocolServer {
         };
         let task_slot = self.tasks.reserve()?;
         let admitted = match self
-            .reserve_effect(session.clone(), receipt, intent, clock.now()?, retry)
+            .reserve_effect(
+                session.clone(),
+                receipt,
+                intent,
+                clock.now()?,
+                retry,
+                AdmissionAuthority::Current {
+                    connection,
+                    attachment: &attachment,
+                    generation,
+                    controller_required,
+                },
+            )
             .await?
         {
             AdmissionResult::Replay(response) => {
@@ -83,29 +95,11 @@ impl ProtocolServer {
             AdmissionResult::Execute(admitted) => admitted,
         };
         let runtime = self.runtime.clone();
-        let connection = connection.clone();
         let work_session = session.clone();
         let worker = self.tasks.spawn(task_slot, async move {
             let start = crate::control::wall_millis()?;
-            let permitted = connection.check_live(start).is_ok() && {
-                let state = work_session.state();
-                state
-                    .attachments
-                    .mode_for_generation(&attachment, connection.principal(), generation)
-                    .is_some_and(|mode| !controller_required || mode == AttachMode::Controller)
-            };
-            if !permitted {
-                return admitted
-                    .settle(
-                        contract,
-                        Err(EffectFailure::Rejected(protocol_error(
-                            StandardErrorCode::Forbidden,
-                            "attachment authority changed before execution",
-                        ))),
-                        start,
-                    )
-                    .await;
-            }
+            // The effect already has authority from ordered admission.
+            // Replacement revokes only work that has not been admitted.
             let close = matches!(&request, Request::Close(_));
             let mut claimed = None;
             let mut closed_for_request = false;

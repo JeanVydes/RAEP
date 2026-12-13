@@ -20,6 +20,7 @@ mod effects;
 mod error;
 mod interactions;
 mod observations;
+mod projection;
 mod recovery;
 mod request_policy;
 mod reservation;

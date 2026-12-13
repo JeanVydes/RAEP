@@ -9,15 +9,28 @@ use raep_ports::{
     DurableAdmission, DurableSessionJournal, OperationIntent, OperationReservation,
     PendingExecution,
 };
-use raep_types::{InvocationOutcome, OperationContractId, Response};
+use raep_types::{AttachMode, AttachmentId, InvocationOutcome, OperationContractId, Response};
 
 use crate::{
     admission::{Decision, OperationReceipt},
+    connection::ConnectionContext,
     effects::EffectFailure,
     server::ProtocolServer,
     session::{PersistenceBinding, Session},
     ServerError,
 };
+
+/// An exact attachment verified at the ordered admission boundary, or
+/// a prepared submission restored from the authenticated durable journal.
+pub(crate) enum AdmissionAuthority<'a> {
+    Current {
+        connection: &'a ConnectionContext,
+        attachment: &'a AttachmentId,
+        generation: u64,
+        controller_required: bool,
+    },
+    RecoveredSubmission,
+}
 
 pub(crate) enum AdmissionResult {
     Execute(AdmittedOperation),
@@ -46,13 +59,44 @@ impl ProtocolServer {
         intent: OperationIntent,
         now_millis: i64,
         retry_with_stable_key: bool,
+        authority: AdmissionAuthority<'_>,
     ) -> Result<AdmissionResult, ServerError> {
-        if let Some(journal) = &self.journal {
+        if self.journal.is_some() {
             self.prepare_session(&session).await?;
-            let _lane = session
-                .delivery_permit()
-                .await
-                .map_err(|_| ServerError::SessionClosed)?;
+        }
+        // Controller replacement takes this same permit. Authority is granted
+        // here before persisting an intent that can later trigger recovery.
+        let _lane = session
+            .delivery_permit()
+            .await
+            .map_err(|_| ServerError::SessionClosed)?;
+        let now_millis = now_millis.max(crate::control::wall_millis()?);
+        match authority {
+            AdmissionAuthority::Current {
+                connection,
+                attachment,
+                generation,
+                controller_required,
+            } => {
+                self.validate_connection(connection, now_millis)?;
+                let state = session.state();
+                let mode = state
+                    .attachments
+                    .mode_for_generation(attachment, connection.principal(), generation)
+                    .ok_or(ServerError::NotAuthorizedAttachment)?;
+                if controller_required && mode != AttachMode::Controller {
+                    return Err(ServerError::NotAuthorizedAttachment);
+                }
+                if state.attachments.is_closed() {
+                    return Err(ServerError::SessionClosed);
+                }
+            }
+            AdmissionAuthority::RecoveredSubmission if self.journal.is_some() => {}
+            AdmissionAuthority::RecoveredSubmission => {
+                return Err(ServerError::InvalidDurableBinding)
+            }
+        }
+        if let Some(journal) = &self.journal {
             let fencing_token = Self::fence(&session)?.ok_or(ServerError::InvalidDurableBinding)?;
             let result = journal
                 .reserve_operation(
@@ -101,7 +145,7 @@ impl ProtocolServer {
             Decision::Execute(receipt, reservation) => {
                 Ok(AdmissionResult::Execute(AdmittedOperation {
                     receipt,
-                    session,
+                    session: session.clone(),
                     owner: ReservationOwner::Volatile(Some(reservation)),
                 }))
             }

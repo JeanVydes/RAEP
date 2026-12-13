@@ -8,8 +8,13 @@ use raep_ports::{InvocationContext, OperationIntent};
 use raep_types::{ExecutionAccepted, ResourceRef, Response};
 
 use crate::{
-    admission::OperationReceipt, connection::ConnectionContext, effects::EffectFailure,
-    reservation::AdmissionResult, server::ProtocolServer, session::Session, ServerError,
+    admission::OperationReceipt,
+    connection::ConnectionContext,
+    effects::EffectFailure,
+    reservation::{AdmissionAuthority, AdmissionResult},
+    server::ProtocolServer,
+    session::Session,
+    ServerError,
 };
 
 impl ProtocolServer {
@@ -38,6 +43,7 @@ impl ProtocolServer {
                     },
                     now_millis,
                     true,
+                    AdmissionAuthority::RecoveredSubmission,
                 )
                 .await;
             let response = match reserved {

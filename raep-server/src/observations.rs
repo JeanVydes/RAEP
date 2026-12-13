@@ -43,6 +43,7 @@ impl ProtocolServer {
                 owner: self.owner.clone(),
                 lease_millis: self.lease_millis,
                 challenge_limit: self.config().admission.receipts_per_session.get(),
+                fence_at_start: Self::fence(session)?,
             };
             self.observers.spawn(slot, async move {
                 if worker.run(&guard.session, &guard.execution).await.is_err() {
@@ -77,6 +78,7 @@ struct ObservationWorker {
     owner: String,
     lease_millis: i64,
     challenge_limit: usize,
+    fence_at_start: Option<u64>,
 }
 
 impl ObservationWorker {
@@ -95,12 +97,17 @@ impl ObservationWorker {
                     .map_err(|_| ServerError::SessionClosed)?;
                 self.fence(session).await?;
             }
-            let Some((cursor, event)) = self
-                .runtime
-                .observation()
-                .next(id, pending.cursor.as_ref())
-                .await?
-            else {
+            let poll_millis = u64::try_from(self.lease_millis.checked_div(2).unwrap_or(1).max(1))
+                .map_err(|_| ServerError::InvalidDurableBinding)?;
+            let observed = tokio::time::timeout(
+                Duration::from_millis(poll_millis),
+                self.runtime.observation().next(id, pending.cursor.as_ref()),
+            )
+            .await;
+            let Ok(response) = observed else {
+                continue;
+            };
+            let Some((cursor, event)) = response? else {
                 tokio::time::sleep(Duration::from_millis(40)).await;
                 continue;
             };
@@ -121,6 +128,17 @@ impl ObservationWorker {
         pending: &PendingExecution,
         event: &Event,
     ) -> Result<(), ServerError> {
+        if let Event::Presentation(view) = event {
+            let projected = raep_types::ValidatedView::new(
+                view.clone(),
+                &raep_types::PresentationLimits::default(),
+            )
+            .map_err(|_| ServerError::InvalidDurableBinding)?;
+            self.runtime
+                .operations()
+                .validate_view(&projected, &self.runtime.capabilities())
+                .map_err(|_| ServerError::InvalidDurableBinding)?;
+        }
         if let Event::OperationResult(result) = event {
             if pending.contract.as_ref() != Some(&result.value.contract) {
                 return Err(ServerError::InvalidDurableBinding);
@@ -137,10 +155,30 @@ impl ObservationWorker {
         let Some(journal) = &self.journal else {
             return Ok(None);
         };
-        let expected = ProtocolServer::fence(session)?.ok_or(ServerError::LostOwnership)?;
-        let lease = journal
+        let expected = self.fence_at_start.ok_or(ServerError::LostOwnership)?;
+        if ProtocolServer::fence(session)? != Some(expected) {
+            return Err(ServerError::LostOwnership);
+        }
+        let now = wall_millis()?;
+        let renew_before = now
+            .checked_add(self.lease_millis.checked_div(2).unwrap_or(1))
+            .ok_or(ServerError::LostOwnership)?;
+        if matches!(&session.state().persistence, PersistenceBinding::Owned(lease)
+            if lease.expires_at_millis > renew_before)
+        {
+            return Ok(Some(expected));
+        }
+        let lease = match journal
             .acquire(session.id().as_str(), &self.owner, self.lease_millis)
-            .await?;
+            .await
+        {
+            Ok(lease) => lease,
+            Err(error) => {
+                session.state().persistence = PersistenceBinding::ReloadRequired;
+                session.wake();
+                return Err(error.into());
+            }
+        };
         let mut state = session.state();
         if lease.fencing_token != expected {
             state.persistence = PersistenceBinding::ReloadRequired;

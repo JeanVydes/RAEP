@@ -55,6 +55,10 @@ impl ProtocolServer {
         self.resume_session(&session, connection, clock.now()?)
             .await?;
         self.validate_connection(connection, clock.now()?)?;
+        let _lane = session
+            .delivery_permit()
+            .await
+            .map_err(|_| ServerError::SessionClosed)?;
         let response = self.bind_session(connection, &session, request, clock)?;
         release(&mut barrier);
         Ok(Response::Attached(response))
