@@ -154,7 +154,7 @@ fn publication(c: &mut Criterion) {
                 let mut delivery = measured(SessionDelivery::new(
                     session.clone(),
                     stream.clone(),
-                    &config.replay,
+                    &config,
                     0,
                 ));
                 for _ in 0..count {
