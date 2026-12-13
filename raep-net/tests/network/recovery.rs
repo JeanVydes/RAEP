@@ -197,4 +197,5 @@ async fn expired_selected_read_prevents_new_effect_even_before_next_receive() {
     }
 }
 
+#[path = "recovery/partial.rs"]
 mod partial;
