@@ -882,16 +882,19 @@ impl SessionHandle {
     /// before making either visible in local session state.
     pub(crate) async fn publish_operation_event(
         &self,
-        session_id: &str,
-        kind: StandardFrameType,
-        payload: Value,
-        turn_id: Option<raep_types::TurnId>,
-        job_id: Option<raep_types::JobId>,
-        receipt: &crate::admission::OperationReceipt,
-        reservation: &raep_core::Reservation,
-        outcome: raep_types::OperationResult,
-        timestamp: i64,
+        commit: crate::dispatch::OperationEventCommit<'_>,
     ) -> Result<crate::dispatch::Outcome, ServerError> {
+        let crate::dispatch::OperationEventCommit {
+            session_id,
+            kind,
+            payload,
+            turn_id,
+            job_id,
+            receipt,
+            reservation,
+            outcome,
+            timestamp,
+        } = commit;
         if !self.resource_is_current() {
             return Err(ServerError::InvalidState(
                 "the session resource generation was replaced".to_owned(),

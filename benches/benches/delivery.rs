@@ -391,6 +391,7 @@ struct WebSocketBenchCarrier(
 impl Carrier for WebSocketBenchCarrier {
     type Error = WebSocketBenchError;
 
+    #[allow(clippy::manual_async_fn)]
     fn send<'a>(
         &'a mut self,
         envelope: Envelope<serde_json::Value>,
@@ -405,6 +406,7 @@ impl Carrier for WebSocketBenchCarrier {
         }
     }
 
+    #[allow(clippy::manual_async_fn)]
     fn recv(
         &mut self,
     ) -> impl Future<Output = Result<Option<Envelope<serde_json::Value>>, Self::Error>> + Send {
@@ -427,6 +429,7 @@ impl Carrier for WebSocketBenchCarrier {
         }
     }
 
+    #[allow(clippy::manual_async_fn)]
     fn shutdown(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send {
         async move {
             self.0

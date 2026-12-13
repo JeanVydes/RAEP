@@ -1,9 +1,9 @@
 # Progress
 
 Status on 2026-12-12, branch `fix/raep-production-composition`. The published
-checkpoint is `1af014e checkpoint: consolidate backend-neutral RAEP protocol
-ports`; it is not merged into `main` (`22b9035`). The current worktree is the
-candidate for the final verification and PR.
+checkpoint is `cfcf32a checkpoint: complete host-owned jobs and profile
+contracts`; it is not merged into `main` (`22b9035`). The current worktree
+contains the final verified candidate changes for review and PR.
 
 ## Published consolidation
 
@@ -68,17 +68,25 @@ candidate for the final verification and PR.
   termination after runtime acceptance and recovery in a new OS process. The
   process-launching tests run serially to avoid contention between child
   servers; their crash/restart assertions are unchanged.
+- Final candidate benchmarks are recorded in
+  `docs/implementation/benchmarks.md`, with source revision, host, toolchain,
+  sample settings and 95% confidence intervals for mixed session rates,
+  multiple observers, recovery, live wakeup and WebSocket submit/observe/ACK.
+- `scripts/verify.sh` passes end to end: formatting, all-feature check and
+  Clippy, complete all-feature tests and doctests, no-default-feature tests,
+  MSRV 1.89, dependency graph, schemas, vectors, generated frame index,
+  operation registry and Markdown links. This includes 18 carrier black-box
+  tests, 3 real process-restart tests, 2 independent interoperability tests,
+  and the corrected optional-profile and client/server-frame assertions.
+- `git diff --check` passes. The benchmark report retains the measured source
+  revision (`cfcf32a`); the post-measurement changes are Clippy-compatible
+  refactoring and test expectation/documentation updates, not benchmark logic.
 
 ## Gates still open
 
-- Run `scripts/verify.sh` on this final candidate: all-feature check, Clippy,
-  complete tests and doctests, no-default-feature tests, MSRV 1.89, dependency
-  graph, schemas, vectors, frame index, registries and links.
-- Repeat the journal/observer and production WebSocket benchmarks without
-  competing builds, record exact revision/toolchain/host/sample settings and
-  update `docs/implementation/benchmarks.md`.
-- Review the complete diff and publish the verified candidate branch, then
-  open a PR targeting `main`. Do not merge it.
+- Publish the final verified commit to the feature branch and open the PR
+  targeting `main`; do not merge it.
+- GitHub-hosted CI and independent PR review remain pending after the PR opens.
 
 ## Implementation boundary
 

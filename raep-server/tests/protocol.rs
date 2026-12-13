@@ -298,7 +298,7 @@ fn a_dispatch_attach_establishes_controller_authority() {
 }
 
 #[test]
-fn an_unsupported_operation_is_rejected_explicitly() {
+fn a_server_event_is_rejected_as_a_client_operation() {
     let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
     let frame = envelope(StandardFrameType::TurnStateChanged, "session-1");
     let error = dispatch(
@@ -313,8 +313,8 @@ fn an_unsupported_operation_is_rejected_explicitly() {
         },
     )
     .unwrap_err();
-    assert!(matches!(error, ServerError::UnsupportedOperation(_)));
-    assert_eq!(error.wire_code(), "UNKNOWN_TYPE");
+    assert!(matches!(error, ServerError::InvalidFrame(_)));
+    assert_eq!(error.wire_code(), "INVALID_FRAME");
 }
 
 #[test]

@@ -48,6 +48,19 @@ pub struct Authenticated {
     pub expires_at_millis: Option<i64>,
 }
 
+/// One terminal or milestone event committed with its operation outcome.
+pub(crate) struct OperationEventCommit<'a> {
+    pub(crate) session_id: &'a str,
+    pub(crate) kind: StandardFrameType,
+    pub(crate) payload: Value,
+    pub(crate) turn_id: Option<raep_types::TurnId>,
+    pub(crate) job_id: Option<raep_types::JobId>,
+    pub(crate) receipt: &'a crate::admission::OperationReceipt,
+    pub(crate) reservation: &'a raep_core::Reservation,
+    pub(crate) outcome: OperationResult,
+    pub(crate) timestamp: i64,
+}
+
 impl Authenticated {
     /// Returns the stable subject key used by admission.
     ///
@@ -908,17 +921,17 @@ impl SessionHandle {
                             job_id: job_id.as_str().to_owned(),
                             result,
                         };
-                        self.publish_operation_event(
-                            resource,
-                            StandardFrameType::JobFinished,
+                        self.publish_operation_event(OperationEventCommit {
+                            session_id: resource,
+                            kind: StandardFrameType::JobFinished,
                             payload,
-                            None,
-                            Some(wire_job_id),
-                            &receipt,
-                            &reservation,
+                            turn_id: None,
+                            job_id: Some(wire_job_id),
+                            receipt: &receipt,
+                            reservation: &reservation,
                             outcome,
-                            now_millis,
-                        )
+                            timestamp: now_millis,
+                        })
                         .await
                     }
                     Some(Ok(_)) => {
@@ -1066,17 +1079,17 @@ impl SessionHandle {
                             purged: purge,
                         };
                         let published = self
-                            .publish_operation_event(
-                                resource,
-                                StandardFrameType::SessionClosed,
-                                json!({ "reason": reason }),
-                                None,
-                                None,
-                                &receipt,
-                                &reservation,
+                            .publish_operation_event(OperationEventCommit {
+                                session_id: resource,
+                                kind: StandardFrameType::SessionClosed,
+                                payload: json!({ "reason": reason }),
+                                turn_id: None,
+                                job_id: None,
+                                receipt: &receipt,
+                                reservation: &reservation,
                                 outcome,
-                                now_millis,
-                            )
+                                timestamp: now_millis,
+                            })
                             .await;
                         if matches!(published, Ok(Outcome::EventPublished { .. })) {
                             self.lock().attachments_mut().close();
@@ -1472,17 +1485,17 @@ impl SessionHandle {
                                     ServerError::InvalidFrame(error.to_string())
                                 })?;
                                 return self
-                                    .publish_operation_event(
-                                        resource,
-                                        StandardFrameType::SteeringUpdate,
+                                    .publish_operation_event(OperationEventCommit {
+                                        session_id: resource,
+                                        kind: StandardFrameType::SteeringUpdate,
                                         payload,
-                                        Some(active_turn),
-                                        None,
-                                        &receipt,
-                                        &reservation,
+                                        turn_id: Some(active_turn),
+                                        job_id: None,
+                                        receipt: &receipt,
+                                        reservation: &reservation,
                                         outcome,
-                                        now_millis,
-                                    )
+                                        timestamp: now_millis,
+                                    })
                                     .await;
                             }
                             Some(Err(error)) => {

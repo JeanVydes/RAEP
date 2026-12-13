@@ -150,7 +150,7 @@ fn a_view_carries_no_authority_and_actions_use_the_operation_path() {
     };
     ValidatedView::new(action_view, &PresentationLimits::default()).unwrap();
 
-    // An unsupported operation is still rejected even though a view offered it.
+    // An unavailable optional profile is still rejected even though a view offered it.
     let mut unsupported = attach.clone();
     unsupported.id = raep_types::FrameId::new("fork-1").unwrap();
     unsupported.kind = FrameType::Standard(StandardFrameType::SessionFork);
@@ -170,7 +170,7 @@ fn a_view_carries_no_authority_and_actions_use_the_operation_path() {
     );
     assert!(matches!(
         outcome,
-        Err(raep_server::ServerError::UnsupportedOperation(_))
+        Err(raep_server::ServerError::CapabilityRequired(capability)) if capability == "fork"
     ));
     let _ = Outcome::InFlight;
 }

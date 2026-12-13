@@ -29,6 +29,7 @@ struct WebSocketCarrier(Socket);
 impl Carrier for WebSocketCarrier {
     type Error = CarrierError;
 
+    #[allow(clippy::manual_async_fn)]
     fn send<'a>(
         &'a mut self,
         envelope: Envelope<Value>,
@@ -43,6 +44,7 @@ impl Carrier for WebSocketCarrier {
         }
     }
 
+    #[allow(clippy::manual_async_fn)]
     fn recv(
         &mut self,
     ) -> impl std::future::Future<Output = Result<Option<Envelope<Value>>, Self::Error>> + Send
@@ -68,6 +70,7 @@ impl Carrier for WebSocketCarrier {
         }
     }
 
+    #[allow(clippy::manual_async_fn)]
     fn shutdown(&mut self) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
         async move {
             self.0

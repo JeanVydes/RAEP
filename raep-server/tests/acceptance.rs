@@ -180,8 +180,11 @@ fn an_unsupported_operation_is_never_executed() {
         },
     )
     .unwrap_err();
-    assert!(matches!(error, ServerError::UnsupportedOperation(_)));
-    assert_eq!(error.wire_code(), "UNKNOWN_TYPE");
+    assert!(matches!(
+        error,
+        ServerError::CapabilityRequired(ref capability) if capability == "fork"
+    ));
+    assert_eq!(error.wire_code(), "CAPABILITY_REQUIRED");
     // No effect: no event was published and nothing attached.
     let handle = server.session("session-1").unwrap();
     let session = handle.lock();
@@ -258,6 +261,7 @@ fn cancellation_without_a_known_runtime_execution_is_rejected() {
     attach(&mut server, "session-1", &controller, &alice).unwrap();
     let mut cancel = frame(StandardFrameType::CancelTurn, "session-1");
     cancel.payload = json!({"reason": "user"});
+    cancel.turn_id = Some(raep_types::TurnId::new("turn-missing").unwrap());
     let run = || {
         let mut handle = server.session("session-1").unwrap();
         futures_lite_block_on(handle.dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(
@@ -277,6 +281,6 @@ fn cancellation_without_a_known_runtime_execution_is_rejected() {
         run(),
         Ok(Outcome::Executed {
             outcome: raep_types::OperationResult::Rejected { code, retryable: false, .. }
-        }) if code == "TURN_NOT_ACTIVE"
+        }) if code == "TURN_NOT_FOUND"
     ));
 }
