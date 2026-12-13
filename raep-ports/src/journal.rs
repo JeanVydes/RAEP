@@ -90,6 +90,8 @@ pub use pending::*;
 /// Durable operation admission classification.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DurableAdmission {
+    /// Execution capacity was unavailable. No record was created or reclaimed.
+    EffectLimit,
     /// The challenge is not eligible. No new reservation was made.
     InteractionDenied(InteractionDenial),
     /// No prior record exists and this call reserved execution.

@@ -70,11 +70,17 @@ impl State {
                 && record.interaction.is_none()
                 && matches!(&record.state, OperationState::Indeterminate)
             {
+                if !reservation.allow_effect {
+                    return Ok(DurableAdmission::EffectLimit);
+                }
                 record.state = OperationState::InFlight;
                 record.recorded_at_millis = None;
                 return Ok(DurableAdmission::Reserved);
             }
             return Ok(admission(record));
+        }
+        if !reservation.allow_effect {
+            return Ok(DurableAdmission::EffectLimit);
         }
         let count = self
             .operations

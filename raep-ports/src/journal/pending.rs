@@ -114,6 +114,10 @@ pub struct PendingWork {
 /// Runtime-independent intent atomically admitted before execution.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OperationReservation {
+    /// Available execution capacity, never permission. A false value forbids
+    /// new reservations and stable-key retries, but must not hide an existing
+    /// receipt, in-flight operation, conflict or non-retryable uncertainty.
+    pub allow_effect: bool,
     /// Authorized owning session; not part of the semantic invocation key.
     pub session: SessionId,
     /// Stable operation identity.

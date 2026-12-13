@@ -34,6 +34,7 @@ impl Case {
         };
         Self {
             reservation: OperationReservation {
+                allow_effect: true,
                 session: address.clone(),
                 key: OperationKey::new(
                     principal,
@@ -109,9 +110,29 @@ async fn prepare(journal: &dyn DurableSessionJournal) {
         let token = lease.fencing_token;
         let case = Case::open(journal, name, token).await;
         let r = &case.reservation;
+        let blocked = OperationReservation {
+            allow_effect: false,
+            ..r.clone()
+        };
+        assert_eq!(
+            journal.reserve_operation(&blocked, token).await.unwrap(),
+            DurableAdmission::EffectLimit
+        );
         assert_eq!(
             journal.reserve_operation(r, token).await.unwrap(),
             DurableAdmission::Reserved
+        );
+        assert_eq!(
+            journal.reserve_operation(&blocked, token).await.unwrap(),
+            DurableAdmission::InFlight
+        );
+        let mismatch = OperationReservation {
+            fingerprint: Fingerprint::new([88; 32]),
+            ..blocked
+        };
+        assert_eq!(
+            journal.reserve_operation(&mismatch, token).await.unwrap(),
+            DurableAdmission::Conflict
         );
         // A combined write must not bypass matching the required final result.
         let bad = journal
@@ -172,6 +193,7 @@ async fn verify(journal: &dyn DurableSessionJournal) {
         let token = lease.fencing_token;
         let mut case = Case::open(journal, name, token).await;
         case.reservation.now_millis = 10_000;
+        case.reservation.allow_effect = false;
         // A terminal admission receipt still identifies outstanding work.
         assert_eq!(
             journal
