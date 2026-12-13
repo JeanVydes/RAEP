@@ -177,3 +177,41 @@ fn a_view_read_never_falls_back_to_core_resource_access() -> Result<(), serde_js
     ));
     Ok(())
 }
+
+#[test]
+fn recipient_projection_retains_order_not_execution_or_request() -> Result<(), serde_json::Error> {
+    let position = StreamPosition {
+        stream: StreamId::generate(),
+        sequence: Sequence::MIN,
+    };
+    let original = Envelope::new(
+        FrameId::generate(),
+        10,
+        EventPosition {
+            session: SessionId::generate(),
+            position: position.clone(),
+            request: Some(FrameId::generate()),
+        },
+        Event::Execution(ExecutionObservationPayload {
+            execution_id: ExecutionId::generate(),
+            observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {
+                outcome: ExecutionOutcome::Cancelled,
+            }),
+        }),
+    );
+    let projected = original.clone().withheld();
+    assert_eq!(projected.header.metadata.position, position);
+    assert!(projected.header.metadata.request.is_none());
+    assert!(projected.message.execution().is_none());
+    assert!(!projected.message.is_terminal());
+    assert!(original.message.is_terminal());
+    assert_eq!(
+        serde_json::to_value(projected.message)?,
+        json!({"type":"event.withheld","payload":{}})
+    );
+    assert!(serde_json::from_value::<Event>(
+        json!({"type":"event.withheld","payload":{"reason":"secret"}})
+    )
+    .is_err());
+    Ok(())
+}

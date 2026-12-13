@@ -86,6 +86,24 @@ impl<M: WireMessage> Envelope<M> {
     }
 }
 
+/// Empty delivery projection for an event the current recipient may not see.
+/// Preserves ordering without identifying its kind, resource or execution.
+/// Not a host observation, a journal entry, or evidence of settlement.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Withheld {}
+
+impl Envelope<Event> {
+    /// Project this envelope for one recipient only. The authoritative event
+    /// is never replaced in retention. Preserve the stream position, not the
+    /// originating request, so even a withheld event can be acknowledged.
+    pub fn withheld(mut self) -> Self {
+        self.header.metadata.request = None;
+        self.message = Event::Withheld(Withheld {});
+        self
+    }
+}
+
 macro_rules! frames{
 ($($dir:ident ($metadata:ty){$($kind:ident $variant:ident ($payload:ty) => $name:literal $cap:expr, $doc:literal;)+})+)=>{
 /// Protocol message family (not a transport direction).
@@ -166,6 +184,7 @@ ResponseTransferred Transferred(ResourceId) => "response.transferred" Some(Stand
 ResponseRejected Rejected(ProtocolError) => "response.rejected" None, "Reject the correlated request.";
 }
 Event(EventPosition){
+EventWithheld Withheld(Withheld) => "event.withheld" None, "Advance delivery at an undisclosed event without revealing its body or request.";
 EventExecution Execution(ExecutionObservationPayload) => "event.execution" None, "Publish execution lifecycle or activity.";
 EventMessage Message(Observed<MessageEvent>) => "event.message" None, "Publish visible output incrementally.";
 EventTool Tool(Observed<ToolObservation>) => "event.tool" None, "Observe a tool call.";
@@ -190,6 +209,7 @@ impl Event {
     /// Execution associated with this observation, if any.
     pub fn execution(&self) -> Option<&ExecutionId> {
         match self {
+            Self::Withheld(_) => None,
             Self::Execution(p) => Some(&p.execution_id),
             Self::Message(p) => Some(&p.execution),
             Self::Tool(p) => Some(&p.execution),
