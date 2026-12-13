@@ -11,126 +11,111 @@
 //! canonicalized first: object keys are sorted and no insignificant JSON
 //! whitespace survives.
 
-use raep_types::Envelope;
-use serde_json::Value;
+use raep_core::{Fingerprint, OperationKey};
+use raep_types::{Request, WireMessage, WireVersion};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::io::{self, Write};
 
-/// Largest payload accepted into a fingerprint, in serialized bytes.
+/// Serialized byte ceiling for the complete canonical tuple.
 pub const MAX_FINGERPRINT_INPUT_BYTES: usize = 8 * 1024 * 1024;
 
-/// A request that cannot be fingerprinted.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Failure to produce a stable semantic digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FingerprintError {
-    /// The payload exceeded [`MAX_FINGERPRINT_INPUT_BYTES`].
-    TooLarge {
-        /// Serialized size.
-        bytes: usize,
-    },
-    /// The payload is not representable as canonical JSON.
+    /// The invocation does not match its authenticated key.
+    InvalidBinding,
+    /// The request does not perform an admitted effect.
+    NotAnEffect,
+    /// Invalid or excessively nested input.
     Unrepresentable,
+    /// Input crossed the digest byte ceiling.
+    TooLarge,
 }
 
-/// Computes the canonical fingerprint of a request envelope.
-///
-/// # Errors
-///
-/// Returns [`FingerprintError`] for an oversized or unrepresentable payload.
-pub fn request_fingerprint(envelope: &Envelope<Value>) -> Result<String, FingerprintError> {
-    let canonical = canonical_json(&envelope.payload)?;
-    let payload = serde_json::to_vec(&canonical).map_err(|_| FingerprintError::Unrepresentable)?;
-    if payload.len() > MAX_FINGERPRINT_INPUT_BYTES {
-        return Err(FingerprintError::TooLarge {
-            bytes: payload.len(),
-        });
-    }
-    let mut digest = Sha256::new();
-    digest.update(envelope.version.as_bytes());
-    digest.update([0]);
-    digest.update(frame_type(envelope).as_bytes());
-    digest.update([0]);
-    digest.update(envelope.session_id.as_bytes());
-    digest.update([0]);
-    if let Some(turn) = &envelope.turn_id {
-        digest.update(turn.as_str().as_bytes());
-    }
-    digest.update([0]);
-    if let Some(job) = &envelope.job_id {
-        digest.update(job.as_str().as_bytes());
-    }
-    digest.update([0]);
-    digest.update(&payload);
-    let hex: String = digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    Ok(format!("sha256:{hex}"))
+struct BoundedDigest {
+    digest: Sha256,
+    remaining: usize,
 }
-
-/// Produces the runtime idempotency identity for a session creation request.
-///
-/// Principal identity and operation identity are independently length
-/// prefixed before hashing, so arbitrary characters cannot make two pairs
-/// ambiguous. The request fingerprint is passed separately so the runtime can
-/// reject reuse of the same key with different semantics.
-pub fn session_creation_key(
-    principal: &str,
-    operation_id: &str,
-) -> Result<String, FingerprintError> {
-    let mut digest = Sha256::new();
-    for component in [principal, operation_id] {
-        let length =
-            u64::try_from(component.len()).map_err(|_| FingerprintError::Unrepresentable)?;
-        digest.update(length.to_be_bytes());
-        digest.update(component.as_bytes());
+impl Write for BoundedDigest {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes.len())
+            .ok_or_else(|| io::Error::other("digest limit"))?;
+        self.digest.update(bytes);
+        Ok(bytes.len())
     }
-    let hex: String = digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    Ok(format!("session-create:{hex}"))
-}
-
-fn frame_type(envelope: &Envelope<Value>) -> String {
-    match &envelope.kind {
-        raep_types::FrameType::Standard(kind) => format!("{kind:?}"),
-        raep_types::FrameType::Extension(name) => name.clone(),
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
-/// Serializes a value canonically: sorted object keys, no whitespace.
-///
-/// Numbers keep their JSON representation. Very deep structures are rejected
-/// instead of being walked without a bound.
-///
-/// # Errors
-///
-/// Returns [`FingerprintError::Unrepresentable`] beyond 64 nesting levels.
-pub fn canonical_json(value: &Value) -> Result<Value, FingerprintError> {
-    fn walk(value: &Value, depth: usize) -> Result<Value, FingerprintError> {
-        if depth > 64 {
-            return Err(FingerprintError::Unrepresentable);
+/// Stable tuple of version, exact wire discriminator, resource and semantic
+/// payload. The principal and invocation are independent identity components.
+/// No transport ID, timestamp or renewable attachment enters this digest.
+pub fn request_fingerprint(
+    request: &Request,
+    key: &OperationKey,
+) -> Result<Fingerprint, FingerprintError> {
+    match request {
+        Request::Attach(r) => digest(
+            request,
+            key,
+            &r.invocation,
+            (&r.target, &r.access, &r.after),
+        ),
+        Request::Submit(r) => digest(request, key, &r.invocation, &r.message),
+        Request::Cancel(r) => digest(request, key, &r.invocation, &r.execution),
+        Request::Close(r) => digest(request, key, &r.invocation, ()),
+        Request::Invoke(r) => digest(
+            request,
+            key,
+            &r.invocation,
+            (&r.contract, &r.resource, &r.input),
+        ),
+        Request::RespondInteraction(r) => {
+            digest(request, key, &r.invocation, (&r.interaction, &r.answer))
         }
-        Ok(match value {
-            Value::Object(map) => {
-                let mut keys: Vec<&String> = map.keys().collect();
-                keys.sort();
-                let mut out = serde_json::Map::with_capacity(keys.len());
-                for key in keys {
-                    let child = map.get(key).ok_or(FingerprintError::Unrepresentable)?;
-                    out.insert(key.clone(), walk(child, depth + 1)?);
-                }
-                Value::Object(out)
-            }
-            Value::Array(items) => Value::Array(
-                items
-                    .iter()
-                    .map(|item| walk(item, depth + 1))
-                    .collect::<Result<_, _>>()?,
-            ),
-            other => other.clone(),
-        })
+        Request::Steer(r) => digest(request, key, &r.invocation, (&r.execution, &r.content)),
+        Request::StreamInput(r) => {
+            digest(request, key, &r.invocation, (&r.message, r.index, &r.chunk))
+        }
+        Request::Transfer(r) => digest(
+            request,
+            key,
+            &r.invocation,
+            (&r.resource, r.offset, &r.chunk),
+        ),
+        Request::Discover(_) | Request::Detach(_) | Request::Resource(_) => {
+            Err(FingerprintError::NotAnEffect)
+        }
     }
-    walk(value, 0)
+}
+
+fn digest(
+    request: &Request,
+    key: &OperationKey,
+    invocation: &raep_types::InvocationId,
+    args: impl Serialize,
+) -> Result<Fingerprint, FingerprintError> {
+    if invocation != key.invocation() {
+        return Err(FingerprintError::InvalidBinding);
+    }
+    let mut writer = BoundedDigest {
+        digest: Sha256::new(),
+        remaining: MAX_FINGERPRINT_INPUT_BYTES,
+    };
+    let mut payload =
+        serde_json::to_value((WireVersion::V2, request.frame_kind(), key.resource(), args))
+            .map_err(|_| FingerprintError::Unrepresentable)?;
+    payload.sort_all_objects();
+    serde_json::to_writer(&mut writer, &payload).map_err(|e| {
+        if e.is_io() {
+            FingerprintError::TooLarge
+        } else {
+            FingerprintError::Unrepresentable
+        }
+    })?;
+    Ok(Fingerprint::new(writer.digest.finalize().into()))
 }

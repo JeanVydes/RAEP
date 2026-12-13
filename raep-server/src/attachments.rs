@@ -14,41 +14,9 @@
 //! Every reservation belongs to one authority transition, identified by a
 //! generation, so a stale reservation can never grant a newer one.
 
-use raep_types::AttachMode;
+use raep_types::{AttachAccess, AttachMode, AttachmentId, Principal};
 use std::collections::BTreeMap;
 use std::fmt;
-
-/// Identity of one client attachment, distinct from the connection and the
-/// session it targets.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct AttachmentId(String);
-
-impl AttachmentId {
-    /// Creates a bounded attachment identifier.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AttachmentError::InvalidIdentifier`] when empty or longer
-    /// than 128 characters.
-    pub fn new(value: impl Into<String>) -> Result<Self, AttachmentError> {
-        let value = value.into();
-        if value.is_empty() || value.chars().count() > 128 {
-            return Err(AttachmentError::InvalidIdentifier);
-        }
-        Ok(Self(value))
-    }
-
-    /// Returns the identifier text.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for AttachmentId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
 
 /// Attachment authority failures.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -75,6 +43,8 @@ pub enum AttachmentError {
     SessionClosed,
     /// The reservation was superseded by a newer authority transition.
     StaleReservation,
+    /// Delivery did not advance contiguously or an ACK exceeds emitted progress.
+    InvalidSequence,
     /// The attachment generation counter is exhausted.
     GenerationExhausted,
 }
@@ -92,6 +62,9 @@ impl fmt::Display for AttachmentError {
             Self::LimitReached { max } => write!(formatter, "at most {max} attachments"),
             Self::SessionClosed => formatter.write_str("the session is closed"),
             Self::StaleReservation => formatter.write_str("the reservation is stale"),
+            Self::InvalidSequence => {
+                formatter.write_str("the position is outside the emitted stream")
+            }
             Self::GenerationExhausted => {
                 formatter.write_str("the attachment generation is exhausted")
             }
@@ -105,9 +78,10 @@ impl std::error::Error for AttachmentError {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Attachment {
     id: AttachmentId,
-    principal: String,
+    principal: Principal,
     mode: AttachMode,
     generation: u64,
+    emitted: u64,
 }
 
 impl Attachment {
@@ -117,7 +91,7 @@ impl Attachment {
     }
 
     /// Returns the authenticated principal.
-    pub fn principal(&self) -> &str {
+    pub fn principal(&self) -> &Principal {
         &self.principal
     }
 
@@ -232,15 +206,119 @@ impl AttachmentSet {
     pub fn attach_observer(
         &mut self,
         id: AttachmentId,
-        principal: impl Into<String>,
+        principal: Principal,
     ) -> Result<(), AttachmentError> {
         let generation = self.next_generation()?;
         self.open(Attachment {
             id,
-            principal: principal.into(),
+            principal,
             mode: AttachMode::Observer,
+            emitted: 0,
             generation,
         })
+    }
+
+    /// Installs a binding only after its retention slot has been validated.
+    /// An existing identity requires the exact current principal, mode and epoch.
+    pub(crate) fn bind(
+        &mut self,
+        id: &AttachmentId,
+        principal: Principal,
+        access: AttachAccess,
+        expected: Option<u64>,
+        cursor: u64,
+    ) -> Result<u64, AttachmentError> {
+        let mode = access.mode();
+        let takeover = match access {
+            AttachAccess::Observe | AttachAccess::AcquireController => false,
+            AttachAccess::ReplaceController { expected }
+                if self.controller.as_ref() == Some(&expected) =>
+            {
+                true
+            }
+            AttachAccess::ReplaceController { .. } => {
+                return Err(AttachmentError::StaleReservation)
+            }
+        };
+        let current = self.generation_for(id, &principal, &mode);
+        if current != expected || (current.is_none() && self.contains(id)) {
+            return Err(AttachmentError::StaleReservation);
+        }
+        match mode {
+            AttachMode::Observer if current.is_some() => {
+                if self.closed || self.closing {
+                    return Err(AttachmentError::SessionClosed);
+                }
+                let generation = self.next_generation()?;
+                self.attachments
+                    .get_mut(id)
+                    .ok_or(AttachmentError::NotAttached)?
+                    .generation = generation;
+            }
+            AttachMode::Observer => self.attach_observer(id.clone(), principal)?,
+            AttachMode::Controller => {
+                let mut reservation =
+                    self.reserve_controller(id.clone(), principal, takeover || current.is_some())?;
+                self.grant(&mut reservation)?;
+            }
+        }
+        let binding = self
+            .attachments
+            .get_mut(id)
+            .ok_or(AttachmentError::NotAttached)?;
+        binding.emitted = cursor;
+        Ok(binding.generation)
+    }
+
+    /// Records contiguous progress after a carrier emits a retained event.
+    /// The transport cursor is not an acknowledgement or a retention policy.
+    /// A delayed writer cannot report progress for a replacement attachment.
+    pub(crate) fn record_emitted(
+        &mut self,
+        id: &AttachmentId,
+        generation: u64,
+        sequence: u64,
+    ) -> Result<(), AttachmentError> {
+        let binding = self
+            .attachments
+            .get_mut(id)
+            .filter(|entry| entry.generation == generation)
+            .ok_or(AttachmentError::StaleReservation)?;
+        if binding.emitted.checked_add(1) != Some(sequence) {
+            return Err(AttachmentError::InvalidSequence);
+        }
+        binding.emitted = sequence;
+        Ok(())
+    }
+
+    pub(crate) fn emitted(
+        &self,
+        id: &AttachmentId,
+        generation: u64,
+    ) -> Result<u64, AttachmentError> {
+        self.attachments
+            .get(id)
+            .filter(|binding| binding.generation == generation)
+            .map(|binding| binding.emitted)
+            .ok_or(AttachmentError::StaleReservation)
+    }
+
+    pub(crate) fn rewind(
+        &mut self,
+        id: &AttachmentId,
+        generation: u64,
+        cursor: u64,
+    ) -> Result<(), AttachmentError> {
+        let binding = self
+            .attachments
+            .get_mut(id)
+            .filter(|binding| binding.generation == generation)
+            .ok_or(AttachmentError::StaleReservation)?;
+        if cursor > binding.emitted {
+            return Err(AttachmentError::InvalidSequence);
+        }
+        binding.emitted = cursor;
+        Ok(())
     }
 
     fn open(&mut self, attachment: Attachment) -> Result<(), AttachmentError> {
@@ -281,7 +359,7 @@ impl AttachmentSet {
     pub fn reserve_controller(
         &mut self,
         id: AttachmentId,
-        principal: impl Into<String>,
+        principal: Principal,
         takeover: bool,
     ) -> Result<Reservation, AttachmentError> {
         if self.closed || self.closing {
@@ -310,8 +388,9 @@ impl AttachmentSet {
         Ok(Reservation {
             attachment: Attachment {
                 id,
-                principal: principal.into(),
+                principal,
                 mode: AttachMode::Controller,
+                emitted: 0,
                 generation,
             },
             generation,
@@ -406,7 +485,7 @@ impl AttachmentSet {
     /// A stateless carrier (an HTTP command) has no connection-scoped
     /// attachment of its own, so authority is resolved from the controller the
     /// principal actually holds on this session.
-    pub fn controller_for(&self, principal: &str) -> Option<&AttachmentId> {
+    pub fn controller_for(&self, principal: &Principal) -> Option<&AttachmentId> {
         self.controller.as_ref().filter(|id| {
             self.attachments
                 .get(*id)
@@ -421,7 +500,7 @@ impl AttachmentSet {
 
     /// Returns whether the attachment belongs to the principal and remains
     /// registered in this session.
-    pub fn belongs_to(&self, id: &AttachmentId, principal: &str) -> bool {
+    pub fn belongs_to(&self, id: &AttachmentId, principal: &Principal) -> bool {
         self.attachments
             .get(id)
             .is_some_and(|item| item.principal() == principal)
@@ -431,7 +510,7 @@ impl AttachmentSet {
     pub fn generation_for(
         &self,
         id: &AttachmentId,
-        principal: &str,
+        principal: &Principal,
         mode: &AttachMode,
     ) -> Option<u64> {
         self.attachments.get(id).and_then(|attachment| {
@@ -445,7 +524,7 @@ impl AttachmentSet {
     pub fn mode_for_generation(
         &self,
         id: &AttachmentId,
-        principal: &str,
+        principal: &Principal,
         generation: u64,
     ) -> Option<AttachMode> {
         self.attachments.get(id).and_then(|attachment| {
