@@ -181,7 +181,8 @@ installing a partially usable descriptor.
 Validate authorized arguments before effects. An immediate operation returns
 validated output. A prolonged one starts an ordinary execution: observe it,
 cancel it and recover it through the same mechanisms as submitted work.
-Publish its validated output against the exact contract and execution.
+Publish exactly one validated output against the exact contract and execution
+before successful settlement. An output alone does not settle the execution.
 A mismatched result mode or invalid output is never a successful operation.
 If an effect may already have happened, preserve that uncertainty rather
 than allowing a fresh automatic retry.
@@ -210,6 +211,27 @@ Order is per stream, not global. One sequencing authority assigns contiguous
 positions with checked increments. Never wrap or saturate a sequence.
 Stop publication on exhaustion. Suppress already applied positions. A later
 position beyond a missing predecessor signals a gap, not permission to skip it.
+
+For every delivery, including replay, first require current authority to
+observe the session. Loss of session access stops delivery. Within that
+authorized stream, project each position for the current recipient. Check
+the negotiated mechanism, binding mode and resource permission before
+disclosing restricted observations. A client-tool challenge requires a
+controller with client tools and permission to interact. An extension
+challenge requires the negotiated extension and permission to interact.
+An operation result requires visibility of the exact contract, its required
+mechanisms and permission for the corresponding resource.
+
+If the position is visible but its contents are not, deliver a Core
+`event.withheld` with payload `{}`. Keep the original session, stream and
+sequence; set metadata.request to null. Never include the hidden kind,
+execution, arguments, resource, reason or result. This does reveal that a
+position exists. Do not use the marker where even that fact is private.
+It is a per-recipient projection, never a host observation, a new stream
+position or a replacement for the authoritative event in durable storage.
+A client processes the marker in order and MAY acknowledge it like any
+other processed position. It MUST NOT infer an outcome, settle a pending
+request, resolve a challenge or execute an action from that marker.
 
 A cumulative ACK confirms contiguous receipt on the named stream, not execution,
 application of an effect or persistence by the client. Accept ACKs only for
@@ -274,7 +296,10 @@ Upgrade at `/raep/v2/ws` with subprotocol `raep.v2`. Require successful
 subprotocol selection. Exchange one JSON frame per text message. The server
 sends hello, the client replies with negotiate, and the server sends welcome.
 Do not admit application work before welcome. A successful ACK does not produce
-a semantic response.
+a semantic response. Replay pauses the socket's own read from that
+attachment during admission. Reject a second simultaneous replay for the
+same attachment as a conflict. Socket closure releases the connection
+context. Renew credentials by reconnecting, not by sending a refresh frame.
 
 ### HTTP and server-sent events
 
@@ -286,6 +311,19 @@ from welcome. Use GET `/raep/v2/sessions/{session_id}/events` with
 `x-raep-attachment-id` identifying the current binding. Decode each SSE data
 value as a JSON frame, not one frame per TCP read. Authenticate each request
 and bind the connection to the same principal. Neither header is a credential.
+End delivery when either the connection authority or the GET credential
+expires. Authenticate DELETE `/raep/v2/connection` with the current bearer
+and `x-raep-connection-id`. Success (204) releases only that connection and
+its attachments; it does not close sessions or cancel running work.
+
+A successful POST of an ACK or replay returns 204. A POST of replay cannot
+replace an active WebSocket or SSE reader on that attachment: return 409
+with a correlated conflict rejection instead. ACK remains available during
+delivery. To move an SSE cursor, close the stream and either POST replay
+before reopening or reopen with `Last-Event-ID`. That header is a canonical
+positive decimal sequence (no sign or leading zeroes) on the binding's
+current stream. Treat it as replay strictly after that position, never as
+authority or acknowledgement.
 
 ### Resumption
 

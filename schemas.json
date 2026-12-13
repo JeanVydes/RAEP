@@ -1188,6 +1188,24 @@
       "description": "Event messages. Each variant owns its exact payload.",
       "oneOf": [
         {
+          "description": "Advance delivery at an undisclosed event without revealing its body or request.",
+          "type": "object",
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/Withheld"
+            },
+            "type": {
+              "type": "string",
+              "const": "event.withheld"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "payload"
+          ]
+        },
+        {
           "description": "Publish execution lifecycle or activity.",
           "type": "object",
           "properties": {
@@ -4399,6 +4417,11 @@
           "const": "2.0"
         }
       ]
+    },
+    "Withheld": {
+      "description": "Empty delivery projection for an event the current recipient may not see.\nPreserves ordering without identifying its kind, resource or execution.\nNot a host observation, a journal entry, or evidence of settlement.",
+      "type": "object",
+      "additionalProperties": false
     }
   }
 }

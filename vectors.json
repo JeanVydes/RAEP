@@ -1131,5 +1131,53 @@
         }
       }
     }
+  },
+  {
+    "id": "withheld-position",
+    "valid": true,
+    "frame": {
+      "header": {
+        "id": "f7",
+        "version": "2.0",
+        "timestamp": 1700000000000,
+        "metadata": {
+          "session": "s1",
+          "position": {
+            "stream": "s",
+            "sequence": 3
+          },
+          "request": null
+        }
+      },
+      "message": {
+        "type": "event.withheld",
+        "payload": {}
+      }
+    }
+  },
+  {
+    "id": "withheld-leaks-detail",
+    "valid": false,
+    "frame": {
+      "header": {
+        "id": "f7",
+        "version": "2.0",
+        "timestamp": 1700000000000,
+        "metadata": {
+          "session": "s1",
+          "position": {
+            "stream": "s",
+            "sequence": 3
+          },
+          "request": null
+        }
+      },
+      "message": {
+        "type": "event.withheld",
+        "payload": {
+          "reason": "private"
+        }
+      }
+    }
   }
 ]

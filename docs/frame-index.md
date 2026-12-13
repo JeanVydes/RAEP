@@ -48,6 +48,7 @@ The mechanism column covers the frame itself. Nested actions still require negot
 | `response.input_received` | streaming_input | Confirm input fragment. |
 | `response.transferred` | content_transfer | Confirm transfer. |
 | `response.rejected` | Core | Reject the correlated request. |
+| `event.withheld` | Core | Advance delivery at an undisclosed event without revealing its body or request. |
 | `event.execution` | Core | Publish execution lifecycle or activity. |
 | `event.message` | Core | Publish visible output incrementally. |
 | `event.tool` | Core | Observe a tool call. |
