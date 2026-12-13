@@ -5,7 +5,8 @@ use std::{collections::BTreeMap, future::Future};
 
 /// An exclusive bidirectional connection. Implementations bound frame bytes,
 /// traversal, waiting time and buffers, reject incompatible wire versions and
-/// close resources on drop. Cancelled I/O invalidates this generation.
+/// close resources on drop. Assume cancellation invalidates the generation
+/// unless using [Client::receive_selectable] on a [CancelSafeRead] carrier.
 pub trait Carrier {
     /// Transport-specific typed failure.
     type Error: std::error::Error + Send + Sync + 'static;
@@ -18,6 +19,18 @@ pub trait Carrier {
         async { Ok(()) }
     }
 }
+
+/// Opt-in contract for carriers whose pending [Carrier::recv] may be dropped.
+///
+/// After cancellation, sending must remain usable and the next read must
+/// continue the same ordered stream without losing or duplicating a frame.
+/// Keep partial decoding, buffered bytes and outstanding read deadlines in
+/// the carrier, not solely in the dropped future. Repeated cancellations
+/// must not silently extend a deadline or abandon an in-progress frame.
+///
+/// This is a behavioral promise, not a Rust memory-safety requirement.
+/// It makes no guarantee about cancelled writes, negotiation or shutdown.
+pub trait CancelSafeRead: Carrier {}
 
 /// Both offers are checked against the server's effective result.
 #[derive(Clone, Debug)]

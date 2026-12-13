@@ -3,6 +3,11 @@ mod interruption;
 use crate::*;
 use raep_types::*;
 
+enum ReadMode {
+    Exclusive,
+    Selectable,
+}
+
 impl<C: Carrier> Client<C> {
     /// Receive one frame and inspect its delivery before processing. The client
     /// stops reading at the confirmation window; an event never settles a request.
@@ -12,19 +17,43 @@ impl<C: Carrier> Client<C> {
     /// Returns transport failures, invalid correlation, stream mismatch,
     /// conflicting duplicates or local backpressure.
     pub async fn receive(&mut self) -> Result<Option<Processed>, NextError<C::Error>> {
+        self.read_frame(ReadMode::Exclusive).await
+    }
+
+    /// Race one read against local work. Dropping this future while pending
+    /// leaves the connection, requests and confirmation window intact. Once
+    /// ready, process the result: dropping a returned frame is not cancellation.
+    /// This never makes a concurrent write or a cancelled send safe.
+    ///
+    /// # Errors
+    /// As for [Self::receive]. EOF, carrier errors and invalid frames still
+    /// require reconnection. Local backpressure occurs before carrier I/O.
+    pub async fn receive_selectable(&mut self) -> Result<Option<Processed>, NextError<C::Error>>
+    where
+        C: CancelSafeRead,
+    {
+        self.read_frame(ReadMode::Selectable).await
+    }
+
+    async fn read_frame(
+        &mut self,
+        mode: ReadMode,
+    ) -> Result<Option<Processed>, NextError<C::Error>> {
         self.ready()?;
         if self.tracker.pending_confirmations() >= self.capacity {
             return Err(ClientError::ConfirmationBackpressure.into());
         }
-        self.state = State::Disconnected;
+        if matches!(mode, ReadMode::Exclusive) {
+            self.state = State::Disconnected;
+        }
         let next = self
             .carrier
             .as_mut()
             .ok_or(ClientError::NotConnected)?
             .recv()
-            .await
-            .map_err(NextError::Carrier)?;
-        let Some(frame) = next else {
+            .await;
+        self.state = State::Disconnected;
+        let Some(frame) = next.map_err(NextError::Carrier)? else {
             self.carrier = None;
             return Ok(None);
         };
