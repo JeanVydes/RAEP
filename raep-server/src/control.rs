@@ -53,6 +53,7 @@ impl ProtocolServer {
         self.prepare_session(&session).await?;
         self.validate_connection(connection, wall_millis()?)?;
         let mut state = session.state();
+        state.require_live_fence(wall_millis()?)?;
         if state
             .attachments
             .mode_for_generation(attachment, connection.principal(), generation)
@@ -147,7 +148,10 @@ impl ProtocolServer {
                 if events.is_empty() && !state.uncertain.is_empty() {
                     return Err(ServerError::Indeterminate);
                 }
-                (events, mode, state.attachments.is_closed())
+                let drained = state.attachments.is_closed()
+                    && state.starting == 0
+                    && state.pending.is_empty();
+                (events, mode, drained)
             };
             if !events.is_empty() {
                 let mut projected = Vec::with_capacity(events.len());
@@ -159,6 +163,7 @@ impl ProtocolServer {
                 }
                 self.validate_connection(connection, wall_millis()?)?;
                 let state = session.state();
+                state.require_live_fence(wall_millis()?)?;
                 let current = state
                     .attachments
                     .mode_for_generation(attachment, connection.principal(), generation)
@@ -199,14 +204,7 @@ impl ProtocolServer {
             self.validate_connection(connection, now_millis)?;
             let (session, generation) = self.find_binding(connection, attachment)?;
             let mut state = session.state();
-            if matches!(
-                &state.persistence,
-                crate::session::PersistenceBinding::ReloadRequired
-                    | crate::session::PersistenceBinding::Unloaded
-            ) || matches!(&state.persistence, crate::session::PersistenceBinding::Owned(lease) if lease.expires_at_millis <= now_millis)
-            {
-                return Err(ServerError::LostOwnership);
-            }
+            state.require_live_fence(now_millis)?;
             if state
                 .attachments
                 .mode_for_generation(attachment, connection.principal(), generation)

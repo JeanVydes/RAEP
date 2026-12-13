@@ -141,6 +141,8 @@ impl Drop for AdmittedOperation {
         if self.starts_execution {
             let mut state = self.session.state();
             state.starting = state.starting.saturating_sub(1);
+            drop(state);
+            self.session.wake();
         }
         if let ReservationOwner::Volatile(reservation) = &mut self.owner {
             if let Some(reservation) = reservation.take() {

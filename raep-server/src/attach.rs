@@ -26,7 +26,7 @@ impl ProtocolServer {
         clock: &RequestClock,
         mut barrier: Option<AdmissionBarrier>,
     ) -> Result<Response, ServerError> {
-        let id = match &request.target {
+        let session = match &request.target {
             SessionTarget::Existing(id) => {
                 if !self
                     .runtime
@@ -36,7 +36,7 @@ impl ProtocolServer {
                 {
                     return Err(ServerError::ResourceUnavailable);
                 }
-                id.clone()
+                self.session(id)?
             }
             SessionTarget::Create(agent) => {
                 if request.after.is_some() || request.access != AttachAccess::AcquireController {
@@ -49,7 +49,6 @@ impl ProtocolServer {
             }
         };
         self.validate_connection(connection, clock.now()?)?;
-        let session = self.session(&id)?;
         self.prepare_session(&session).await?;
         self.validate_connection(connection, clock.now()?)?;
         self.resume_session(&session, connection, clock.now()?)
@@ -71,14 +70,14 @@ impl ProtocolServer {
         agent: &raep_types::AgentId,
         clock: &RequestClock,
         barrier: &mut Option<AdmissionBarrier>,
-    ) -> Result<SessionId, ServerError> {
+    ) -> Result<Arc<Session>, ServerError> {
         let key = OperationKey::new(
             connection.principal().clone(),
             ResourceRef::Agent(agent.clone()),
             request.invocation.clone(),
         );
         let receipt = OperationReceipt::new(&Request::Attach(request.clone()), key)?;
-        let reservation = {
+        let (reservation, slot) = {
             let mut state = self
                 .bootstrap
                 .lock()
@@ -89,18 +88,23 @@ impl ProtocolServer {
                 .checked_sub(self.retention_millis)
                 .ok_or(ServerError::InvalidDurableBinding)?;
             state.expire(expiry);
-            let decision = match state.admit(&receipt.key, &receipt.fingerprint)? {
-                Admission::Indeterminate => {
-                    state.retry_indeterminate(&receipt.key, &receipt.fingerprint)?
-                }
-                other => other,
+            let retry = match state.inspect(&receipt.key, &receipt.fingerprint)? {
+                Some(Admission::Recorded { outcome, .. }) => return self.session(outcome),
+                Some(Admission::InFlight) => return Err(ServerError::OperationInFlight),
+                Some(Admission::Conflict) => return Err(ServerError::IdempotencyConflict),
+                Some(Admission::Indeterminate) => true,
+                None => false,
+                Some(Admission::Reserved(_)) => return Err(ServerError::InvalidDurableBinding),
+            };
+            let slot = self.reserve_created_session()?;
+            let decision = if retry {
+                state.retry_indeterminate(&receipt.key, &receipt.fingerprint)?
+            } else {
+                state.admit(&receipt.key, &receipt.fingerprint)?
             };
             match decision {
-                Admission::Reserved(value) => value,
-                Admission::Recorded { outcome, .. } => return Ok(outcome.clone()),
-                Admission::InFlight => return Err(ServerError::OperationInFlight),
-                Admission::Conflict => return Err(ServerError::IdempotencyConflict),
-                Admission::Indeterminate => return Err(ServerError::Indeterminate),
+                Admission::Reserved(value) => (value, slot),
+                _ => return Err(ServerError::InvalidDurableBinding),
             }
         };
         // A stable create belongs to the runtime even if it outlives this
@@ -115,8 +119,9 @@ impl ProtocolServer {
             receipt.fingerprint,
             connection.capabilities().clone(),
         );
-        let session = self.runtime.sessions().create(&context, agent).await?;
-        pending.complete(session.clone(), clock.now()?)?;
+        let id = self.runtime.sessions().create(&context, agent).await?;
+        let session = slot.materialize(&id)?;
+        pending.complete(id, clock.now()?)?;
         Ok(session)
     }
 

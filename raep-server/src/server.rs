@@ -2,7 +2,7 @@
 //! this owner negotiates connections, admits attachments and runs the protocol.
 
 use std::{
-    collections::{btree_map::Entry, BTreeMap},
+    collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -21,6 +21,8 @@ use crate::{
     ServerError,
 };
 
+mod session_directory;
+
 pub(crate) struct Binding {
     pub(crate) session: Arc<Session>,
     pub(crate) connection: ConnectionId,
@@ -31,6 +33,7 @@ pub(crate) struct Binding {
 pub(crate) struct Directory {
     pub(crate) sessions: BTreeMap<SessionId, Arc<Session>>,
     pub(crate) bindings: BTreeMap<AttachmentId, Binding>,
+    pending_creates: usize,
 }
 
 /// Immutable server composition. The runtime owns agent effects; the server
@@ -224,21 +227,6 @@ impl ProtocolServer {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Allocates protocol state only after the caller proved host access.
-    pub(crate) fn session(&self, id: &SessionId) -> Result<Arc<Session>, crate::ServerError> {
-        let mut directory = self.directory();
-        let at_limit = directory.sessions.len() >= self.config.admission.sessions.get();
-        match directory.sessions.entry(id.clone()) {
-            Entry::Occupied(entry) => Ok(entry.get().clone()),
-            Entry::Vacant(_) if at_limit => Err(crate::ServerError::SessionLimit),
-            Entry::Vacant(entry) => {
-                let session = Session::new(id.clone(), &self.config, self.journal.is_some())?;
-                entry.insert(session.clone());
-                Ok(session)
-            }
-        }
-    }
-
     pub(crate) fn find_binding(
         &self,
         connection: &ConnectionContext,
@@ -260,6 +248,7 @@ impl ProtocolServer {
         connection: &ConnectionContext,
     ) -> Result<Attachment, crate::ServerError> {
         let state = session.state();
+        state.require_live_fence(crate::control::wall_millis()?)?;
         let mode = state
             .attachments
             .mode_for_generation(attachment, connection.principal(), generation)

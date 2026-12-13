@@ -11,15 +11,16 @@ fn cancel_poll(future: impl Future) {
 
 #[test]
 fn failed_and_cancelled_writes_release_live_correlation_without_losing_ambiguity() {
-    for fault in [Fault::Write, Fault::Stall] {
+    for stalled in [false, true] {
+        let fault = if stalled { Fault::Stall } else { Fault::Write };
         let (mut c, s) = connected(2);
         let req = discover();
         let id = req.header.id.clone();
         *s.fault.lock().unwrap() = Some(fault);
-        match fault {
-            Fault::Write => assert!(matches!(run(c.send(req)), Err(SendError::Carrier(_)))),
-            Fault::Stall => cancel_poll(c.send(req)),
-            Fault::Close => unreachable!(),
+        if stalled {
+            cancel_poll(c.send(req));
+        } else {
+            assert!(matches!(run(c.send(req)), Err(SendError::Carrier(_))));
         }
         assert_eq!(c.pending(), 0);
         assert!(matches!(

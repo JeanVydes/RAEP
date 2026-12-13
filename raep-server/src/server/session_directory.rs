@@ -1,0 +1,86 @@
+//! Capacity for tracked protocol sessions is reserved before host creation.
+use super::{Directory, ProtocolServer};
+use crate::{session::Session, ServerError};
+use raep_types::SessionId;
+use std::{collections::btree_map::Entry, sync::Arc};
+
+pub(crate) struct SessionSlot<'a>(&'a ProtocolServer);
+
+impl ProtocolServer {
+    pub(crate) fn reserve_created_session(&self) -> Result<SessionSlot<'_>, ServerError> {
+        let mut directory = self.directory();
+        self.make_room(&mut directory)?;
+        directory.pending_creates = directory.pending_creates.saturating_add(1);
+        Ok(SessionSlot(self))
+    }
+
+    /// Existing sessions share the same budget as in-progress creates.
+    pub(crate) fn session(&self, id: &SessionId) -> Result<Arc<Session>, ServerError> {
+        let mut directory = self.directory();
+        if let Some(session) = directory.sessions.get(id) {
+            return Ok(session.clone());
+        }
+        self.make_room(&mut directory)?;
+        self.install_session(&mut directory, id)
+    }
+
+    fn make_room(&self, directory: &mut Directory) -> Result<(), ServerError> {
+        let used = |directory: &Directory| {
+            directory
+                .sessions
+                .len()
+                .saturating_add(directory.pending_creates)
+        };
+        let limit = self.config.admission.sessions.get();
+        if used(directory) >= limit {
+            // A live volatile stream is not evicted just because nobody is
+            // connected. Only retired, quiescent streams leave this directory.
+            directory.sessions.retain(|_, session| {
+                if Arc::strong_count(session) != 1 {
+                    return true;
+                }
+                let state = session.state();
+                !(state.attachments.is_closed()
+                    && state.attachments.is_empty()
+                    && state.pending.is_empty()
+                    && state.starting == 0)
+            });
+        }
+        if used(directory) >= limit {
+            return Err(ServerError::SessionLimit);
+        }
+        Ok(())
+    }
+
+    fn install_session(
+        &self,
+        directory: &mut Directory,
+        id: &SessionId,
+    ) -> Result<Arc<Session>, ServerError> {
+        match directory.sessions.entry(id.clone()) {
+            Entry::Occupied(entry) => Ok(entry.get().clone()),
+            Entry::Vacant(entry) => {
+                let session = Session::new(id.clone(), &self.config, self.journal.is_some())?;
+                entry.insert(session.clone());
+                Ok(session)
+            }
+        }
+    }
+}
+
+impl SessionSlot<'_> {
+    pub(crate) fn materialize(self, id: &SessionId) -> Result<Arc<Session>, ServerError> {
+        let result = {
+            let mut directory = self.0.directory();
+            self.0.install_session(&mut directory, id)
+        };
+        result
+    }
+}
+
+impl Drop for SessionSlot<'_> {
+    fn drop(&mut self) {
+        let mut directory = self.0.directory();
+        directory.pending_creates = directory.pending_creates.saturating_sub(1);
+    }
+}

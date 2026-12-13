@@ -12,7 +12,7 @@ use tokio::sync::{Notify, Semaphore, SemaphorePermit};
 
 use crate::{
     admission::AdmissionPipeline, attachments::AttachmentSet, config::ServerConfig,
-    delivery::SessionDelivery,
+    delivery::SessionDelivery, ServerError,
 };
 
 /// A faulted durable stream is never treated as a new volatile stream.
@@ -35,6 +35,16 @@ pub(crate) struct SessionState {
     pub(crate) epoch: u64,
     pub(crate) watching: BTreeSet<ExecutionId>,
     pub(crate) uncertain: BTreeSet<ExecutionId>,
+}
+
+impl SessionState {
+    pub(crate) fn require_live_fence(&self, now_millis: i64) -> Result<(), ServerError> {
+        match &self.persistence {
+            PersistenceBinding::Volatile => Ok(()),
+            PersistenceBinding::Owned(lease) if lease.expires_at_millis > now_millis => Ok(()),
+            _ => Err(ServerError::LostOwnership),
+        }
+    }
 }
 
 pub(crate) struct Session {

@@ -92,7 +92,7 @@ impl ProtocolServer {
             .await
             .map_err(|_| ServerError::SessionClosed)?;
         let now_millis = now_millis.max(crate::control::wall_millis()?);
-        match authority {
+        let accepts_effects = match authority {
             AdmissionAuthority::Current {
                 connection,
                 attachment,
@@ -108,19 +108,27 @@ impl ProtocolServer {
                 if controller_required && mode != AttachMode::Controller {
                     return Err(ServerError::NotAuthorizedAttachment);
                 }
-                if !state.attachments.accepts_effects() {
-                    return Err(ServerError::SessionClosed);
-                }
+                state.attachments.accepts_effects()
             }
-            AdmissionAuthority::RecoveredSubmission if self.journal.is_some() => {}
+            AdmissionAuthority::RecoveredSubmission if self.journal.is_some() => {
+                session.state().attachments.accepts_effects()
+            }
             AdmissionAuthority::RecoveredSubmission => {
                 return Err(ServerError::InvalidDurableBinding)
             }
-        }
-        let allow_effect = !starts_execution || {
-            let state = session.state();
-            state.pending.len().saturating_add(state.starting)
-                < self.config().admission.executions_per_session.get()
+        };
+        let allow_effect = accepts_effects
+            && (!starts_execution || {
+                let state = session.state();
+                state.pending.len().saturating_add(state.starting)
+                    < self.config().admission.executions_per_session.get()
+            });
+        let effect_limit = || {
+            if accepts_effects {
+                ServerError::TaskLimit
+            } else {
+                ServerError::SessionClosed
+            }
         };
         let epoch = session.state().epoch;
         let interaction = match &intent {
@@ -161,7 +169,7 @@ impl ProtocolServer {
                     }))
                 }
                 DurableAdmission::InteractionDenied(denial) => Err(denied(denial)),
-                DurableAdmission::EffectLimit => Err(ServerError::TaskLimit),
+                DurableAdmission::EffectLimit => Err(effect_limit()),
                 DurableAdmission::Replayed { outcome } => Ok(AdmissionResult::Replay(*outcome)),
                 DurableAdmission::InFlight => Err(ServerError::OperationInFlight),
                 DurableAdmission::Indeterminate => Err(ServerError::Indeterminate),
@@ -183,9 +191,15 @@ impl ProtocolServer {
                     other => other,
                 }
             } else {
-                match state.admission.inspect(receipt)? {
+                match state.admission.inspect(receipt).map_err(|error| {
+                    if matches!(error, ServerError::TaskLimit) {
+                        effect_limit()
+                    } else {
+                        error
+                    }
+                })? {
                     Decision::Indeterminate { .. } if retry_with_stable_key => {
-                        return Err(ServerError::TaskLimit)
+                        return Err(effect_limit())
                     }
                     other => other,
                 }
