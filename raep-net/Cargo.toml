@@ -23,7 +23,7 @@ raep-server = { path = "../raep-server" }
 raep-conformance = { path = "../raep-conformance" }
 raep-http = { path = "../raep-http" }
 raep-ports = { path = "../raep-ports" }
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["macros", "rt", "net", "time", "sync"] }
 
 [lints]

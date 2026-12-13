@@ -100,3 +100,85 @@ async fn selected_http_resume_preserves_opening_get_and_partial_sse() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn interrupted_ws_read_flushes_ping_and_preserves_abnormal_close() {
+    use axum::extract::ws::{CloseFrame, Message as Ws, WebSocketUpgrade};
+    timeout(Duration::from_secs(5), async {
+        let pong = Arc::new(Notify::new());
+        let close = Arc::new(Notify::new());
+        let handler = {
+            let pong = pong.clone();
+            let close = close.clone();
+            move |upgrade: WebSocketUpgrade| async move {
+                upgrade
+                    .protocols(["raep.v2"])
+                    .on_upgrade(move |mut socket| async move {
+                        let body = bytes::Bytes::from_static(b"probe");
+                        socket.send(Ws::Ping(body.clone())).await.unwrap();
+                        assert!(
+                            matches!(socket.recv().await,Some(Ok(Ws::Pong(data))) if data == body)
+                        );
+                        pong.notify_one();
+                        close.notified().await;
+                        socket
+                            .send(Ws::Close(Some(CloseFrame {
+                                code: 4001,
+                                reason: "expired".into(),
+                            })))
+                            .await
+                            .unwrap();
+                        let _ = socket.recv().await;
+                    })
+            }
+        };
+        let app = axum::Router::new().route("/raep/v2/ws", axum::routing::get(handler));
+        let (origin, _tasks) = serve(app).await;
+        let mut raw = Endpoint::new(&origin, "alice")
+            .unwrap()
+            .websocket()
+            .await
+            .unwrap();
+        tokio::select! {
+            _ = pong.notified() => {},
+            result = raw.recv() => panic!("unexpected read before close: {result:?}"),
+        }
+        close.notify_one();
+        assert!(matches!(raw.recv().await, Err(NetworkError::Interrupted)));
+        assert!(matches!(raw.recv().await, Err(NetworkError::Closed)));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_pending_http_write_still_poisons_the_generation() {
+    let (origin, _, _tasks) = host().await;
+    let mut raw = Endpoint::new(&origin, "alice")
+        .unwrap()
+        .http_sse()
+        .await
+        .unwrap();
+    raw.recv().await.unwrap().unwrap();
+    raw.send(Frame::Control(Envelope::new(
+        FrameId::generate(),
+        0,
+        (),
+        Control::Negotiate(offer()),
+    )))
+    .await
+    .unwrap();
+    raw.recv().await.unwrap().unwrap();
+    let request = frame(Request::Attach(attach(SessionTarget::Create(
+        AgentId::new("demo").unwrap(),
+    ))));
+    // Poll exactly once. The loopback server cannot have returned a response
+    // in this poll on the single-threaded test executor.
+    tokio::select! {
+        biased;
+        result = raw.send(Frame::Request(request)) => panic!("unexpected ready write: {result:?}"),
+        () = std::future::ready(()) => {},
+    }
+    assert!(matches!(raw.recv().await, Err(NetworkError::Closed)));
+    raw.shutdown().await.unwrap();
+}
