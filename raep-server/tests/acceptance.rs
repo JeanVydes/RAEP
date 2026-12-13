@@ -218,7 +218,7 @@ fn a_slow_host_effect_does_not_block_an_independent_session() {
             .attach("fast", AttachAccess::AcquireController)
             .await
             .unwrap();
-        let (first, ()) = futures_util::future::join(f.dispatch(submit(&blocked)), async {
+        let (first, ()) = tokio::join!(f.dispatch(submit(&blocked)), async {
             f.host.entered.notified().await;
             assert!(matches!(
                 f.dispatch(submit(&fast)).await,
