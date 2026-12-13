@@ -100,6 +100,13 @@ def extensions(peer):
     result = observed(peer, execution, "operation_result")
     assert result == {"contract": counter, "output": {"characters": 4}}, result
     lifecycle(peer, execution, "settled", "completed")
+    assert invoke("count", counter, {"text": "café"}) == {"started": execution}
+    conflict = peer.request("invoke", {
+        "attachment": peer.binding["attachment"], "invocation": "count",
+        "resource": {"session": peer.binding["session"]},
+        "contract": counter, "input": {"text": "changed"},
+    }, "rejected")
+    assert conflict["code"] == {"standard": "conflict"}, conflict
 
 
 def exercise(connect, peer_class, url, token):
@@ -141,6 +148,11 @@ def exercise(connect, peer_class, url, token):
         assert peer.binding["high_water"] == after["sequence"] + 1
         assert lifecycle(peer, second, "settled", "cancelled") == terminal
         peer.ack()
+        stale = peer.request("submit", {
+            "attachment": old_attachment, "invocation": "stale",
+            "message": {"id": "stale-input", "content": [{"text": "not admitted"}]},
+        }, "rejected")
+        assert stale["code"] == {"standard": "forbidden"}, stale
         # An ACK is a control message, not an invocation or a completion.
         # Discovery acts as a barrier against extra events or unsolicited replies.
         discovery(peer)

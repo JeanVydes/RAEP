@@ -83,12 +83,11 @@ impl Session {
                 if entry.operation.as_ref().is_some_and(|key| *key != run.key) {
                     return Err(integrity("admission key mismatch"));
                 }
-                if let Some(cursor) = &entry.cursor {
-                    if run.cursor.as_ref() == Some(cursor) {
-                        return Err(integrity("host cursor already applied"));
-                    }
-                    run.cursor = Some(cursor.clone())
-                }
+                let cursor = entry
+                    .cursor
+                    .as_ref()
+                    .ok_or_else(|| integrity("missing host cursor"))?;
+                run.advance(&entry.envelope.message, cursor)?;
                 if entry.envelope.message.is_terminal() {
                     self.executions.remove(id);
                 }
@@ -205,6 +204,7 @@ impl Session {
                 execution_id: id.clone(),
                 key: key.clone(),
                 cursor: None,
+                output_cursor: None,
                 contract,
             };
             if self.executions.insert(id, run).is_some() {
