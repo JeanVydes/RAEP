@@ -260,6 +260,20 @@ pub fn run_storage_conformance<'a>(
             format!("ordinary retry reopened an indeterminate operation: {no_retry:?}"),
         )?;
         stable_request.retry_with_stable_key = true;
+        let divergent = OperationReservation {
+            fingerprint: Fingerprint::new("stable-command-other")
+                .map_err(|error| failure("stable-key conflict fingerprint", error))?,
+            ..stable_request.clone()
+        };
+        let conflict = journal
+            .reserve_operation(&divergent, token)
+            .await
+            .map_err(|error| failure("stable-key recovery conflict", error))?;
+        expect(
+            conflict == DurableAdmission::Conflict,
+            "stable-key recovery conflict",
+            format!("an altered request reclaimed an indeterminate key: {conflict:?}"),
+        )?;
         let stable_retry = journal
             .reserve_operation(&stable_request, token)
             .await
@@ -268,6 +282,15 @@ pub fn run_storage_conformance<'a>(
             stable_retry == DurableAdmission::Reserved,
             "stable-key recovery reservation",
             format!("the exact stable-key retry was not reserved: {stable_retry:?}"),
+        )?;
+        let racing_retry = journal
+            .reserve_operation(&stable_request, token)
+            .await
+            .map_err(|error| failure("exclusive stable-key recovery", error))?;
+        expect(
+            racing_retry == DurableAdmission::InFlight,
+            "exclusive stable-key recovery",
+            format!("a second caller reclaimed live work: {racing_retry:?}"),
         )?;
         let stable_outcome = json!({"closed": true});
         journal

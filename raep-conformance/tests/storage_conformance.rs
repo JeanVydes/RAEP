@@ -12,3 +12,21 @@ fn reference_port_satisfies_observable_durable_journal_contract() {
     block_on(run_storage_conformance(&journal, "memory-reference"))
         .expect("reference implementation satisfies the reusable suite");
 }
+
+mod support;
+
+#[test]
+fn file_fixture_satisfies_the_same_journal_contract_across_snapshot_reopens() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../target")
+        .join(format!("journal-conformance-{}", std::process::id()));
+    std::fs::create_dir_all(directory.parent().unwrap()).unwrap();
+    std::fs::create_dir(&directory).unwrap();
+    let path = directory.join("snapshot.json");
+    let journal = support::DurableFixture::open(&path).unwrap();
+    let result = block_on(run_storage_conformance(&journal, "file-fixture"));
+    drop(journal);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(directory).unwrap();
+    result.expect("file fixture satisfies the reusable suite");
+}

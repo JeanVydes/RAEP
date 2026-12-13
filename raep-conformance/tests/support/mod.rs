@@ -125,39 +125,42 @@ enum StoredOperationState {
 #[derive(Debug)]
 pub struct DurableFixture {
     path: PathBuf,
-    state: Mutex<Snapshot>,
+    transaction: Mutex<()>,
 }
 
 impl DurableFixture {
     /// Opens an existing fixture snapshot or creates an empty one.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DurableStorageError> {
         let path = path.as_ref().to_path_buf();
-        let state = if path.exists() {
-            let bytes = std::fs::read(&path).map_err(backend)?;
-            serde_json::from_slice(&bytes).map_err(backend)?
-        } else {
-            Snapshot::default()
-        };
-        Ok(Self {
+        let fixture = Self {
             path,
-            state: Mutex::new(state),
-        })
+            transaction: Mutex::new(()),
+        };
+        fixture.load()?;
+        Ok(fixture)
+    }
+
+    // The snapshot is the only authority. Reopen on each transaction so a
+    // cached value cannot hide a missing or malformed persisted field.
+    fn load(&self) -> Result<Snapshot, DurableStorageError> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(backend),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Snapshot::default()),
+            Err(error) => Err(backend(error)),
+        }
     }
 
     fn update<T>(
         &self,
         update: impl FnOnce(&mut Snapshot) -> Result<T, DurableStorageError>,
     ) -> Result<T, DurableStorageError> {
-        let mut state = self
-            .state
+        let _transaction = self
+            .transaction
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let before = state.clone();
+        let mut state = self.load()?;
         let result = update(&mut state)?;
-        if let Err(error) = self.persist(&state) {
-            *state = before;
-            return Err(error);
-        }
+        self.persist(&state)?;
         Ok(result)
     }
 
@@ -208,26 +211,6 @@ fn fence(state: &Snapshot, resource: &str, token: u64) -> Result<(), DurableStor
 
 fn key_matches(key: &str, resource: &str) -> bool {
     serde_json::from_str::<StoredKey>(key).is_ok_and(|key| key.resource == resource)
-}
-
-fn current_admission(
-    state: &Snapshot,
-    key: &StoredKey,
-    fingerprint: &Fingerprint,
-) -> Result<Option<DurableAdmission>, DurableStorageError> {
-    let Some(record) = state.operations.get(&key.id()) else {
-        return Ok(None);
-    };
-    if record.fingerprint != fingerprint.as_str() {
-        return Ok(Some(DurableAdmission::Conflict));
-    }
-    Ok(Some(match &record.state {
-        StoredOperationState::InFlight => DurableAdmission::InFlight,
-        StoredOperationState::Indeterminate => DurableAdmission::Indeterminate,
-        StoredOperationState::Terminal(outcome) => DurableAdmission::Replayed {
-            outcome: outcome.clone(),
-        },
-    }))
 }
 
 fn expire_operations(
@@ -507,10 +490,11 @@ impl DurableSessionJournal for DurableFixture {
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<raep_ports::PendingWork, DurableStorageError>> {
         Box::pin(async move {
-            let state = self
-                .state
+            let _transaction = self
+                .transaction
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = self.load()?;
             fence(&state, session, fencing_token)?;
             let executions = state
                 .pending_executions
@@ -658,8 +642,23 @@ impl DurableSessionJournal for DurableFixture {
                     reservation.now_millis,
                     reservation.retention_millis,
                 )?;
-                if let Some(result) = current_admission(state, &stored_key, fingerprint)? {
-                    return Ok(result);
+                if let Some(record) = state.operations.get_mut(&stored_id) {
+                    if record.fingerprint != fingerprint.as_str() {
+                        return Ok(DurableAdmission::Conflict);
+                    }
+                    return Ok(match &record.state {
+                        StoredOperationState::InFlight => DurableAdmission::InFlight,
+                        StoredOperationState::Indeterminate
+                            if reservation.retry_with_stable_key =>
+                        {
+                            record.state = StoredOperationState::InFlight;
+                            DurableAdmission::Reserved
+                        }
+                        StoredOperationState::Indeterminate => DurableAdmission::Indeterminate,
+                        StoredOperationState::Terminal(outcome) => DurableAdmission::Replayed {
+                            outcome: outcome.clone(),
+                        },
+                    });
                 }
                 if state
                     .operations
