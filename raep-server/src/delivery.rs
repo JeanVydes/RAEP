@@ -10,6 +10,7 @@ use raep_types::{
     ProtocolError, ReplayGap, Sequence, SessionId, StandardErrorCode as Code, StreamId,
     StreamPosition,
 };
+mod publication;
 
 #[derive(Debug, Clone)]
 struct Retained {
@@ -94,68 +95,6 @@ impl SessionDelivery {
     pub fn oldest_retained(&self) -> Option<u64> {
         self.replay.first_sequence()
     }
-    /// Prepares a candidate without advancing any counter. A failed append
-    /// cannot burn a number or leave a hole. Ambiguous writes require recovery.
-    pub fn prepare(
-        &self,
-        event: Event,
-        request: Option<FrameId>,
-        timestamp: i64,
-    ) -> Result<Envelope<Event>, DeliveryError> {
-        let sequence = self
-            .high_water()
-            .checked_add(1)
-            .and_then(Sequence::new)
-            .ok_or(DeliveryError::SequenceExhausted)?;
-        let position = StreamPosition {
-            stream: self.stream.clone(),
-            sequence,
-        };
-        let metadata = EventPosition {
-            session: self.session.clone(),
-            position,
-            request,
-        };
-        let envelope = Envelope::new(FrameId::generate(), timestamp, metadata, event);
-        self.check_size(&envelope)?;
-        Ok(envelope)
-    }
-    fn check_size(&self, event: &Envelope<Event>) -> Result<usize, DeliveryError> {
-        crate::encoded_size(event, self.frame_bytes).ok_or(DeliveryError::FrameLimit {
-            sequence: event.header.metadata.position.sequence.get(),
-            limit: self.frame_bytes,
-        })
-    }
-    fn retained(&self, event: Envelope<Event>) -> Result<(u64, Retained), DeliveryError> {
-        let meta = &event.header.metadata;
-        if meta.session != self.session || meta.position.stream != self.stream {
-            return Err(DeliveryError::WrongStream);
-        }
-        let bytes = self.check_size(&event)?;
-        Ok((meta.position.sequence.get(), Retained { bytes, event }))
-    }
-    /// Publishes the already committed next event.
-    pub fn publish(&mut self, event: Envelope<Event>) -> Result<(), DeliveryError> {
-        let (sequence, item) = self.retained(event)?;
-        self.replay.append(sequence, item)
-    }
-    /// Restores one item of a contiguous durable suffix without resequencing it.
-    pub fn restore(&mut self, event: Envelope<Event>) -> Result<(), DeliveryError> {
-        let (sequence, item) = self.retained(event)?;
-        self.replay.restore(sequence, item)
-    }
-    /// Reject a partial snapshot before exposing any restored events.
-    pub fn finish_restore(&self) -> Result<(), DeliveryError> {
-        if self
-            .replay
-            .last_sequence()
-            .is_some_and(|last| last != self.high_water())
-        {
-            return Err(DeliveryError::IncompleteRecovery);
-        }
-        Ok(())
-    }
-
     fn checked_position(&self, position: &StreamPosition) -> Result<u64, ProtocolError> {
         if position.stream != self.stream {
             return Err(failure(

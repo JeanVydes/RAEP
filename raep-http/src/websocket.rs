@@ -27,7 +27,8 @@ use tokio::{
 };
 
 const WRITE_DEADLINE: Duration = Duration::from_secs(5);
-const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
+mod upgrade;
+pub use upgrade::upgrade;
 const REQUEST_SLOTS: usize = 16;
 const CONTROL_RESERVE: usize = 4;
 
@@ -36,34 +37,6 @@ type BatchResult = (
     tokio::time::Instant,
     Result<Vec<Envelope<Event>>, ProtocolError>,
 );
-
-/// Validates the subprotocol and authenticates before accepting a physical socket.
-pub async fn upgrade<A, U>(
-    State(state): State<Shared<A, U>>,
-    headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
-) -> Response
-where
-    A: Authorizer + Send + Sync + 'static,
-    U: Authenticator + Send + Sync + 'static,
-{
-    if !upgrade
-        .requested_protocols()
-        .any(|p| p.as_bytes() == WEBSOCKET_PROTOCOL.as_bytes())
-    {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let identity = match state.authenticate(&headers).await {
-        Ok(v) => v,
-        Err(e) => return error(e),
-    };
-    upgrade
-        .protocols([WEBSOCKET_PROTOCOL])
-        .max_frame_size(state.frame_bytes)
-        .max_message_size(state.frame_bytes)
-        .on_upgrade(move |socket| connection(state, socket, identity))
-        .into_response()
-}
 
 async fn write(socket: &mut WebSocket, message: Message) -> Result<(), ()> {
     timeout(WRITE_DEADLINE, socket.send(message))
@@ -85,48 +58,6 @@ async fn receive<A, U>(state: &Shared<A, U>, socket: &mut WebSocket) -> Result<F
             Message::Close(_) | Message::Binary(_) => return Err(()),
         }
     }
-}
-
-async fn connection<A, U>(state: Shared<A, U>, mut socket: WebSocket, identity: Authentication)
-where
-    A: Authorizer + Send + Sync + 'static,
-    U: Authenticator + Send + Sync + 'static,
-{
-    if send(
-        &state,
-        &mut socket,
-        &Frame::Control(state.server.hello(now())),
-    )
-    .await
-    .is_err()
-    {
-        return;
-    }
-    let Ok(Ok(Frame::Control(frame))) =
-        timeout(HANDSHAKE_DEADLINE, receive(&state, &mut socket)).await
-    else {
-        return;
-    };
-    let id = frame.header.id.clone();
-    let (context, welcome) = match state.negotiate(identity, frame) {
-        Ok(result) => result,
-        Err(e) => {
-            let _ = send(&state, &mut socket, &reject(id, e)).await;
-            return;
-        }
-    };
-    let mut owner = Owner {
-        state,
-        context,
-        readers: BTreeMap::new(),
-        events: JoinSet::new(),
-        commands: JoinSet::new(),
-        tail: None,
-    };
-    if send(&owner.state, &mut socket, &welcome).await.is_err() {
-        return;
-    }
-    let _ = owner.drive(&mut socket).await;
 }
 
 struct Stream<A, U> {
@@ -348,7 +279,9 @@ where
             if pulled.elapsed() >= Duration::from_secs(1) {
                 break;
             }
-            self.context.check_live(now()).map_err(|_| ())?;
+            if self.context.check_live(now()).is_err() {
+                return Ok(());
+            }
             self.state
                 .server
                 .attachment(&self.context, &id)
