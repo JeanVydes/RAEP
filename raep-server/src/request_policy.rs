@@ -140,3 +140,10 @@ pub(crate) fn authority<'a>(
         ),
     })
 }
+
+pub(crate) fn is_query_only(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Discover(_) | Request::Resource(_) | Request::Presentation(_)
+    )
+}

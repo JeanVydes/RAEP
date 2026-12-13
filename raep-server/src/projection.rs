@@ -41,14 +41,19 @@ impl ProtocolServer {
                 }
             }
             Event::Interaction(observed) => {
-                if !matches!(&observed.value,
-                    InteractionEvent::Opened(opened) if matches!(&opened.request, InteractionRequest::ClientTool(_)))
-                {
+                let InteractionEvent::Opened(opened) = &observed.value else {
                     return Ok(event);
-                }
-                if *mode != AttachMode::Controller
-                    || !support.contains(StandardCapability::ClientTools)
-                {
+                };
+                let supported = match &opened.request {
+                    InteractionRequest::ClientTool(_) => {
+                        support.contains(StandardCapability::ClientTools)
+                    }
+                    InteractionRequest::Extension(extension) => {
+                        support.contains_extension(&extension.name)
+                    }
+                    InteractionRequest::Approval(_) | InteractionRequest::Input(_) => true,
+                };
+                if *mode != AttachMode::Controller || !supported {
                     return Ok(event.withheld());
                 }
                 ScopeCheck {
@@ -67,12 +72,24 @@ impl ProtocolServer {
                     operation: None,
                 }
             }
+            Event::OperationResult(result) => {
+                let Some(contract) = self.runtime.operations().get(&result.value.contract) else {
+                    return Ok(event.withheld());
+                };
+                if !contract.requires.is_subset(support) {
+                    return Ok(event.withheld());
+                }
+                ScopeCheck {
+                    scope: Scope::Standard(StandardScope::Observe),
+                    resource: ResourceRef::Execution(result.execution.clone()),
+                    operation: Some(result.value.contract.clone()),
+                }
+            }
             Event::Execution(_)
             | Event::Message(_)
             | Event::Tool(_)
             | Event::Reasoning(_)
             | Event::Usage(_)
-            | Event::OperationResult(_)
             | Event::Withheld(_) => return Ok(event),
         };
         match self.authorize(authorizer, connection, &check).await {

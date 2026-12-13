@@ -92,10 +92,7 @@ impl ProtocolServer {
         now_millis: i64,
         barrier: Option<AdmissionBarrier>,
     ) -> Envelope<Response> {
-        let read = matches!(
-            &frame.message,
-            Request::Discover(_) | Request::Resource(_) | Request::Presentation(_)
-        );
+        let read = crate::request_policy::is_query_only(&frame.message);
         let reply = ReplyLimit {
             request: frame.header.id,
             bytes: usize::try_from(self.config().connection.frame_bytes.get())
