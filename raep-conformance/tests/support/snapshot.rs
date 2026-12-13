@@ -41,7 +41,7 @@ struct Operation {
     key: OperationKey,
     fingerprint: Fingerprint,
     state: Status,
-    input: Option<raep_types::Message>,
+    input: Option<(raep_types::Message, raep_types::CapabilitySet)>,
     contract: Option<raep_types::OperationContractId>,
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -130,7 +130,9 @@ impl Session {
             return Err(DurableStorageError::Capacity { max: 4096 });
         }
         let (input, contract) = match &r.intent {
-            OperationIntent::Submission { input } => (Some(input.as_ref().clone()), None),
+            OperationIntent::Submission { input, negotiated } => {
+                (Some((input.as_ref().clone(), negotiated.clone())), None)
+            }
             OperationIntent::Command => (None, None),
             OperationIntent::Invocation { contract } => (None, Some(contract.clone())),
         };
@@ -221,7 +223,7 @@ impl Session {
         }
         let mut submissions = vec![];
         for op in &self.operations {
-            if let Some(input) = &op.input {
+            if let Some((input, negotiated)) = &op.input {
                 if submissions.len() >= max {
                     return Err(DurableStorageError::RecoveryLimit { max });
                 }
@@ -229,6 +231,7 @@ impl Session {
                     key: op.key.clone(),
                     fingerprint: op.fingerprint.clone(),
                     input: input.clone(),
+                    negotiated: negotiated.clone(),
                 });
             }
         }

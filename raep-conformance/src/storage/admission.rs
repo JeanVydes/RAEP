@@ -57,8 +57,10 @@ impl Suite<'_> {
             content: Content::new(vec![ContentPart::Text("conformance input".into())])
                 .map_err(|e| failure("submitted content", e))?,
         };
+        let negotiated: CapabilitySet = [StandardCapability::ClientTools].into_iter().collect();
         let r = self.reservation(OperationIntent::Submission {
             input: Box::new(input.clone()),
+            negotiated: negotiated.clone(),
         });
         self.require(
             &r,
@@ -86,9 +88,9 @@ impl Suite<'_> {
         self.isolation(&r).await?;
         let recovered = self.recover(4).await?;
         expect(
-            matches!(recovered.pending_submissions.as_slice(), [entry] if entry.key==r.key && entry.input==input && entry.fingerprint==r.fingerprint),
+            matches!(recovered.pending_submissions.as_slice(), [entry] if entry.key==r.key && entry.input==input && entry.negotiated==negotiated && entry.fingerprint==r.fingerprint),
             "prepared operation recovery",
-            "wrong input, fingerprint, or key",
+            "wrong input, negotiated mechanisms, fingerprint, or key",
         )?;
         self.require(
             &r,
