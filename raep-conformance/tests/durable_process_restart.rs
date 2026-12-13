@@ -7,6 +7,8 @@ mod host;
 #[path = "durable_process_restart/peer.rs"]
 mod peer;
 mod support;
+#[path = "durable_process_restart/tool.rs"]
+mod tool;
 
 use host::Host;
 use peer::Peer;
@@ -31,6 +33,9 @@ enum Stage {
     Running,
     Recover,
     Resume,
+    ToolOpen,
+    ToolApplied,
+    ToolFinish,
 }
 
 fn session() -> SessionId {
@@ -147,6 +152,9 @@ async fn child(root: &Path, stage: Stage) {
         }
         Stage::Recover => recover(root, &host, peer).await,
         Stage::Resume => resume(root, peer).await,
+        Stage::ToolOpen | Stage::ToolApplied | Stage::ToolFinish => {
+            tool::drive(root, &host, peer, stage).await
+        }
     }
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
@@ -180,7 +188,9 @@ fn run(root: &Path, stage: Stage) {
             87
         }
         Stage::Running => 88,
-        Stage::Recover | Stage::Resume => 0,
+        Stage::ToolOpen => 89,
+        Stage::ToolApplied => 90,
+        Stage::Recover | Stage::Resume | Stage::ToolFinish => 0,
     };
     let output = command.output().expect("launch independent test process");
     assert_eq!(
@@ -209,46 +219,9 @@ fn wait_for_fence(root: &Path) {
     }
 }
 
-// Inspect without acquiring ownership: recovering here would itself change
-// operation states and could hide a broken server recovery path.
-fn verify_disk(root: &Path, stage: Stage) {
-    let (high, work) = store(root).inspect(session().as_str()).unwrap();
-    match stage {
-        Stage::Reserved | Stage::Applied => {
-            assert_eq!(high, 0);
-            assert!(work.executions.is_empty());
-            let [pending] = work.submissions.as_slice() else {
-                panic!("lost reservation")
-            };
-            assert_eq!(pending.negotiated, host::initial_offer());
-            assert_eq!(pending.input, input("survive process termination"));
-            assert_eq!(pending.key.invocation().as_str(), "stable-submit");
-        }
-        Stage::Committed | Stage::Running => {
-            assert!(work.submissions.is_empty());
-            let [run] = work.executions.as_slice() else {
-                panic!("lost pending execution")
-            };
-            assert_eq!(run.execution_id, execution());
-            assert_eq!(run.key.invocation().as_str(), "stable-submit");
-            let cursor = run
-                .cursor
-                .as_ref()
-                .map(raep_ports::ObservationCursor::as_str);
-            if stage == Stage::Running {
-                assert_eq!(run.last_lifecycle, Some(ExecutionLifecycle::Active));
-                assert_eq!((high, cursor), (1, Some("host:running")));
-            } else {
-                assert!(run.last_lifecycle.is_none());
-                assert_eq!((high, cursor), (0, None));
-            }
-        }
-        Stage::Recover | Stage::Resume => {
-            assert_eq!(high, 2);
-            assert!(work.submissions.is_empty() && work.executions.is_empty());
-        }
-    }
-}
+#[path = "durable_process_restart/disk.rs"]
+mod disk;
+use disk::verify_disk;
 
 fn restart(stage: Stage) {
     let root = std::env::temp_dir().join(format!("raep-restart-{}", FrameId::generate().as_str()));
@@ -270,7 +243,11 @@ fn restart(stage: Stage) {
     let attempts = match stage {
         Stage::Reserved | Stage::Applied => 2,
         Stage::Committed | Stage::Running => 1,
-        Stage::Recover | Stage::Resume => panic!("not a crash point"),
+        Stage::ToolOpen
+        | Stage::ToolApplied
+        | Stage::ToolFinish
+        | Stage::Recover
+        | Stage::Resume => panic!("not a crash point"),
     };
     assert_eq!(fs::read(root.join("submit-calls")).unwrap().len(), attempts);
     assert_eq!(fs::read(root.join("cancel-calls")).unwrap(), b"+");

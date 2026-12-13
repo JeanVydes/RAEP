@@ -62,7 +62,7 @@ async fn negotiate(address: SocketAddr, stage: Stage) -> Socket {
     let offered = if stage == Stage::Recover {
         CapabilitySet::new()
     } else {
-        host::initial_offer()
+        host::initial_offer(stage)
     };
     send(
         &mut socket,
@@ -125,7 +125,7 @@ impl Peer {
         Self { socket, binding }
     }
 
-    async fn request(&mut self, request: Request) -> FrameId {
+    pub(super) async fn request(&mut self, request: Request) -> FrameId {
         let id = FrameId::generate();
         send(
             &mut self.socket,
@@ -172,6 +172,9 @@ impl Peer {
         event
     }
 
+    pub(super) async fn reply(&mut self, id: &FrameId) -> Response {
+        correlated(receive(&mut self.socket).await, id)
+    }
     pub(super) async fn cancel(&mut self) {
         let id = self
             .request(Request::Cancel(CancelRequest {

@@ -25,14 +25,17 @@ struct Effect {
 }
 
 pub(super) struct Host {
-    root: PathBuf,
-    stage: Stage,
+    pub(super) root: PathBuf,
+    pub(super) stage: Stage,
     pub(super) finish: Notify,
 }
 
-pub(super) fn initial_offer() -> CapabilitySet {
+pub(super) fn initial_offer(stage: Stage) -> CapabilitySet {
     let mut set = CapabilitySet::new();
     set.insert(StandardCapability::DurableRecovery);
+    if stage.is_tool() {
+        set.insert(StandardCapability::ClientTools);
+    }
     set
 }
 
@@ -46,7 +49,7 @@ impl Host {
     }
 
     pub(super) fn binding(self: &Arc<Self>) -> RuntimeBinding {
-        RuntimeBinding::new(
+        let binding = RuntimeBinding::new(
             self.clone(),
             self.clone(),
             self.clone(),
@@ -54,10 +57,15 @@ impl Host {
             self.clone(),
             self.clone(),
             OperationRegistry::new(1, 4096, 4096),
-        )
+        );
+        if self.stage.is_tool() {
+            binding.with_client_tools(self.clone())
+        } else {
+            binding
+        }
     }
 
-    fn record(&self, name: &str) {
+    pub(super) fn record(&self, name: &str) {
         let mut file = OpenOptions::new()
             .append(true)
             .create(true)
@@ -96,7 +104,7 @@ impl ExecutionControl for Host {
         Box::pin(async move {
             self.record("submit-calls");
             // An attaching peer is not the author of a retained submission.
-            assert_eq!(ctx.negotiated(), &initial_offer());
+            assert_eq!(ctx.negotiated(), &initial_offer(self.stage));
             assert_eq!(target, &session());
             assert_eq!(message, input("survive process termination"));
             assert_eq!(ctx.key().resource(), &ResourceRef::Session(session()));
@@ -142,6 +150,9 @@ impl ExecutionObservationPort for Host {
         Box::pin(async move {
             assert_eq!(id, &execution());
             assert!(self.root.join("host-effect").is_file());
+            if let (true, Some(cursor)) = (self.stage.is_tool(), after) {
+                return super::tool::next(self, cursor.as_str()).await;
+            }
             let (cursor, lifecycle) = match after.map(ObservationCursor::as_str) {
                 None => {
                     self.record("read-active");
