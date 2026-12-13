@@ -170,7 +170,6 @@ impl ConnectionRegistry {
     ) -> Result<(), ConnectionError> {
         context.check_live(now_millis)?;
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries.retain(|_, entry| entry.check_live(now_millis).is_ok());
         if entries.len() >= self.limit.get() {
             return Err(ConnectionError::Capacity);
         }
@@ -198,6 +197,32 @@ impl ConnectionRegistry {
             .ok_or(ConnectionError::Unknown)?;
         candidate.verify(authentication, now_millis)?;
         Ok(candidate)
+    }
+
+    pub(crate) fn validate_context(
+        &self,
+        candidate: &ConnectionContext,
+        now_millis: i64,
+    ) -> Result<(), ConnectionError> {
+        candidate.check_live(now_millis)?;
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let registered = entries
+            .get(candidate.id())
+            .ok_or(ConnectionError::Unknown)?;
+        if !Arc::ptr_eq(&candidate.revoked, &registered.revoked) {
+            return Err(ConnectionError::Unknown);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn expired(&self, now_millis: i64) -> Vec<ConnectionId> {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, entry)| entry.check_live(now_millis).is_err())
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     pub(crate) fn release_connection(&self, id: &ConnectionId) {

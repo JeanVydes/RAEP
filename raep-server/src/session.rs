@@ -2,17 +2,17 @@
 //! owns attachment authority, admission receipts and delivery sequence.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use raep_ports::{OwnershipLease, PendingExecution, PendingSubmission};
-use raep_types::{ExecutionId, SessionId, StreamId};
+use raep_types::{ExecutionId, ExecutionLifecycle, InteractionId, SessionId, StreamId};
 use tokio::sync::{Notify, Semaphore, SemaphorePermit};
 
 use crate::{
     admission::AdmissionPipeline, attachments::AttachmentSet, config::ServerConfig,
-    delivery::SessionDelivery,
+    delivery::SessionDelivery, interactions::Challenge,
 };
 
 /// A faulted durable stream is never treated as a new volatile stream.
@@ -30,6 +30,10 @@ pub(crate) struct SessionState {
     pub(crate) persistence: PersistenceBinding,
     pub(crate) pending: BTreeMap<ExecutionId, PendingExecution>,
     pub(crate) submissions: Vec<PendingSubmission>,
+    pub(crate) interactions: BTreeMap<InteractionId, Challenge>,
+    pub(crate) lifecycle: BTreeMap<ExecutionId, ExecutionLifecycle>,
+    pub(crate) watching: BTreeSet<ExecutionId>,
+    pub(crate) uncertain: BTreeSet<ExecutionId>,
 }
 
 pub(crate) struct Session {
@@ -60,6 +64,10 @@ impl Session {
                 },
                 pending: BTreeMap::new(),
                 submissions: Vec::new(),
+                interactions: BTreeMap::new(),
+                lifecycle: BTreeMap::new(),
+                watching: BTreeSet::new(),
+                uncertain: BTreeSet::new(),
             }),
             delivery_lane: Semaphore::new(1),
             ready: Notify::new(),

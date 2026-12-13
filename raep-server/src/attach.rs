@@ -1,0 +1,225 @@
+//! Authorized creation and binding of logical session attachments.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use raep_core::{Admission, IdempotencyRegistry, OperationKey, Reservation};
+use raep_ports::InvocationContext;
+use raep_types::{
+    AttachAccess, AttachRequest, Attachment, AttachmentId, Request, ResourceRef, Response,
+    SessionId, SessionTarget,
+};
+
+use crate::{
+    admission::OperationReceipt,
+    connection::ConnectionContext,
+    dispatch::{release, AdmissionBarrier, RequestClock},
+    server::{Binding, ProtocolServer},
+    session::Session,
+    ServerError,
+};
+
+impl ProtocolServer {
+    pub(crate) async fn attach_request(
+        &self,
+        connection: &ConnectionContext,
+        request: AttachRequest,
+        clock: &RequestClock,
+        mut barrier: Option<AdmissionBarrier>,
+    ) -> Result<Response, ServerError> {
+        let id = match &request.target {
+            SessionTarget::Existing(id) => {
+                if !self
+                    .runtime
+                    .sessions()
+                    .exists(connection.principal(), id)
+                    .await?
+                {
+                    return Err(ServerError::ResourceUnavailable);
+                }
+                id.clone()
+            }
+            SessionTarget::Create(agent) => {
+                if request.after.is_some() || request.access != AttachAccess::AcquireController {
+                    return Err(ServerError::InvalidFrame(
+                        "invalid initial session attachment".into(),
+                    ));
+                }
+                self.create_session(connection, &request, agent, clock, &mut barrier)
+                    .await?
+            }
+        };
+        self.validate_connection(connection, clock.now()?)?;
+        let session = self.session(&id)?;
+        self.prepare_session(&session).await?;
+        self.validate_connection(connection, clock.now()?)?;
+        let response = self.bind_session(connection, &session, request, clock)?;
+        release(&mut barrier);
+        self.resume_session(&session, connection, clock.now()?)
+            .await?;
+        Ok(Response::Attached(response))
+    }
+
+    async fn create_session(
+        &self,
+        connection: &ConnectionContext,
+        request: &AttachRequest,
+        agent: &raep_types::AgentId,
+        clock: &RequestClock,
+        barrier: &mut Option<AdmissionBarrier>,
+    ) -> Result<SessionId, ServerError> {
+        let key = OperationKey::new(
+            connection.principal().clone(),
+            ResourceRef::Agent(agent.clone()),
+            request.invocation.clone(),
+        );
+        let receipt = OperationReceipt::new(&Request::Attach(request.clone()), key)?;
+        let chosen = {
+            let mut state = self
+                .bootstrap
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let now = clock.now()?;
+            connection.check_live(now)?;
+            let expiry = now
+                .checked_sub(self.retention_millis)
+                .ok_or(ServerError::InvalidDurableBinding)?;
+            state.expire(expiry);
+            match state.admit(&receipt.key, &receipt.fingerprint)? {
+                Admission::Indeterminate => {
+                    state.retry_indeterminate(&receipt.key, &receipt.fingerprint)?
+                }
+                other => other,
+            }
+        };
+        let reservation = match chosen {
+            Admission::Reserved(value) => value,
+            Admission::Recorded { outcome, .. } => return Ok(outcome),
+            Admission::InFlight => return Err(ServerError::OperationInFlight),
+            Admission::Conflict => return Err(ServerError::IdempotencyConflict),
+            Admission::Indeterminate => return Err(ServerError::Indeterminate),
+        };
+        // A stable create belongs to the runtime even if it outlives this
+        // transport. The guard preserves uncertainty if the future is dropped.
+        let pending = BootstrapReservation {
+            registry: &self.bootstrap,
+            reservation: Some(reservation),
+        };
+        release(barrier);
+        let context = InvocationContext::new(
+            receipt.key,
+            receipt.fingerprint,
+            connection.capabilities().clone(),
+        );
+        let session = self.runtime.sessions().create(&context, agent).await?;
+        pending.complete(session.clone(), clock.now()?)?;
+        Ok(session)
+    }
+
+    fn bind_session(
+        &self,
+        connection: &ConnectionContext,
+        session: &Arc<Session>,
+        request: AttachRequest,
+        clock: &RequestClock,
+    ) -> Result<Attachment, ServerError> {
+        let attachment = AttachmentId::generate();
+        let mode = request.access.mode();
+        let mut directory = self.directory();
+        connection.check_live(clock.now()?)?;
+        if directory.bindings.contains_key(&attachment) {
+            return Err(ServerError::InvalidDurableBinding);
+        }
+        let mut state = session.state();
+        let expected = state
+            .attachments
+            .controller()
+            .map(|current| current.generation());
+        let state = &mut *state;
+        let generation = state
+            .delivery
+            .bind(
+                &mut state.attachments,
+                attachment.clone(),
+                connection.principal().clone(),
+                request.access,
+                expected,
+                request.after.as_ref(),
+            )
+            .map_err(ServerError::Wire)?;
+        let response = Attachment {
+            session: session.id().clone(),
+            attachment: attachment.clone(),
+            stream: state.delivery.stream().clone(),
+            mode,
+            high_water: std::num::NonZeroU64::new(state.delivery.high_water()),
+        };
+        directory.bindings.insert(
+            attachment,
+            Binding {
+                session: session.clone(),
+                connection: connection.id().clone(),
+                generation,
+            },
+        );
+        Ok(response)
+    }
+
+    pub(crate) fn detach_request(
+        &self,
+        connection: &ConnectionContext,
+        session: &Session,
+        attachment: &AttachmentId,
+        generation: u64,
+        clock: &RequestClock,
+    ) -> Result<(), ServerError> {
+        let mut directory = self.directory();
+        connection.check_live(clock.now()?)?;
+        if !directory.bindings.get(attachment).is_some_and(|binding| {
+            &binding.connection == connection.id()
+                && binding.generation == generation
+                && binding.session.id() == session.id()
+        }) {
+            return Err(ServerError::NotAuthorizedAttachment);
+        }
+        let mut state = session.state();
+        if !state.attachments.detach_generation(attachment, generation) {
+            return Err(ServerError::NotAuthorizedAttachment);
+        }
+        state.delivery.unregister_consumer(attachment);
+        directory.bindings.remove(attachment);
+        drop(state);
+        session.wake();
+        Ok(())
+    }
+}
+
+struct BootstrapReservation<'a> {
+    registry: &'a Mutex<IdempotencyRegistry<SessionId>>,
+    reservation: Option<Reservation>,
+}
+
+impl BootstrapReservation<'_> {
+    fn complete(mut self, session: SessionId, now_millis: i64) -> Result<(), ServerError> {
+        let reservation = self
+            .reservation
+            .as_ref()
+            .ok_or(ServerError::Indeterminate)?;
+        self.registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .settle(reservation, session, true, now_millis)?;
+        self.reservation = None;
+        Ok(())
+    }
+}
+
+impl Drop for BootstrapReservation<'_> {
+    fn drop(&mut self) {
+        if let Some(reservation) = self.reservation.take() {
+            self.registry
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .abandon(reservation);
+        }
+    }
+}

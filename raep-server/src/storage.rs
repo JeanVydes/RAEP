@@ -66,8 +66,14 @@ impl ProtocolServer {
             &self.config().replay,
             snapshot.high_water,
         )?;
+        let mut interactions = std::collections::BTreeMap::new();
         for entry in snapshot.entries {
             entry.validate()?;
+            crate::interactions::record_event(
+                &mut interactions,
+                &entry.envelope.message,
+                self.config().admission.receipts_per_session.get(),
+            )?;
             delivery.restore(entry.envelope)?;
         }
         delivery.finish_restore()?;
@@ -88,6 +94,7 @@ impl ProtocolServer {
         state.delivery = delivery;
         state.pending = pending;
         state.submissions = snapshot.pending_submissions;
+        state.interactions = interactions;
         state.persistence = PersistenceBinding::Owned(lease);
         Ok(())
     }

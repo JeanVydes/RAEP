@@ -27,6 +27,12 @@ pub enum ServerError {
     /// The maximum number of tracked sessions has been reached.
     #[error("the session limit has been reached")]
     SessionLimit,
+    /// The bound on supervised protocol tasks is reached.
+    #[error("protocol task limit reached")]
+    TaskLimit,
+    /// Server has no async executor for protocol IO.
+    #[error("server executor is unavailable")]
+    ExecutionUnavailable,
     /// The operation identity already belongs to different data.
     #[error("operation identity conflicts with the admitted request")]
     IdempotencyConflict,
@@ -82,11 +88,13 @@ impl ServerError {
                 Code::MalformedRequest,
                 "request did not match the protocol contract",
             ),
-            Self::SessionLimit | Self::Connection(ConnectionError::Capacity) => (
+            Self::SessionLimit | Self::TaskLimit | Self::Connection(ConnectionError::Capacity) => (
                 Code::ResourceExhausted,
                 "an effective server limit was reached",
             ),
-            Self::Connection(ConnectionError::IdentityConflict) | Self::AuthorizationFailed => (
+            Self::Connection(ConnectionError::IdentityConflict)
+            | Self::AuthorizationFailed
+            | Self::ExecutionUnavailable => (
                 Code::BackendFailure,
                 "the server could not complete the request",
             ),

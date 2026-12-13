@@ -13,11 +13,12 @@ use raep_types::{
 };
 
 use crate::{
-    admission::AdmissionPipeline,
     config::{ConfigError, ServerConfig},
     connection::{ConnectionContext, ConnectionError, ConnectionRegistry},
     runtime::RuntimeBinding,
     session::Session,
+    tasks::ProtocolTasks,
+    ServerError,
 };
 
 pub(crate) struct Binding {
@@ -42,9 +43,10 @@ pub struct ProtocolServer {
     pub(crate) lease_millis: i64,
     pub(crate) retention_millis: i64,
     pub(crate) owner: String,
-    pub(crate) bootstrap: Mutex<AdmissionPipeline>,
+    pub(crate) bootstrap: Mutex<raep_core::IdempotencyRegistry<SessionId>>,
     directory: Mutex<Directory>,
     connections: ConnectionRegistry,
+    pub(crate) tasks: Arc<ProtocolTasks>,
 }
 
 impl ProtocolServer {
@@ -61,9 +63,11 @@ impl ProtocolServer {
         let hello_limits = config.hello_limits()?;
         let lease_millis = config.lease_millis()?;
         let retention_millis = config.retention_millis()?;
-        let bootstrap = AdmissionPipeline::new(config.admission.receipts_per_session.get())
-            .map_err(|_| ConfigError::Unrepresentable)?;
+        let bootstrap =
+            raep_core::IdempotencyRegistry::new(config.admission.receipts_per_session.get())
+                .map_err(|_| ConfigError::Unrepresentable)?;
         let connections = ConnectionRegistry::new(config.connection.connections);
+        let tasks = Arc::new(ProtocolTasks::new(config.admission.observation_tasks));
         Ok(Self {
             config,
             hello_limits,
@@ -75,6 +79,7 @@ impl ProtocolServer {
             bootstrap: Mutex::new(bootstrap),
             directory: Mutex::new(Directory::default()),
             connections,
+            tasks,
         })
     }
 
@@ -143,6 +148,9 @@ impl ProtocolServer {
             self.config.connection.offer_items.get(),
             now_millis,
         )?;
+        for expired in self.connections.expired(now_millis) {
+            self.release_connection(&expired);
+        }
         self.connections.insert(context.clone(), now_millis)?;
         Ok((context, welcome))
     }
@@ -190,6 +198,16 @@ impl ProtocolServer {
             drop(state);
             binding.session.wake();
         }
+    }
+
+    pub(crate) fn validate_connection(
+        &self,
+        connection: &ConnectionContext,
+        now_millis: i64,
+    ) -> Result<(), ServerError> {
+        self.connections
+            .validate_context(connection, now_millis)
+            .map_err(ServerError::from)
     }
 
     pub(crate) fn directory(&self) -> MutexGuard<'_, Directory> {
@@ -259,6 +277,11 @@ impl ProtocolServer {
         connection: &ConnectionContext,
         attachment: &AttachmentId,
     ) -> Result<Attachment, raep_types::ProtocolError> {
+        self.validate_connection(
+            connection,
+            crate::control::wall_millis().map_err(ServerError::protocol_error)?,
+        )
+        .map_err(ServerError::protocol_error)?;
         let (session, generation) = self
             .find_binding(connection, attachment)
             .map_err(|error| error.protocol_error())?;
