@@ -281,3 +281,6 @@ async fn redirects_are_not_followed() {
 
 #[path = "network/recovery.rs"]
 mod recovery;
+
+#[path = "network/interactive.rs"]
+mod interactive;
