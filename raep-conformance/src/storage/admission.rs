@@ -1,5 +1,6 @@
 //! Fenced admission, recovery, and atomic publication through a consumer port.
 use super::*;
+mod continuity;
 const NOW: i64 = 1_000_000;
 const RETENTION: i64 = 1_000;
 
@@ -48,7 +49,14 @@ impl Suite<'_> {
         result: &Response,
     ) -> Result<(), DurableStorageError> {
         self.journal
-            .append_and_settle_operation(event, &r.key, &r.fingerprint, result, NOW, self.token())
+            .append_and_settle_operation(
+                event,
+                &r.key,
+                &r.fingerprint,
+                result,
+                r.now_millis,
+                self.token(),
+            )
             .await
     }
 
@@ -236,9 +244,10 @@ impl Suite<'_> {
             name: ExtensionName::new("example.status").map_err(|e| failure("extension name", e))?,
             version: ContractVersion::new("1").map_err(|e| failure("operation version", e))?,
         };
-        let r = self.reservation(OperationIntent::Invocation {
+        let mut r = self.reservation(OperationIntent::Invocation {
             contract: contract.clone(),
         });
+        r.now_millis = NOW + RETENTION + 1;
         self.require(
             &r,
             DurableAdmission::Reserved,
@@ -276,13 +285,8 @@ impl Suite<'_> {
             "atomic event replay",
             "exact correlated extension event is missing",
         )?;
+        r.now_millis = NOW + 2 * RETENTION; // One millisecond before expiry.
         self.require(&r, replayed(outcome), "atomic operation event replay")
-            .await
-    }
-
-    pub(super) async fn expire(&self, mut r: OperationReservation) -> Check {
-        r.now_millis = NOW + RETENTION + 1;
-        self.require(&r, DurableAdmission::Reserved, "terminal outcome retention")
             .await
     }
 }

@@ -133,7 +133,7 @@ impl Suite<'_> {
         )
     }
 
-    async fn execute(&self) -> Check {
+    async fn execute(&mut self) -> Check {
         self.reject_projection().await?;
         let submission = self.admission().await?;
         self.stable_recovery().await?;
@@ -148,6 +148,8 @@ impl Suite<'_> {
             "accepted execution reconciliation",
             "wrong active identity or host cursor",
         )?;
+        self.check_sequence(&active).await?;
+        self.require_live_receipt(&submission).await?;
         let third = self.phase(3, ExecutionLifecycle::Cancelling)?;
         let terminal = self.phase(
             4,
@@ -173,7 +175,7 @@ impl Suite<'_> {
             "did not restore the exact final two entries",
         )?;
         self.atomic_commit().await?;
-        self.expire(submission).await
+        self.check_retirement(submission).await
     }
 
     async fn succession(&self) -> Check {
@@ -197,6 +199,26 @@ impl Suite<'_> {
             "stale-owner rejection",
             format!("old fence not rejected: {stale:?}"),
         )?;
+        let stale_remove = self.journal.remove(resource, self.token()).await;
+        expect(
+            matches!(stale_remove, Err(DurableStorageError::StaleOwner { .. })),
+            "fenced retirement",
+            "an earlier owner could retire the current session",
+        )?;
+        let live = self
+            .journal
+            .recover(resource, 1, 64 * 1024, 4, next.fencing_token)
+            .await?;
+        expect(
+            live.high_water == 5
+                && live.stream == self.stream
+                && matches!(
+                    live.pending_executions.as_slice(),
+                    [e] if e.execution_id == self.execution && e.cursor.is_none()
+                ),
+            "ownership handoff",
+            "new owner lost a receipt or inherited an uncommitted observation",
+        )?;
         self.journal.remove(resource, next.fencing_token).await?;
         let cleared = self
             .journal
@@ -218,7 +240,9 @@ impl Suite<'_> {
 
 /// Exercise an existing host journal using only its public port. Use a fresh
 /// namespace (up to 80 characters) with retention for at least four entries and
-/// four operations. The suite owns one isolated session for its duration.
+/// four operations. The suite writes and removes two isolated sessions.
+/// It checks observable state transitions, not physical crash durability or
+/// exactly-once execution of a runtime effect. See the journal integration guide.
 ///
 /// # Errors
 /// Returns the violated obligation or adapter error. Failure or cancellation
@@ -233,6 +257,15 @@ pub fn run_storage_conformance<'a>(
         let lease = journal
             .acquire(session.as_str(), "conformance-owner", 120_000)
             .await?;
+        let renewed = journal
+            .acquire(session.as_str(), "conformance-owner", 120_000)
+            .await?;
+        expect(
+            renewed.fencing_token == lease.fencing_token,
+            "ownership renewal",
+            "same live owner changed fence",
+        )?;
+        let lease = renewed;
         let blocked = journal
             .acquire(session.as_str(), "competing-owner", 120_000)
             .await;
@@ -244,7 +277,7 @@ pub fn run_storage_conformance<'a>(
         let initial = journal
             .recover(session.as_str(), 4, 64 * 1024, 4, lease.fencing_token)
             .await?;
-        let suite = Suite {
+        let mut suite = Suite {
             journal,
             session,
             stream: initial.stream,
