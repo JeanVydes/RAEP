@@ -120,6 +120,8 @@ pub enum Recovery {
 /// For non-idempotent operations this does not imply permission to retry.
 #[derive(Clone, Debug)]
 pub struct InvocationContext {
+    /// Negotiated mechanisms for planning only. Support never grants permission.
+    pub negotiated: raep_types::CapabilitySet,
     /// Verified identity, not a value supplied by the operation payload.
     pub principal: Principal,
     /// Caller correlation identity.

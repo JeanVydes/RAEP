@@ -13,6 +13,7 @@ use raep_types::{
 
 fn caller(action: &str, resource: &str) -> InvocationContext {
     InvocationContext {
+        negotiated: CapabilitySet::new(),
         principal: Principal {
             subject: SubjectId::new("alice").unwrap(),
             tenant: None,
@@ -164,4 +165,109 @@ async fn an_idle_read_is_not_settlement_and_cancel_retry_emits_one_terminal() {
         binding.execution().submit(&ctx, &session, message()).await,
         Err(RuntimeError::NotFound)
     ));
+}
+
+#[tokio::test]
+async fn concurrent_invocations_isolate_replies_expiry_and_terminal_observations() {
+    use raep_types::{ApprovalDecision, InteractionAnswer};
+    let host = ReferenceRuntime::interactive();
+    let binding = host.binding();
+    let session = create(&binding).await;
+    let other = binding
+        .sessions()
+        .create(
+            &caller("create-other", "demo"),
+            &AgentId::new("demo").unwrap(),
+        )
+        .await
+        .unwrap();
+    let a = caller("first", session.as_str());
+    let b = caller("second", session.as_str());
+    let (left, right) = tokio::join!(
+        binding.execution().submit(&a, &session, message()),
+        binding.execution().submit(&b, &session, message())
+    );
+    let (left, right) = (left.unwrap(), right.unwrap());
+    assert_ne!(left, right);
+    assert_eq!(host.execution_count(), 2);
+    for id in [&left, &right] {
+        let target = raep_types::ResourceRef::Execution(id.clone());
+        assert!(binding
+            .resources()
+            .belongs_to(&a.principal, &session, &target)
+            .await
+            .unwrap());
+        assert!(!binding
+            .resources()
+            .belongs_to(&a.principal, &other, &target)
+            .await
+            .unwrap());
+    }
+    let left_events = read(&binding, &left, None).await;
+    let right_events = read(&binding, &right, None).await;
+    let interaction = left_events
+        .iter()
+        .find_map(|(_, e)| match e {
+            Event::Interaction(item) => match &item.value {
+                InteractionEvent::Opened(opened) => Some(opened.id.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    let reply = caller("reply", session.as_str());
+    let answer = InteractionAnswer::Approval(ApprovalDecision::Approve);
+    assert!(binding
+        .interactions()
+        .respond(&reply, &other, &interaction, answer.clone())
+        .await
+        .is_err());
+    assert_eq!(read(&binding, &left, None).await, left_events);
+    for _ in 0..2 {
+        binding
+            .interactions()
+            .respond(&reply, &session, &interaction, answer.clone())
+            .await
+            .unwrap();
+    }
+    assert_eq!(read(&binding, &right, None).await, right_events);
+    let settled = read(&binding, &left, None).await;
+    assert_eq!(settled.iter().filter(|(_, e)| e.is_terminal()).count(), 1);
+    assert!(
+        matches!(&settled.last().unwrap().1,Event::Execution(payload) if matches!(&payload.observation,ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled{outcome:ExecutionOutcome::Completed{..}})))
+    );
+    host.advance_to(60_000);
+    let expired = read(
+        &binding,
+        &right,
+        Some(right_events.last().unwrap().0.clone()),
+    )
+    .await;
+    assert!(
+        matches!(&expired[0].1,Event::Interaction(item) if matches!(&item.value,InteractionEvent::Expired(_)))
+    );
+    assert!(
+        matches!(&expired.last().unwrap().1,Event::Execution(payload) if matches!(&payload.observation,ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled{outcome:ExecutionOutcome::Cancelled})))
+    );
+    assert_eq!(read(&binding, &left, None).await, settled);
+}
+
+#[test]
+fn discovery_and_negotiated_extension_mechanisms_are_distinct() {
+    let host = ReferenceRuntime::new();
+    let mut ops = operations::registry(host.clone());
+    let exact = ops.descriptors().next().unwrap().id.clone();
+    let other = raep_types::OperationContractId {
+        name: exact.name.clone(),
+        version: raep_types::ContractVersion::new("unknown").unwrap(),
+    };
+    assert!(ops.offer_extension(&other).is_err());
+    assert!(ops.offer_extension(&exact).unwrap());
+    assert!(!ops.offer_extension(&exact).unwrap());
+    let binding = host.bind_operations(ops);
+    let caps = binding.capabilities();
+    assert!(caps.contains_extension(&exact.name));
+    assert!(binding.operations().get(&other).is_none());
+    assert_eq!(caps.advertised().len(), 1);
+    assert_eq!(binding.operations().descriptors().count(), 2);
 }

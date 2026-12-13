@@ -105,6 +105,7 @@ struct Entry {
 /// Single heterogeneous registry. Registration takes exclusive access; the
 /// runtime exposes only a shared reference after composition.
 pub struct OperationRegistry {
+    offers: CapabilitySet,
     entries: BTreeMap<OperationContractId, Entry>,
     capacity: usize,
     max_schema_bytes: usize,
@@ -114,6 +115,7 @@ impl OperationRegistry {
     /// Creates an empty catalog with explicit local resource limits.
     pub fn new(capacity: usize, max_schema_bytes: usize, max_payload_bytes: usize) -> Self {
         Self {
+            offers: CapabilitySet::new(),
             entries: BTreeMap::new(),
             capacity,
             max_schema_bytes,
@@ -179,6 +181,22 @@ impl OperationRegistry {
         );
         Ok(())
     }
+    /// Offers a named extension mechanism backed by this installed contract.
+    /// An offer is neither authorization nor a claim about other versions:
+    /// callers must still discover and address the exact operation. Returns
+    /// false for a name already offered.
+    ///
+    /// # Errors
+    /// A missing contract cannot supply a mechanism.
+    pub fn offer_extension(&mut self, id: &OperationContractId) -> Result<bool, OperationError> {
+        if !self.entries.contains_key(id) {
+            return Err(OperationError::Unknown);
+        }
+        Ok(self.offers.insert_extension(id.name.clone()))
+    }
+    pub(crate) fn offers(&self) -> &CapabilitySet {
+        &self.offers
+    }
     /// Exact lookup. No fallback to a different version.
     pub fn get(&self, id: &OperationContractId) -> Option<&OperationDescriptor> {
         self.entries.get(id).map(|entry| &entry.descriptor)
@@ -242,9 +260,8 @@ impl OperationRegistry {
         &self,
         ctx: &InvocationContext,
         request: &InvokeRequest,
-        negotiated: &CapabilitySet,
     ) -> DispatchResult {
-        let entry = self.applicable(&request.contract, &request.resource, negotiated)?;
+        let entry = self.applicable(&request.contract, &request.resource, &ctx.negotiated)?;
         let descriptor = &entry.descriptor;
         if ctx.invocation != request.invocation
             || !bounded(&request.input, self.max_payload_bytes)

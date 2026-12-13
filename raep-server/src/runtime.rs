@@ -131,7 +131,7 @@ impl RuntimeBinding {
     }
     /// Derives the optional runtime offer. An offer is never a permission.
     pub fn capabilities(&self) -> CapabilitySet {
-        let mut set = CapabilitySet::default();
+        let mut set = self.operations.offers().clone();
         if self.client_tools().is_some() {
             set.insert(StandardCapability::ClientTools);
         }

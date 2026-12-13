@@ -83,6 +83,7 @@ fn call(
 ) -> DispatchResult {
     let invocation = InvocationId::new("invoke").unwrap();
     let context = InvocationContext {
+        negotiated: caps.clone(),
         principal: Principal {
             subject: SubjectId::new("user").unwrap(),
             tenant: None,
@@ -101,7 +102,7 @@ fn call(
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
-        .block_on(registry.invoke(&context, &request, caps))
+        .block_on(registry.invoke(&context, &request))
 }
 
 #[test]
