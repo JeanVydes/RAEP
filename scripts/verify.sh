@@ -24,6 +24,9 @@ cargo clippy --workspace --all-targets --no-default-features --locked -- -D warn
 echo "== tests (all features, including conformance, process recovery and independent peers)"
 cargo test --workspace --all-features --locked
 
+echo "== compose an independent host with typed and dynamic contracts"
+cargo run --locked -p raep-conformance --example host
+
 echo "== public API documentation"
 RUSTDOCFLAGS="${RUSTDOCFLAGS:-} -D warnings" cargo doc --workspace --no-deps --all-features --locked
 
