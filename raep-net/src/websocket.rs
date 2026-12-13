@@ -14,7 +14,15 @@ use tokio_tungstenite::{
 };
 
 const PROTOCOL: &str = "raep.v2";
-pub(super) struct Socket(WebSocketStream<MaybeTlsStream<TcpStream>>);
+enum Flush {
+    Pong,
+    Close { normal: bool },
+}
+
+pub(super) struct Socket {
+    io: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    pending: Option<Flush>,
+}
 
 impl Socket {
     pub(super) async fn open(endpoint: &Endpoint) -> Result<Self> {
@@ -47,18 +55,43 @@ impl Socket {
         {
             return Err(Error::Protocol);
         }
-        Ok(Self(socket))
+        Ok(Self {
+            io: socket,
+            pending: None,
+        })
     }
 
     pub(super) async fn send(&mut self, text: String) -> Result<()> {
-        self.0
+        if matches!(self.pending, Some(Flush::Close { .. })) {
+            return Err(Error::Interrupted);
+        }
+        self.io
             .send(Message::Text(text.into()))
             .await
             .map_err(failure)
     }
 
     pub(super) async fn read(&mut self, limit: usize) -> Result<Option<Frame>> {
-        while let Some(item) = self.0.next().await {
+        loop {
+            // Tungstenite owns fragmented messages and auto-replies. Record
+            // the required flush before yielding; resume it before next().
+            if let Some(pending) = &self.pending {
+                let result = self.io.flush().await;
+                if let Flush::Close { normal } = pending {
+                    match result {
+                        Ok(()) | Err(WsError::AlreadyClosed | WsError::ConnectionClosed) => {}
+                        Err(error) => return Err(failure(error)),
+                    }
+                    return if *normal {
+                        Ok(None)
+                    } else {
+                        Err(Error::Interrupted)
+                    };
+                }
+                result.map_err(failure)?;
+                self.pending = None;
+            }
+            let item = self.io.next().await.ok_or(Error::Interrupted)?;
             match item.map_err(failure)? {
                 Message::Text(text) => {
                     return WebSocketCodec::new(limit)
@@ -66,31 +99,33 @@ impl Socket {
                         .map(Some)
                         .map_err(map_codec)
                 }
-                Message::Ping(_) => self.0.flush().await.map_err(failure)?,
+                Message::Ping(_) => self.pending = Some(Flush::Pong),
                 Message::Pong(_) => {}
                 Message::Close(close) => {
-                    let _ = self.0.flush().await;
-                    return if close.is_some_and(|f| u16::from(f.code) != 1000) {
-                        Err(Error::Interrupted)
-                    } else {
-                        Ok(None)
-                    };
+                    self.pending = Some(Flush::Close {
+                        normal: close.is_none_or(|f| u16::from(f.code) == 1000),
+                    });
                 }
                 Message::Frame(_) | Message::Binary(_) => return Err(Error::Protocol),
             }
         }
-        Err(Error::Interrupted)
     }
 
     pub(super) async fn close(&mut self) -> Result<()> {
-        match self.0.close(None).await {
+        if matches!(self.pending, Some(Flush::Close { .. })) {
+            return match self.io.flush().await {
+                Ok(()) | Err(WsError::AlreadyClosed | WsError::ConnectionClosed) => Ok(()),
+                Err(error) => Err(failure(error)),
+            };
+        }
+        match self.io.close(None).await {
             Err(WsError::AlreadyClosed | WsError::ConnectionClosed) => return Ok(()),
             Err(error) => return Err(failure(error)),
             Ok(()) => {}
         }
         // The peer releases authority before acknowledging close. Do not
         // consume the discarded suffix as application progress.
-        while let Some(item) = self.0.next().await {
+        while let Some(item) = self.io.next().await {
             match item {
                 Ok(Message::Close(_)) | Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => {
                     break

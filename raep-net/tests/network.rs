@@ -190,7 +190,7 @@ fn origin_and_token_are_never_inferred_or_forwarded() {
 }
 
 #[tokio::test]
-async fn cancelled_ws_read_disables_io_but_shutdown_remains_idempotent() {
+async fn cancelled_ws_read_resumes_and_shutdown_remains_idempotent() {
     let (origin, _, _tasks) = host().await;
     let mut carrier = Endpoint::new(&origin, "alice")
         .unwrap()
@@ -211,7 +211,16 @@ async fn cancelled_ws_read_disables_io_but_shutdown_remains_idempotent() {
     assert!(timeout(Duration::from_millis(25), carrier.recv())
         .await
         .is_err());
-    assert!(matches!(carrier.recv().await, Err(NetworkError::Closed)));
+    let request = frame(Request::Attach(attach(SessionTarget::Create(
+        AgentId::new("demo").unwrap(),
+    ))));
+    let id = request.header.id.clone();
+    carrier.send(Frame::Request(request)).await.unwrap();
+    let Some(Frame::Response(answer)) = carrier.recv().await.unwrap() else {
+        panic!("expected attach reply")
+    };
+    assert_eq!(answer.header.metadata.request, id);
+    assert!(matches!(answer.message, Response::Attached(_)));
     carrier.shutdown().await.unwrap();
     carrier.shutdown().await.unwrap();
 }

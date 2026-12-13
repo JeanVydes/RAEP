@@ -4,6 +4,15 @@ use crate::{map_codec, stream::Events, Endpoint, Error, Result};
 use raep_transport::WebSocketCodec;
 use raep_types::{Attachment, ConnectionId, Control, Envelope, Frame, ProtocolError, Response};
 use reqwest::{header, Client, Method, RequestBuilder, StatusCode};
+use std::{future::Future, pin::Pin};
+
+// The entire opening operation, including a possibly fragmented typed
+// rejection, belongs to this attachment. Never start a second GET after
+// selecting a command while waiting for headers or an error body.
+enum Subscription {
+    Opening(Pin<Box<dyn Future<Output = Result<Events>> + Send>>),
+    Active(Box<Events>),
+}
 
 pub(super) struct Http {
     client: Client,
@@ -11,7 +20,7 @@ pub(super) struct Http {
     connection: Option<ConnectionId>,
     attachment: Option<Attachment>,
     pending: Option<Frame>,
-    events: Option<Events>,
+    events: Option<Subscription>,
     replay_blocked: bool,
 }
 
@@ -142,6 +151,11 @@ impl Http {
         Ok(())
     }
 
+    /// A POST reply can complete while an earlier SSE read is still waiting.
+    pub(super) fn interleaved_reply(&self) -> bool {
+        self.pending.is_some() && self.events.is_some()
+    }
+
     pub(super) async fn read(&mut self, limit: usize) -> Result<Frame> {
         if let Some(frame) = self.pending.take() {
             return Ok(frame);
@@ -161,25 +175,32 @@ impl Http {
                 .push(session)
                 .push("events");
             let id = self.connection.as_ref().ok_or(Error::Protocol)?;
-            let response = self
+            let request = self
                 .client
                 .get(url)
                 .header(header::AUTHORIZATION, self.endpoint.auth.clone())
                 .header(header::ACCEPT, "text/event-stream")
                 .header("x-raep-connection-id", id.as_str())
-                .header("x-raep-attachment-id", binding.attachment.as_str())
-                .send()
-                .await
-                .map_err(failure)?;
-            if response.status() != StatusCode::OK {
-                return Err(rejection(response, limit).await);
-            }
-            if !media(&response, "text/event-stream") {
-                return Err(Error::Protocol);
-            }
-            self.events = Some(Events::new(response, limit));
+                .header("x-raep-attachment-id", binding.attachment.as_str());
+            self.events = Some(Subscription::Opening(Box::pin(async move {
+                let response = request.send().await.map_err(failure)?;
+                if response.status() != StatusCode::OK {
+                    return Err(rejection(response, limit).await);
+                }
+                if !media(&response, "text/event-stream") {
+                    return Err(Error::Protocol);
+                }
+                Ok(Events::new(response, limit))
+            })));
         }
-        self.events.as_mut().ok_or(Error::Interrupted)?.next().await
+        let events = self.events.as_mut().ok_or(Error::Interrupted)?;
+        if let Subscription::Opening(open) = events {
+            *events = Subscription::Active(Box::new(open.await?));
+        }
+        let Subscription::Active(stream) = events else {
+            return Err(Error::Interrupted);
+        };
+        stream.next().await
     }
 
     pub(super) async fn release(&mut self) -> Result<()> {

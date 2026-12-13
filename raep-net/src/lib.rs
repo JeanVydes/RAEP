@@ -78,13 +78,16 @@ enum Binding {
     Http(Box<http::Http>),
 }
 
-/// One bounded reader and writer. A timed-out or cancelled operation may
-/// have reached the peer and poisons this carrier until explicit shutdown.
+/// One bounded reader and writer. Dropping a pending read preserves the
+/// parser, in-flight subscription and deadline until a frame completes.
+/// Cancelling a write or reaching an I/O deadline invalidates the carrier:
+/// an effect may already have reached the peer. Never retry it implicitly.
 pub struct NetworkCarrier {
     binding: Option<Binding>,
     usable: bool,
     frame_bytes: usize,
     deadline: Duration,
+    read_until: Option<tokio::time::Instant>,
 }
 
 impl NetworkCarrier {
@@ -94,6 +97,7 @@ impl NetworkCarrier {
             usable: true,
             frame_bytes: limits.frame_bytes,
             deadline: limits.io_timeout,
+            read_until: None,
         }
     }
     fn begin(&mut self) -> Result<&mut Binding> {
@@ -103,6 +107,8 @@ impl NetworkCarrier {
         self.binding.as_mut().ok_or(Error::Closed)
     }
 }
+
+impl raep_client::CancelSafeRead for NetworkCarrier {}
 
 impl Carrier for NetworkCarrier {
     type Error = NetworkError;
@@ -127,17 +133,33 @@ impl Carrier for NetworkCarrier {
     }
 
     async fn recv(&mut self) -> Result<Option<Frame>> {
-        let deadline = self.deadline;
+        if !self.usable {
+            return Err(Error::Closed);
+        }
+        let binding = self.binding.as_mut().ok_or(Error::Closed)?;
         let limit = self.frame_bytes;
-        let binding = self.begin()?;
-        let received = tokio::time::timeout(deadline, async {
+        let now = tokio::time::Instant::now();
+        let deadline = now.checked_add(self.deadline).ok_or(Error::Configuration)?;
+        let until = *self.read_until.get_or_insert(deadline);
+        // timeout_at polls ready work first. Do not grant an expired read
+        // another ready poll merely because a select branch interrupted it.
+        if now >= until {
+            self.usable = false;
+            return Err(Error::Deadline);
+        }
+        let interleaved = matches!(binding, Binding::Http(http) if http.interleaved_reply());
+        let result = tokio::time::timeout_at(until, async {
             match binding {
                 Binding::Socket(socket) => socket.read(limit).await,
                 Binding::Http(http) => http.read(limit).await.map(Some),
             }
         })
-        .await
-        .map_err(|_| Error::Deadline)??;
+        .await;
+        self.usable = false;
+        if !interleaved {
+            self.read_until = None;
+        }
+        let received = result.map_err(|_| Error::Deadline)??;
         if let Some(Frame::Control(Envelope {
             message: Control::Hello(hello),
             ..
