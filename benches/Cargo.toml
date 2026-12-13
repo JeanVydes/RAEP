@@ -12,11 +12,23 @@ raep-core = { path = "../raep-core" }
 raep-server = { path = "../raep-server" }
 raep-types = { path = "../raep-types" }
 raep-client = { path = "../raep-client" }
+raep-ports = { path = "../raep-ports" }
+raep-memory = { path = "../raep-memory" }
+raep-http = { path = "../raep-http" }
+raep-transport = { path = "../raep-transport" }
 serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros"] }
+axum = { version = "0.8", features = ["ws"] }
+tokio-tungstenite = "0.29"
+futures-util = "0.3"
 
 [dev-dependencies]
+raep-conformance = { path = "../raep-conformance" }
 criterion = { version = "0.5", default-features = false }
 
 [[bench]]
 name = "delivery"
 harness = false
+
+[lints]
+workspace = true

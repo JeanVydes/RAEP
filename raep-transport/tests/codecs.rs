@@ -1,172 +1,28 @@
+#![cfg(test)]
 //! SSE codec conformance: incremental decoding, bounds, and framing.
 
 use raep_transport::{SseCodec, SseDecoder, SseError, SseEvent, SseRecord};
-use raep_types::{Envelope, FrameType, StandardFrameType};
+use raep_types::*;
 
-fn event(id: u64, name: &str, data: &str) -> String {
-    format!("id: {id}\nevent: {name}\ndata: {data}\n\n")
-}
-
-/// Feeds every byte as its own chunk.
-fn feed_byte_at_a_time(text: &[u8]) -> Result<Vec<SseRecord>, SseError> {
-    let mut decoder = SseDecoder::default();
-    let mut records = Vec::new();
-    for byte in text {
-        records.extend(decoder.feed(std::slice::from_ref(byte))?);
-    }
-    Ok(records)
-}
-
-/// Feeds the text in two chunks split at `split`.
-fn feed_split(text: &[u8], split: usize) -> Result<Vec<SseRecord>, SseError> {
-    let mut decoder = SseDecoder::default();
-    let mut records = decoder.feed(&text[..split])?;
-    records.extend(decoder.feed(&text[split..])?);
-    Ok(records)
-}
-
-fn envelope(kind: StandardFrameType, seq: Option<u64>) -> Envelope<serde_json::Value> {
-    let mut envelope = Envelope::new(
-        FrameType::Standard(kind),
-        serde_json::json!({"status": "ACTIVE"}),
+#[path = "codecs/fragmentation.rs"]
+mod fragmentation;
+fn envelope(sequence: u64) -> Envelope<Event> {
+    Envelope::new(
+        FrameId::generate(),
         1,
-    );
-    envelope.seq = seq;
-    envelope
-}
-
-#[test]
-fn a_record_split_at_every_boundary_decodes_the_same() {
-    let text = event(7, "SESSION_STATE", "{\"type\":\"X\"}");
-    let whole = feed_split(text.as_bytes(), text.len()).unwrap();
-    assert_eq!(
-        whole,
-        vec![SseRecord::Event(SseEvent {
-            id: Some(7),
-            event: "SESSION_STATE".to_owned(),
-            data: "{\"type\":\"X\"}".to_owned(),
-            retry: None,
-        })]
-    );
-    for split in 0..=text.len() {
-        assert_eq!(
-            feed_split(text.as_bytes(), split).unwrap(),
-            whole,
-            "split at {split}"
-        );
-    }
-    assert_eq!(feed_byte_at_a_time(text.as_bytes()).unwrap(), whole);
-}
-
-#[test]
-fn a_multi_record_stream_is_independent_of_every_split_point() {
-    // Mixed endings, several records, a comment and a retry.
-    let text = "id: 1\r\nevent: SESSION_STATE\r\ndata: alpha\r\n\r\ndata: beta\n\n\
-                : note\n\nretry: 1500\n\ndata: gamma\r\r";
-    let whole = feed_split(text.as_bytes(), text.len()).unwrap();
-    assert_eq!(whole.len(), 5);
-    for split in 0..=text.len() {
-        assert_eq!(
-            feed_split(text.as_bytes(), split).unwrap(),
-            whole,
-            "split at {split}"
-        );
-    }
-    assert_eq!(feed_byte_at_a_time(text.as_bytes()).unwrap(), whole);
-}
-
-#[test]
-fn split_utf8_code_points_decode_the_same() {
-    let data = "héllo → 🙂";
-    let text = format!("event: TOKEN_DELTA\ndata: {data}\n\n");
-    let expected = vec![SseRecord::Event(SseEvent {
-        id: None,
-        event: "TOKEN_DELTA".to_owned(),
-        data: data.to_owned(),
-        retry: None,
-    })];
-    for split in 0..=text.len() {
-        assert_eq!(
-            feed_split(text.as_bytes(), split).unwrap(),
-            expected,
-            "split at {split}"
-        );
-    }
-    assert_eq!(feed_byte_at_a_time(text.as_bytes()).unwrap(), expected);
-}
-
-#[test]
-fn lf_crlf_cr_and_mixed_endings_are_equivalent() {
-    let lf = "event: A\ndata: one\ndata: two\n\n";
-    let crlf = "event: A\r\ndata: one\r\ndata: two\r\n\r\n";
-    let cr = "event: A\rdata: one\rdata: two\r\r";
-    let mixed = "event: A\r\ndata: one\ndata: two\r\r\n";
-    for text in [lf, crlf, cr, mixed] {
-        let records = feed_byte_at_a_time(text.as_bytes()).unwrap();
-        assert_eq!(
-            records,
-            vec![SseRecord::Event(SseEvent {
-                id: None,
-                event: "A".to_owned(),
-                data: "one\ntwo".to_owned(),
-                retry: None,
-            })],
-            "input {text:?}"
-        );
-    }
-}
-
-#[test]
-fn multiple_data_lines_join_with_newlines() {
-    let mut decoder = SseDecoder::default();
-    let records = decoder.feed(b"data: {\"a\":\ndata: 1}\n\n").unwrap();
-    match &records[0] {
-        SseRecord::Event(event) => assert_eq!(event.data, "{\"a\":\n1}"),
-        other => panic!("unexpected record {other:?}"),
-    }
-}
-
-#[test]
-fn several_records_in_one_chunk_are_all_returned() {
-    let mut decoder = SseDecoder::default();
-    let records = decoder.feed(b"data: a\n\ndata: b\n\ndata: c\n\n").unwrap();
-    let data: Vec<&str> = records
-        .iter()
-        .map(|record| match record {
-            SseRecord::Event(event) => event.data.as_str(),
-            other => panic!("unexpected record {other:?}"),
-        })
-        .collect();
-    assert_eq!(data, vec!["a", "b", "c"]);
-}
-
-#[test]
-fn comments_retry_and_unknown_fields_are_tolerated() {
-    let mut decoder = SseDecoder::default();
-    let records = decoder
-        .feed(b": keepalive\n\nretry: 1500\n\nfoo: ignored\ndata: x\n\n")
-        .unwrap();
-    assert_eq!(records[0], SseRecord::Comment("keepalive".to_owned()));
-    assert_eq!(records[1], SseRecord::Retry(1500));
-    match &records[2] {
-        SseRecord::Event(event) => assert_eq!(event.data, "x"),
-        other => panic!("unexpected record {other:?}"),
-    }
-}
-
-#[test]
-fn retry_and_data_in_one_block_keep_both() {
-    let mut decoder = SseDecoder::default();
-    let records = decoder.feed(b"retry: 2500\ndata: payload\n\n").unwrap();
-    assert_eq!(
-        records,
-        vec![SseRecord::Event(SseEvent {
-            id: None,
-            event: "message".to_owned(),
-            data: "payload".to_owned(),
-            retry: Some(2500),
-        })]
-    );
+        EventPosition {
+            session: SessionId::generate(),
+            position: StreamPosition {
+                stream: StreamId::generate(),
+                sequence: Sequence::new(sequence).unwrap_or(Sequence::MIN),
+            },
+            request: None,
+        },
+        Event::Execution(ExecutionObservationPayload {
+            execution_id: ExecutionId::generate(),
+            observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Active),
+        }),
+    )
 }
 
 #[test]
@@ -204,11 +60,11 @@ fn the_limit_is_inclusive() {
     let mut exact = SseDecoder::with_limit(record.len());
     assert_eq!(exact.feed(record).unwrap().len(), 1);
 
-    let mut too_small = SseDecoder::with_limit(record.len() - 1);
+    let mut too_small = SseDecoder::with_limit(record.len().saturating_sub(1));
     assert_eq!(
         too_small.feed(record),
         Err(SseError::RecordTooLarge {
-            limit: record.len() - 1
+            limit: record.len().saturating_sub(1)
         })
     );
 }
@@ -236,74 +92,27 @@ fn one_chunk_may_hold_more_than_the_limit_in_small_records() {
 }
 
 #[test]
-fn invalid_utf8_is_an_explicit_error() {
-    let mut decoder = SseDecoder::default();
-    assert_eq!(decoder.feed(b"data: \xff\n\n"), Err(SseError::InvalidUtf8));
-}
-
-#[test]
-fn a_utf8_code_point_split_across_chunks_is_not_an_error() {
-    let mut decoder = SseDecoder::default();
-    assert!(decoder.feed(b"data: \xC3").unwrap().is_empty());
-    let records = decoder.feed(b"\xA9\n\n").unwrap();
-    assert_eq!(
-        records,
-        vec![SseRecord::Event(SseEvent {
-            id: None,
-            event: "message".to_owned(),
-            data: "é".to_owned(),
-            retry: None,
-        })]
-    );
-}
-
-#[test]
-fn eof_with_a_partial_record_is_reported_by_finish() {
-    let mut decoder = SseDecoder::default();
-    assert!(decoder.feed(b"data: partial").unwrap().is_empty());
-    assert_eq!(
-        decoder.finish().unwrap(),
-        Some(SseRecord::Event(SseEvent {
-            id: None,
-            event: "message".to_owned(),
-            data: "partial".to_owned(),
-            retry: None,
-        }))
-    );
-    // Nothing is left behind.
-    assert_eq!(decoder.finish().unwrap(), None);
-}
-
-#[test]
-fn eof_after_a_complete_record_has_nothing_pending() {
-    let mut decoder = SseDecoder::default();
-    assert_eq!(decoder.feed(b"data: x\n\n").unwrap().len(), 1);
-    assert_eq!(decoder.finish().unwrap(), None);
-}
-
-#[test]
 fn an_envelope_round_trips_through_the_codec() {
-    let envelope = envelope(StandardFrameType::SessionState, Some(3));
+    let envelope = envelope(3);
     let codec = SseCodec::default();
     let text = codec.encode(&envelope).unwrap();
-    assert!(text.starts_with("id: 3\nevent: SESSION_STATE\ndata: "));
+    assert!(text.starts_with("id: 3\nevent: event.execution\ndata: "));
     let mut decoder = SseDecoder::default();
     let records = decoder.feed(text.as_bytes()).unwrap();
     let SseRecord::Event(event) = &records[0] else {
         panic!("expected an event");
     };
     let decoded = codec.decode(event).unwrap();
-    assert_eq!(decoded.seq, Some(3));
-    assert_eq!(decoded.payload, serde_json::json!({"status": "ACTIVE"}));
+    assert_eq!(decoded, envelope);
 }
 
 #[test]
 fn an_id_that_disagrees_with_the_envelope_seq_is_a_mismatch() {
     let codec = SseCodec::default();
-    let envelope = envelope(StandardFrameType::SessionState, Some(7));
+    let envelope = envelope(7);
     let event = SseEvent {
         id: Some(8),
-        event: "SESSION_STATE".to_owned(),
+        event: "event.execution".to_owned(),
         data: serde_json::to_string(&envelope).unwrap(),
         retry: None,
     };
@@ -318,12 +127,12 @@ fn an_id_that_disagrees_with_the_envelope_seq_is_a_mismatch() {
 }
 
 #[test]
-fn an_id_without_an_envelope_seq_is_a_mismatch() {
+fn a_missing_sse_id_cannot_become_an_implicit_resume_cursor() {
     let codec = SseCodec::default();
-    let envelope = envelope(StandardFrameType::SessionState, None);
+    let envelope = envelope(1);
     let event = SseEvent {
-        id: Some(1),
-        event: "SESSION_STATE".to_owned(),
+        id: None,
+        event: "event.execution".to_owned(),
         data: serde_json::to_string(&envelope).unwrap(),
         retry: None,
     };
@@ -331,8 +140,8 @@ fn an_id_without_an_envelope_seq_is_a_mismatch() {
         codec.decode(&event),
         Err(SseError::EnvelopeMismatch {
             field: "id".to_owned(),
-            expected: "<none>".to_owned(),
-            actual: "1".to_owned(),
+            expected: "1".to_owned(),
+            actual: "<none>".to_owned(),
         })
     );
 }
@@ -340,9 +149,9 @@ fn an_id_without_an_envelope_seq_is_a_mismatch() {
 #[test]
 fn an_event_name_that_disagrees_with_the_envelope_type_is_a_mismatch() {
     let codec = SseCodec::default();
-    let envelope = envelope(StandardFrameType::SessionState, None);
+    let envelope = envelope(1);
     let event = SseEvent {
-        id: None,
+        id: Some(1),
         event: "TOKEN_DELTA".to_owned(),
         data: serde_json::to_string(&envelope).unwrap(),
         retry: None,
@@ -351,29 +160,23 @@ fn an_event_name_that_disagrees_with_the_envelope_type_is_a_mismatch() {
         codec.decode(&event),
         Err(SseError::EnvelopeMismatch {
             field: "event".to_owned(),
-            expected: "SESSION_STATE".to_owned(),
+            expected: "event.execution".to_owned(),
             actual: "TOKEN_DELTA".to_owned(),
         })
     );
 }
 
 #[test]
-fn an_extension_type_name_is_open_and_not_compared() {
-    let codec = SseCodec::default();
-    let mut envelope = Envelope::new(
-        FrameType::Extension("acme.custom".to_owned()),
-        serde_json::json!({}),
-        1,
-    );
-    envelope.seq = Some(4);
-    let text = codec.encode(&envelope).unwrap();
-    assert!(text.contains("event: acme.custom\n"));
-    let mut decoder = SseDecoder::default();
-    let records = decoder.feed(text.as_bytes()).unwrap();
-    let SseRecord::Event(event) = &records[0] else {
-        panic!("expected an event");
-    };
-    assert_eq!(codec.decode(event).unwrap().kind, envelope.kind);
+fn text_bindings_share_frame_shape_and_enforce_size_before_decode() {
+    let frame = Frame::Event(envelope(4));
+    let raw = serde_json::to_vec(&frame).unwrap();
+    let codec = raep_transport::WebSocketCodec::new(raw.len());
+    assert_eq!(codec.decode_text(&raw).unwrap(), frame);
+    let small = raep_transport::WebSocketCodec::new(raw.len().saturating_sub(1));
+    assert!(matches!(
+        small.decode_text(&raw),
+        Err(raep_transport::WebSocketError::FrameTooLarge { .. })
+    ));
 }
 
 #[test]
@@ -437,22 +240,6 @@ fn retry_and_data_in_one_block_keep_the_event() {
 }
 
 #[test]
-fn every_fragmentation_of_one_record_decodes_identically() {
-    use raep_transport::{SseDecoder, SseRecord};
-    let input = b"id: 42\nevent: HELLO\ndata: {\"a\":1}\n\n".to_vec();
-    for split in 0..=input.len() {
-        let mut decoder = SseDecoder::default();
-        let mut records = decoder.feed(&input[..split]).unwrap();
-        records.extend(decoder.feed(&input[split..]).unwrap());
-        assert_eq!(records.len(), 1, "split at {split}");
-        assert!(
-            matches!(records[0], SseRecord::Event(_)),
-            "split at {split}"
-        );
-    }
-}
-
-#[test]
 fn the_codec_rejects_an_oversized_envelope_data_field() {
     use raep_transport::{SseCodec, SseError, SseEvent};
     let codec = SseCodec::with_limit(16);
@@ -466,4 +253,34 @@ fn the_codec_rejects_an_oversized_envelope_data_field() {
         codec.decode(&event),
         Err(SseError::RecordTooLarge { limit: 16 })
     );
+}
+
+#[test]
+fn a_full_size_json_frame_survives_sse_framing_without_relaxing_payload_limits() {
+    let mut frame = envelope(u64::MAX);
+    let mut fill = |count: usize| {
+        if let Event::Execution(value) = &mut frame.message {
+            value.observation = ExecutionObservation::UnknownState {
+                state: "x".repeat(count),
+            };
+        }
+        frame.clone()
+    };
+    let codec = SseCodec::default();
+    let overhead = codec.event(&fill(0)).unwrap().data.len();
+    let full = fill(codec.max_data_bytes().checked_sub(overhead).unwrap());
+    let raw = codec.encode(&full).unwrap();
+    assert!(raw.len() > codec.max_data_bytes());
+    let records = SseDecoder::default().feed(raw.as_bytes()).unwrap();
+    let Some(SseRecord::Event(record)) = records.first() else {
+        panic!("expected SSE data");
+    };
+    assert_eq!(record.data.len(), codec.max_data_bytes());
+    assert_eq!(codec.decode(record).unwrap(), full);
+    let small = SseCodec::with_limit(codec.max_data_bytes().saturating_sub(1));
+    assert!(small.decoder().feed(raw.as_bytes()).is_ok());
+    assert!(matches!(
+        small.decode(record),
+        Err(SseError::RecordTooLarge { .. })
+    ));
 }

@@ -1,330 +1,276 @@
-use raep_server::admission::{AdmissionPipeline, Decision};
-use raep_server::attachments::{AttachmentError, AttachmentId, AttachmentSet};
-use raep_server::delivery::SessionDelivery;
-use raep_server::dispatch::{Authenticated, Outcome, Request};
-
-/// Runs one frame through the session's dispatch entry, as a carrier does.
-fn dispatch(
-    server: &raep_server::ProtocolServer,
-    request: Request<'_>,
-) -> Result<Outcome, ServerError> {
-    let session_id = request.frame.session_id.clone();
-    let mut handle = server.session(&session_id).unwrap();
-    futures_lite_block_on(handle.dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(&raep_types::OperationCatalog::new(1), request, None))
-}
-
-fn futures_lite_block_on<T>(future: impl std::future::Future<Output = T>) -> T {
-    let mut future = std::pin::pin!(future);
-    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-    loop {
-        match future.as_mut().poll(&mut context) {
-            std::task::Poll::Ready(value) => return value,
-            std::task::Poll::Pending => std::thread::yield_now(),
-        }
-    }
-}
-use raep_server::{ProtocolServer, ServerConfig, ServerError};
-use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType};
+#![cfg(test)]
+//! Transport-independent regression checks on the production admission and delivery owners.
+use raep_core::{DeliveryError, OperationKey};
+use raep_server::{
+    admission::{AdmissionPipeline, Decision, OperationReceipt},
+    attachments::AttachmentSet,
+    delivery::SessionDelivery,
+    ServerConfig, ServerError,
+};
+use raep_types::*;
 use serde_json::json;
 
-fn envelope(kind: StandardFrameType, session: &str) -> Envelope<serde_json::Value> {
-    let mut frame = Envelope::new(FrameType::Standard(kind), json!({"agent_id": "demo"}), 1);
-    frame.session_id = session.to_owned();
-    frame
-}
-
-fn caller(subject: &str) -> Authenticated {
-    Authenticated {
-        principal: raep_ports::Principal::new(subject, None, json!({})),
-        expires_at_millis: None,
+fn principal() -> Principal {
+    Principal {
+        subject: SubjectId::new("alice").unwrap(),
+        tenant: None,
     }
+}
+fn stream(capacity: usize, start: u64) -> SessionDelivery {
+    let mut limits = ServerConfig::default();
+    limits.replay.events = capacity.try_into().unwrap();
+    SessionDelivery::new(SessionId::generate(), StreamId::generate(), &limits, start).unwrap()
+}
+fn event() -> Event {
+    Event::Execution(ExecutionObservationPayload {
+        execution_id: ExecutionId::generate(),
+        observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Active),
+    })
+}
+fn emit(s: &mut SessionDelivery) -> StreamPosition {
+    let frame = s.prepare(event(), None, 0).unwrap();
+    let position = frame.header.metadata.position.clone();
+    s.publish(frame).unwrap();
+    position
 }
 
 #[test]
-fn hello_carries_the_negotiated_contract() {
-    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
-    let hello = server.hello(1).unwrap();
-    assert_eq!(hello.kind, FrameType::Standard(StandardFrameType::Hello));
-    assert_eq!(hello.payload["wire_versions"][0], "1.0");
-    assert_eq!(hello.payload["heartbeat_s"], 20);
-    assert_eq!(hello.payload["draining"], false);
-}
-
-#[test]
-fn sessions_have_independent_delivery_state() {
-    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
-    {
-        let handle = server.session("session-a").unwrap();
-        let mut session = handle.lock();
-        session
-            .delivery_mut()
-            .emit("session-a", StandardFrameType::SessionState, json!({}), 1)
-            .unwrap();
-    }
-    {
-        let handle = server.session("session-b").unwrap();
-        let mut session = handle.lock();
-        session
-            .delivery_mut()
-            .emit("session-b", StandardFrameType::SessionState, json!({}), 1)
-            .unwrap();
-    }
+fn failed_storage_does_not_burn_sequence_or_publish_a_phantom_event() {
+    let mut s = stream(4, 0);
+    let candidate = s.prepare(event(), None, 1).unwrap();
+    assert_eq!(s.high_water(), 0);
+    assert_eq!(s.oldest_retained(), None);
+    assert_eq!(emit(&mut s).sequence.get(), 1);
+    assert!(matches!(
+        s.publish(candidate),
+        Err(DeliveryError::NonContiguous { .. })
+    ));
+    assert_eq!(s.high_water(), 1);
+    let exhausted = stream(4, u64::MAX);
     assert_eq!(
-        server
-            .session("session-a")
-            .unwrap()
-            .lock()
-            .delivery()
-            .high_water(),
-        1
-    );
-    assert_eq!(
-        server
-            .session("session-b")
-            .unwrap()
-            .lock()
-            .delivery()
-            .high_water(),
-        1
+        exhausted.prepare(event(), None, 1),
+        Err(DeliveryError::SequenceExhausted)
     );
 }
 
 #[test]
-fn a_dispatch_attach_establishes_controller_authority() {
-    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
-    let frame = envelope(StandardFrameType::SessionAttach, "session-1");
-    let outcome = dispatch(
-        &server,
-        Request {
-            frame: &frame,
-            caller: &caller("alice"),
-            attachment: None,
-            mode: Some(AttachMode::Controller),
-            now_millis: 1,
-        },
+fn restored_suffix_is_bound_to_the_exact_session_stream_and_snapshot() {
+    let mut live = stream(4, 0);
+    emit(&mut live);
+    let second = live.prepare(event(), None, 0).unwrap();
+    live.publish(second.clone()).unwrap();
+    let third = live.prepare(event(), None, 0).unwrap();
+    let mut restored = SessionDelivery::new(
+        live.session().clone(),
+        live.stream().clone(),
+        &ServerConfig::default(),
+        3,
     )
     .unwrap();
-    assert!(matches!(outcome, Outcome::Accepted { .. }));
-    let handle = server.session("session-1").unwrap();
-    let session = handle.lock();
-    assert!(session.attachments().controller().is_some());
+    assert_eq!(
+        stream(4, 3).restore(second.clone()),
+        Err(DeliveryError::WrongStream)
+    );
+    restored.restore(second).unwrap();
+    assert_eq!(
+        restored.finish_restore(),
+        Err(DeliveryError::IncompleteRecovery)
+    );
+    restored.restore(third).unwrap();
+    restored.finish_restore().unwrap();
+    assert_eq!(emit(&mut restored).sequence.get(), 4);
 }
 
 #[test]
-fn an_unsupported_operation_is_rejected_explicitly() {
-    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
-    let frame = envelope(StandardFrameType::TurnStateChanged, "session-1");
-    let error = dispatch(
-        &server,
-        Request {
-            frame: &frame,
-            caller: &caller("alice"),
-            attachment: None,
-            mode: None,
-            now_millis: 1,
-        },
+fn only_emitted_events_can_be_acknowledged_and_one_reader_cannot_evict_anothers_data() {
+    let mut s = stream(4, 0);
+    let mut bindings = AttachmentSet::new(2);
+    let a = AttachmentId::generate();
+    let b = AttachmentId::generate();
+    let first = s
+        .bind(
+            &mut bindings,
+            a.clone(),
+            principal(),
+            AttachAccess::Observe,
+            None,
+            None,
+        )
+        .unwrap();
+    let second = s
+        .bind(
+            &mut bindings,
+            b.clone(),
+            principal(),
+            AttachAccess::Observe,
+            None,
+            None,
+        )
+        .unwrap();
+    let position = emit(&mut s);
+    assert_eq!(s.events(&bindings, &a, first, 1).unwrap().len(), 1);
+    assert!(s.acknowledge(&bindings, &a, first, &position).is_err());
+    s.record_emitted(&mut bindings, &a, first, &position)
+        .unwrap();
+    s.acknowledge(&bindings, &a, first, &position).unwrap();
+    assert_eq!(s.oldest_retained(), Some(1));
+    assert_eq!(s.events(&bindings, &b, second, 1).unwrap().len(), 1);
+    s.record_emitted(&mut bindings, &b, second, &position)
+        .unwrap();
+    s.acknowledge(&bindings, &b, second, &position).unwrap();
+    assert_eq!(s.oldest_retained(), None);
+    let gap = s.replay(&mut bindings, &a, first, None).unwrap_err();
+    assert_eq!(
+        gap.code,
+        ErrorCode::Standard(StandardErrorCode::ReplayUnavailable)
+    );
+    assert_eq!(gap.replay_gap.unwrap().high_water, Some(position.sequence));
+}
+
+#[test]
+fn future_foreign_and_evicted_cursors_cannot_displace_authority() {
+    let mut s = stream(1, 0);
+    let mut bindings = AttachmentSet::new(2);
+    let a = AttachmentId::generate();
+    let b = AttachmentId::generate();
+    s.bind(
+        &mut bindings,
+        a.clone(),
+        principal(),
+        AttachAccess::AcquireController,
+        None,
+        None,
     )
-    .unwrap_err();
-    assert!(matches!(error, ServerError::UnsupportedOperation(_)));
-    assert_eq!(error.wire_code(), "UNKNOWN_TYPE");
-}
-
-#[test]
-fn an_expired_credential_is_refused_before_dispatch() {
-    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
-    let frame = envelope(StandardFrameType::SessionAttach, "session-1");
-    let expired = Authenticated {
-        principal: raep_ports::Principal::new("alice", None, json!({})),
-        expires_at_millis: Some(10),
+    .unwrap();
+    let first = emit(&mut s);
+    let second = emit(&mut s);
+    let future = StreamPosition {
+        stream: s.stream().clone(),
+        sequence: Sequence::new(3).unwrap(),
     };
-    let error = dispatch(
-        &server,
-        Request {
-            frame: &frame,
-            caller: &expired,
-            attachment: None,
-            mode: None,
-            now_millis: 10,
-        },
-    )
-    .unwrap_err();
-    assert!(matches!(error, ServerError::Expired));
-}
-
-#[test]
-fn observer_input_is_not_controller_input() {
-    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
-    let frame = envelope(StandardFrameType::UserInput, "session-1");
-    let error = dispatch(
-        &server,
-        Request {
-            frame: &frame,
-            caller: &caller("alice"),
-            attachment: None,
-            mode: Some(AttachMode::Observer),
-            now_millis: 1,
-        },
-    )
-    .unwrap_err();
-    assert!(matches!(error, ServerError::NotAuthorizedAttachment));
-}
-
-#[test]
-fn delivery_is_contiguous_and_replayable() {
-    let mut delivery = SessionDelivery::new(4, 4, 0).unwrap();
-    delivery.register_consumer("c1").unwrap();
-    let first = delivery
-        .emit("s", StandardFrameType::SessionState, json!({}), 1)
-        .unwrap();
-    let second = delivery
-        .emit("s", StandardFrameType::SessionState, json!({}), 1)
-        .unwrap();
-    assert_eq!(first.seq, Some(1));
-    assert_eq!(second.seq, Some(2));
-    assert_eq!(delivery.replay_after(0).unwrap().len(), 2);
-    delivery.acknowledge("c1", 2).unwrap();
-    assert_eq!(delivery.oldest_retained(), None);
-}
-
-#[test]
-fn delivery_reports_sequence_exhaustion() {
-    let mut delivery = SessionDelivery::new(4, 4, u64::MAX - 1).unwrap();
-    assert_eq!(delivery.reserve(), Ok(u64::MAX));
-    assert!(delivery.reserve().is_err());
-    assert!(delivery.is_exhausted());
-}
-
-#[test]
-fn attachments_keep_the_controller_until_a_takeover_commits() {
-    let mut set = AttachmentSet::new(4);
-    let first = AttachmentId::new("a1").unwrap();
-    let mut reservation = set
-        .reserve_controller(first.clone(), "alice", false)
-        .unwrap();
-    set.grant(&mut reservation).unwrap();
-    assert!(set.holds_control(&first));
-
-    let second = AttachmentId::new("a2").unwrap();
-    let pending = set.reserve_controller(second.clone(), "bob", true).unwrap();
-    // The reservation alone changes nothing.
-    assert!(set.holds_control(&first));
-    assert!(!set.holds_control(&second));
-    let mut pending = pending;
-    let previous = set.grant(&mut pending).unwrap();
-    assert_eq!(previous, Some(first));
-    assert!(set.holds_control(&second));
-}
-
-#[test]
-fn a_cancelled_takeover_leaves_control_intact() {
-    let mut set = AttachmentSet::new(4);
-    let first = AttachmentId::new("a1").unwrap();
-    let mut reservation = set
-        .reserve_controller(first.clone(), "alice", false)
-        .unwrap();
-    set.grant(&mut reservation).unwrap();
-
-    let pending = set
-        .reserve_controller(AttachmentId::new("a2").unwrap(), "bob", true)
-        .unwrap();
-    set.cancel(pending);
-    assert!(set.holds_control(&first));
-}
-
-#[test]
-fn a_second_controller_without_takeover_is_refused() {
-    let mut set = AttachmentSet::new(4);
-    let first = AttachmentId::new("a1").unwrap();
-    let mut reservation = set
-        .reserve_controller(first.clone(), "alice", false)
-        .unwrap();
-    set.grant(&mut reservation).unwrap();
-    assert_eq!(
-        set.reserve_controller(AttachmentId::new("a2").unwrap(), "bob", false)
-            .err(),
-        Some(AttachmentError::ControllerHeld { holder: first })
-    );
-}
-
-#[test]
-fn attachments_are_bounded() {
-    let mut set = AttachmentSet::new(1);
-    set.attach_observer(AttachmentId::new("o1").unwrap(), "alice")
-        .unwrap();
-    assert_eq!(
-        set.attach_observer(AttachmentId::new("o2").unwrap(), "bob")
-            .err(),
-        Some(AttachmentError::LimitReached { max: 1 })
-    );
-}
-
-#[test]
-fn admission_binds_the_principal_and_replays_the_outcome() {
-    let mut pipeline = AdmissionPipeline::new(8).unwrap();
-    let frame = envelope(StandardFrameType::UserInput, "session-1");
-    let Decision::Execute(receipt, reservation) =
-        pipeline.admit(&frame, "principal-a", "session-1").unwrap()
-    else {
-        panic!("first admission executes");
+    let foreign = StreamPosition {
+        stream: StreamId::generate(),
+        sequence: first.sequence,
     };
-    assert_eq!(
-        pipeline.admit(&frame, "principal-a", "session-1").unwrap(),
-        Decision::Duplicate
-    );
-    pipeline
-        .settle(&reservation, json!({"accepted": true}), true, 10)
-        .unwrap();
-    let replay = pipeline.admit(&frame, "principal-a", "session-1").unwrap();
-    assert!(matches!(
-        replay,
-        Decision::Replay {
-            outcome: Some(_),
-            ..
+    for cursor in [Some(&future), Some(&foreign), None] {
+        let error = s
+            .bind(
+                &mut bindings,
+                b.clone(),
+                principal(),
+                AttachAccess::ReplaceController {
+                    expected: a.clone(),
+                },
+                None,
+                cursor,
+            )
+            .unwrap_err();
+        if cursor.is_none() {
+            assert_eq!(error.replay_gap.unwrap().earliest, Some(second.sequence))
         }
-    ));
-
-    // Another principal never sees that outcome.
-    let other = pipeline.admit(&frame, "principal-b", "session-1").unwrap();
-    assert!(matches!(other, Decision::Execute(..)));
-    assert_eq!(receipt.key.principal(), "principal-a");
+        assert!(bindings.holds_control(&a));
+        assert!(!bindings.contains(&b));
+    }
+    assert!(s
+        .bind(
+            &mut bindings,
+            b.clone(),
+            principal(),
+            AttachAccess::ReplaceController {
+                expected: AttachmentId::generate()
+            },
+            None,
+            Some(&first)
+        )
+        .is_err());
+    let generation = s
+        .bind(
+            &mut bindings,
+            b.clone(),
+            principal(),
+            AttachAccess::ReplaceController {
+                expected: a.clone(),
+            },
+            None,
+            Some(&first),
+        )
+        .unwrap();
+    assert!(bindings.holds_control(&b));
+    assert!(!bindings.holds_control(&a));
+    assert_eq!(s.events(&bindings, &b, generation, 2).unwrap().len(), 1);
 }
 
 #[test]
-fn admission_rejects_conflicting_reuse_and_unsupported_versions() {
-    let mut pipeline = AdmissionPipeline::new(8).unwrap();
-    let mut frame = envelope(StandardFrameType::UserInput, "session-1");
-    let Decision::Execute(_, _) = pipeline.admit(&frame, "p", "session-1").unwrap() else {
-        panic!("executes");
-    };
-    frame.payload = json!({"prompt": "different"});
-    assert!(matches!(
-        pipeline.admit(&frame, "p", "session-1"),
-        Err(ServerError::IdempotencyConflict)
-    ));
-
-    let mut old = envelope(StandardFrameType::Ack, "session-1");
-    old.version = "0.9".to_owned();
-    assert!(matches!(
-        pipeline.admit(&old, "p", "session-1"),
-        Err(ServerError::UnsupportedVersion(_))
-    ));
+fn a_rebound_reader_cannot_inherit_an_older_writers_ack_ceiling() {
+    let mut s = stream(4, 0);
+    let mut bindings = AttachmentSet::new(1);
+    let id = AttachmentId::generate();
+    let old = s
+        .bind(
+            &mut bindings,
+            id.clone(),
+            principal(),
+            AttachAccess::Observe,
+            None,
+            None,
+        )
+        .unwrap();
+    let first = emit(&mut s);
+    let second = emit(&mut s);
+    for p in [&first, &second] {
+        s.record_emitted(&mut bindings, &id, old, p).unwrap();
+    }
+    let new = s
+        .bind(
+            &mut bindings,
+            id.clone(),
+            principal(),
+            AttachAccess::Observe,
+            Some(old),
+            Some(&first),
+        )
+        .unwrap();
+    assert!(s.record_emitted(&mut bindings, &id, old, &second).is_err());
+    assert!(s.acknowledge(&bindings, &id, old, &second).is_err());
+    assert!(s.acknowledge(&bindings, &id, new, &second).is_err());
+    s.record_emitted(&mut bindings, &id, new, &second).unwrap();
+    s.acknowledge(&bindings, &id, new, &second).unwrap();
 }
 
+#[path = "protocol/invocation.rs"]
+mod invocation;
 #[test]
-fn the_fingerprint_ignores_transport_only_fields() {
-    let mut first = envelope(StandardFrameType::UserInput, "session-1");
-    let mut second = first.clone();
-    second.timestamp = 9_999;
-    second.id = raep_types::FrameId::generate();
-    first.ext = Some(json!({"trace_id": "a"}));
-    second.ext = Some(json!({"trace_id": "b"}));
-    assert_eq!(
-        raep_server::idempotency::request_fingerprint(&first).unwrap(),
-        raep_server::idempotency::request_fingerprint(&second).unwrap()
-    );
-    second.payload = json!({"prompt": "changed"});
-    assert_ne!(
-        raep_server::idempotency::request_fingerprint(&first).unwrap(),
-        raep_server::idempotency::request_fingerprint(&second).unwrap()
-    );
+fn frame_limit_is_applied_before_storage_and_when_recovering_a_larger_peers_stream() {
+    let live = stream(2, 0);
+    let frame = live.prepare(event(), None, 0).unwrap();
+    let size = serde_json::to_vec(&frame).unwrap().len();
+    let mut config = ServerConfig::default();
+    config.connection.frame_bytes = u64::try_from(size.saturating_sub(1))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let mut small =
+        SessionDelivery::new(live.session().clone(), live.stream().clone(), &config, 0).unwrap();
+    assert!(matches!(
+        small.prepare(event(), None, 0),
+        Err(DeliveryError::FrameLimit { .. })
+    ));
+    assert!(matches!(
+        small.publish(frame.clone()),
+        Err(DeliveryError::FrameLimit { .. })
+    ));
+    assert_eq!(small.high_water(), 0);
+    let mut restricted =
+        SessionDelivery::new(live.session().clone(), live.stream().clone(), &config, 1).unwrap();
+    assert!(matches!(
+        restricted.restore(frame.clone()),
+        Err(DeliveryError::FrameLimit { .. })
+    ));
+    config.connection.frame_bytes = u64::try_from(size).unwrap().try_into().unwrap();
+    config.replay.bytes = size.try_into().unwrap();
+    let mut exact =
+        SessionDelivery::new(live.session().clone(), live.stream().clone(), &config, 0).unwrap();
+    exact.publish(frame).unwrap();
+    emit(&mut exact);
+    assert_eq!(exact.oldest_retained(), Some(2));
 }

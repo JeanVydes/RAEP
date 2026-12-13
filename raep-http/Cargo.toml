@@ -7,12 +7,20 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+raep-transport = { path = "../raep-transport" }
 axum = { version = "0.8", features = ["ws"] }
-futures-util = "0.3"
+futures-util = { version = "0.3", features = ["sink"] }
 raep-server = { path = "../raep-server" }
-raep-domain = { path = "../raep-domain" }
 raep-ports = { path = "../raep-ports" }
 raep-types = { path = "../raep-types" }
 serde_json.workspace = true
-serde.workspace = true
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+futures-lite = "2"
+tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+tokio-tungstenite = "0.29"
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

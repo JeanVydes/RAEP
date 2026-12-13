@@ -8,7 +8,7 @@ Multiple permanent branches risked divergent architecture.
 
 ## Decision
 
-`main` is the only permanent branch; work happens on one coherent temporary branch (`refactor/raep-protocol-infrastructure`) with isolated worktrees for subagents.
+`main` is the only permanent branch; work happens on one coherent temporary branch with isolated worktrees for subagents.
 
 ## Alternatives considered
 

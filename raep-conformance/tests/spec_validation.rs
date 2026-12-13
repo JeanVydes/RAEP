@@ -1,85 +1,45 @@
-//! Validates the repository's official schemas and vectors exactly as the
-//! published contract requires, without a Python dependency.
-//!
-//! This is the Rust equivalent of `validate.py`: every vector's expected
-//! validity must match what the frame schema accepts, and every scenario must
-//! satisfy the scenario schema.
-
-use raep_conformance::{load_frame_vectors, SchemaRegistry};
+#![cfg(test)]
+//! Check all schema references, including paths not reached by valid vectors.
+use jsonschema::{Draft, JSONSchema};
+use raep_conformance::load_frame_vectors;
 use serde_json::Value;
 
-const VECTORS: &str = include_str!("../../vectors.json");
-const SCHEMAS: &str = include_str!("../../schemas.json");
-
-#[test]
-fn every_frame_vector_matches_its_declared_validity() {
-    let registry = SchemaRegistry::from_document(SCHEMAS).unwrap();
-    let mut checked = 0;
-    for vector in load_frame_vectors(VECTORS).unwrap() {
-        let accepted = registry.validate_frame(&vector.frame).is_ok();
-        assert_eq!(
-            accepted, vector.valid,
-            "{}: schema accepted = {accepted}, vector says {}",
-            vector.id, vector.valid
-        );
-        checked += 1;
-    }
-    assert!(checked > 0, "the vector document has no frames");
-}
-
-#[test]
-fn every_scenario_satisfies_the_scenario_schema() {
-    let registry = SchemaRegistry::from_document(SCHEMAS).unwrap();
-    let document: Value = serde_json::from_str(VECTORS).unwrap();
-    let scenarios = document["scenarios"].as_array().unwrap();
-    assert!(!scenarios.is_empty());
-    for scenario in scenarios {
-        registry
-            .validate_by_id_public(
-                "https://raep.vyde.dev/v1/payloads/conformance_scenario.json",
-                scenario,
-            )
-            .unwrap_or_else(|errors| panic!("{:?}: {errors:?}", scenario.get("id")));
-    }
-}
-
-#[test]
-fn no_schema_reference_resolves_remotely() {
-    // Every `$ref` in the schema document is either a local fragment or an
-    // absolute `$id` present in the same document, so validation never needs
-    // the network.
-    let schemas: Vec<Value> = serde_json::from_str(SCHEMAS).unwrap();
-    let ids: std::collections::HashSet<&str> = schemas
-        .iter()
-        .filter_map(|schema| schema["$id"].as_str())
-        .collect();
-    fn walk<'a>(
-        value: &'a Value,
-        ids: &std::collections::HashSet<&'a str>,
-        failures: &mut Vec<String>,
-    ) {
-        match value {
-            Value::Object(map) => {
-                if let Some(Value::String(reference)) = map.get("$ref") {
-                    if !reference.starts_with('#') && !ids.contains(reference.as_str()) {
-                        failures.push(reference.clone());
-                    }
+fn check_local(root: &Value, node: &Value) {
+    match node {
+        Value::Object(fields) => {
+            for (key, item) in fields {
+                if matches!(key.as_str(), "$ref" | "$dynamicRef" | "$recursiveRef") {
+                    let path = item
+                        .as_str()
+                        .and_then(|s| s.strip_prefix('#'))
+                        .expect("nonlocal reference");
+                    assert!(root.pointer(path).is_some(), "unresolved reference {item}");
                 }
-                for value in map.values() {
-                    walk(value, ids, failures);
-                }
+                check_local(root, item);
             }
-            Value::Array(items) => {
-                for item in items {
-                    walk(item, ids, failures);
-                }
-            }
-            _ => {}
         }
+        Value::Array(items) => items.iter().for_each(|item| check_local(root, item)),
+        _ => {}
     }
-    let mut failures = Vec::new();
-    for schema in &schemas {
-        walk(schema, &ids, &mut failures);
+}
+
+#[test]
+fn generated_schema_resolves_offline_and_agrees_with_both_vector_polarities() {
+    let schema: Value = serde_json::from_str(include_str!("../../schemas.json")).unwrap();
+    check_local(&schema, &schema);
+    let validator = JSONSchema::options()
+        .with_draft(Draft::Draft202012)
+        .compile(&schema)
+        .unwrap();
+    let cases = load_frame_vectors(include_str!("../../vectors.json")).unwrap();
+    assert!(cases.iter().any(|v| v.valid));
+    assert!(cases.iter().any(|v| !v.valid));
+    for vector in cases {
+        assert_eq!(
+            validator.is_valid(&vector.frame),
+            vector.valid,
+            "{}",
+            vector.id
+        );
     }
-    assert!(failures.is_empty(), "unresolved references: {failures:?}");
 }

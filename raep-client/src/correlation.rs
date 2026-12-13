@@ -3,15 +3,15 @@
 //! Request correlation.
 //!
 //! Every request the client sends has an envelope id; a server answer refers
-//! to it with `ref`. Correlation is bounded: when every slot is occupied, a
+//! to it in response metadata. Correlation is bounded: when every slot is occupied, a
 //! new request is refused with [`ClientError::CorrelationFull`] instead of
 //! silently forgetting an outstanding one. A caller that abandons a request
 //! (cancellation, timeout, failed send) releases its slot with
-//! [`Correlation::forget`].
+//! [`crate::Client::forget`].
 
-use crate::ClientError;
-use raep_types::FrameId;
-use std::collections::BTreeSet;
+use crate::{ClientError, Unanswered};
+use raep_types::*;
+use std::collections::BTreeMap;
 
 /// The outcome of matching one inbound frame.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -23,6 +23,16 @@ pub enum Correlated {
         /// The answer frame id.
         answer: FrameId,
     },
+    /// The event is related to a pending request but does not finish it.
+    ///
+    /// For example, a lifecycle observation can refer to the submitted frame;
+    /// the request remains pending until its correlated response arrives.
+    RelatedEvent {
+        /// The request this event relates to.
+        request: FrameId,
+        /// The related event frame id.
+        event: FrameId,
+    },
     /// The frame is an unsolicited event.
     Event,
     /// The frame answers an id the client never sent or already forgot.
@@ -32,91 +42,79 @@ pub enum Correlated {
     },
 }
 
-/// Bounded pending-request bookkeeping.
-#[derive(Clone, Debug)]
-pub struct Correlation {
-    capacity: usize,
-    pending: BTreeSet<FrameId>,
+#[derive(Debug, Default)]
+pub(crate) struct Requests {
+    pub pending: BTreeMap<FrameId, Unanswered>,
+    pub previous: Vec<Unanswered>,
 }
 
-impl Correlation {
-    /// Creates correlation state with a positive bound.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ClientError::InvalidCapacity`] for zero capacity.
-    pub fn new(capacity: usize) -> Result<Self, ClientError> {
-        if capacity == 0 {
-            return Err(ClientError::InvalidCapacity);
+impl Requests {
+    pub fn check(
+        &self,
+        request: &Envelope<Request>,
+        capacity: usize,
+        binding: Option<&Attachment>,
+    ) -> Result<(), ClientError> {
+        if self.pending.contains_key(&request.header.id) {
+            return Err(ClientError::DuplicateRequest);
         }
-        Ok(Self {
-            capacity,
-            pending: BTreeSet::new(),
-        })
-    }
-
-    /// Records a request the client just sent.
-    ///
-    /// Tracking an already pending id is a no-op: one request occupies one
-    /// slot.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ClientError::CorrelationFull`] when every slot is occupied.
-    /// The caller must first resolve or [`Correlation::forget`] a request; no
-    /// pending request is evicted to make room.
-    pub fn track(&mut self, id: FrameId) -> Result<(), ClientError> {
-        if self.pending.contains(&id) {
-            return Ok(());
+        if self.pending.len() >= capacity {
+            return Err(ClientError::CorrelationFull { capacity });
         }
-        if self.pending.len() >= self.capacity {
-            return Err(ClientError::CorrelationFull {
-                capacity: self.capacity,
-            });
+        if matches!(request.message, Request::Attach(_))
+            && (binding.is_some()
+                || self
+                    .pending
+                    .values()
+                    .any(|r| matches!(r.request(), Request::Attach(_))))
+        {
+            return Err(ClientError::Attachment);
         }
-        self.pending.insert(id);
-        Ok(())
-    }
-
-    /// Releases one pending request without an answer.
-    ///
-    /// Returns whether it was pending. Used when a request is abandoned, or
-    /// when the carrier refused the frame after it was tracked.
-    pub fn forget(&mut self, id: &FrameId) -> bool {
-        self.pending.remove(id)
-    }
-
-    /// Matches an inbound frame against the pending requests, resolving the
-    /// request it answers.
-    pub fn observe<F: FnOnce() -> FrameId>(
-        &mut self,
-        reference: Option<&FrameId>,
-        own_id: F,
-    ) -> Correlated {
-        match reference {
-            None => Correlated::Event,
-            Some(reference) => {
-                if self.pending.remove(reference) {
-                    Correlated::Answer {
-                        request: reference.clone(),
-                        answer: own_id(),
-                    }
-                } else {
-                    Correlated::UnknownReference {
-                        reference: reference.clone(),
-                    }
-                }
+        if let Some(id) = request.message.attachment() {
+            if binding.map(|a| &a.attachment) != Some(id) {
+                return Err(ClientError::Attachment);
             }
         }
+        Ok(())
     }
-
-    /// Returns the number of pending requests.
-    pub fn len(&self) -> usize {
-        self.pending.len()
+    pub fn related(&self, event: &Envelope<Event>) -> Correlated {
+        match &event.header.metadata.request {
+            None => Correlated::Event,
+            Some(id) if self.pending.contains_key(id) => Correlated::RelatedEvent {
+                request: id.clone(),
+                event: event.header.id.clone(),
+            },
+            Some(id) => Correlated::UnknownReference {
+                reference: id.clone(),
+            },
+        }
     }
+}
 
-    /// Returns whether nothing is pending.
-    pub fn is_empty(&self) -> bool {
-        self.pending.is_empty()
+pub(crate) fn answers(request: &Request, response: &Response) -> bool {
+    match (request, response) {
+        (_, Response::Rejected(_))
+        | (Request::Discover(_), Response::Discovery(_))
+        | (Request::Submit(_), Response::Accepted(_))
+        | (Request::Invoke(_), Response::Invoked(_)) => true,
+        (Request::Attach(r), Response::Attached(actual)) => {
+            let target = match &r.target {
+                SessionTarget::Existing(id) => *id == actual.session,
+                SessionTarget::Create(_) => true,
+            };
+            target && r.access.mode() == actual.mode
+        }
+        (Request::Detach(r), Response::Detached(id)) => r.attachment == *id,
+        (Request::Close(_), Response::Closed(_)) => true,
+        (Request::Resource(r), Response::Resource(item)) => item.resource == r.resource,
+        (Request::Presentation(r), Response::Presentation(view)) => view.resource == r.resource,
+        (Request::Cancel(r), Response::CancellationRequested(id)) => r.execution == *id,
+        (Request::RespondInteraction(r), Response::InteractionReceived(id)) => r.interaction == *id,
+        (Request::Steer(r), Response::Steered(result)) => {
+            r.execution == result.execution && r.invocation == result.invocation
+        }
+        (Request::Transfer(_), Response::Transferred(_)) => true,
+        (Request::StreamInput(r), Response::InputReceived(id)) => r.message == *id,
+        _ => false,
     }
 }

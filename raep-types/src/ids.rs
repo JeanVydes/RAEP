@@ -5,26 +5,23 @@ use std::fmt;
 use uuid::Uuid;
 
 macro_rules! id_type {
-    ($(#[$meta:meta])* $name:ident) => {
+    ($(#[$meta:meta])* $name:ident, $validate:expr, $pattern:literal) => {
         $(#[$meta])*
-        #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-        #[serde(transparent)]
-        pub struct $name(String);
+        #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize, schemars::JsonSchema)]
+        #[serde(try_from = "String")]
+        #[schemars(!try_from)]
+        pub struct $name(#[schemars(length(min=1,max=128),regex(pattern=$pattern))] String);
 
         impl $name {
             /// Creates an identifier from a non-empty, bounded string.
             pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
                 let value = value.into();
-                if value.is_empty() || value.chars().count() > 128 {
+                if value.is_empty() || value.len()>512 || value.chars().count() > 128 || !($validate)(&value) {
                     return Err(IdentifierError);
                 }
                 Ok(Self(value))
             }
 
-            /// Creates a fresh identifier for local correlation.
-            pub fn generate() -> Self {
-                Self(Uuid::new_v4().to_string())
-            }
 
             /// Returns the identifier text.
             pub fn as_str(&self) -> &str {
@@ -32,7 +29,9 @@ macro_rules! id_type {
             }
         }
 
-        impl fmt::Display for $name {
+        impl TryFrom<String> for $name {type Error=IdentifierError;fn try_from(value:String)->Result<Self,Self::Error>{Self::new(value)}}
+impl std::str::FromStr for $name {type Err=IdentifierError;fn from_str(value:&str)->Result<Self,Self::Err>{Self::new(value)}}
+impl fmt::Display for $name {
             fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str(&self.0)
             }
@@ -46,65 +45,55 @@ pub struct IdentifierError;
 
 impl fmt::Display for IdentifierError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("identifier must contain between 1 and 128 characters")
+        formatter.write_str("identifier violates grammar or 1..=128 character bound")
     }
 }
 
 impl std::error::Error for IdentifierError {}
 
+macro_rules! identities {
+($($name:ident),+)=>{$(
+id_type!(#[doc=concat!("Opaque ",stringify!($name)," (1–128 Unicode scalar values).")] $name, |_:&str|true, "^[\\s\\S]+$");
+impl $name {
+/// Fresh local correlation identifier, never a proof of authority.
+pub fn generate()->Self{Self(Uuid::new_v4().to_string())}
+}
+)+}
+}
+identities!(
+    FrameId,
+    SessionId,
+    ToolCallId,
+    AgentId,
+    ClientId,
+    ConnectionId,
+    AttachmentId,
+    ExecutionId,
+    MessageId,
+    InteractionId,
+    InvocationId,
+    SubjectId,
+    TenantId,
+    ResourceId,
+    StreamId,
+    ToolName,
+    ViewId,
+    ContractVersion
+);
+fn valid_component(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+}
 id_type!(
-    /// A frame identifier.
-    FrameId
+    /// Case-sensitive namespace and local name, separated by dots. At least two components.
+    ExtensionName,
+    |s: &str| s.contains('.') && s.split('.').all(valid_component),
+    r"^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$"
 );
 id_type!(
-    /// A session identifier.
-    SessionId
-);
-id_type!(
-    /// A turn identifier.
-    TurnId
-);
-id_type!(
-    /// A detached job identifier.
-    JobId
-);
-id_type!(
-    /// A tool-call identifier.
-    ToolCallId
-);
-id_type!(
-    /// An agent descriptor identifier.
-    AgentId
-);
-id_type!(
-    /// An authenticated principal identifier.
-    PrincipalId
-);
-id_type!(
-    /// A logical client instance identifier.
-    ClientId
-);
-id_type!(
-    /// A physical transport connection identifier.
-    ConnectionId
-);
-id_type!(
-    /// A client attachment to one session.
-    AttachmentId
-);
-id_type!(
-    /// One execution of agent work.
-    ExecutionId
-);
-id_type!(
-    /// The caller-supplied identity of one admitted operation.
-    OperationId
-);
-id_type!(
-    /// A capability registry name.
-    CapabilityId
-);
-id_type!(
-    /// A presentation view identifier.
-    ViewId
+    /// Well-formed unrecognized standard name. Never operational.
+    UnknownCapabilityName,
+    |s: &str| valid_component(s) && crate::StandardCapability::parse(s).is_none(),
+    r"^[a-z][a-z0-9_-]*$"
 );

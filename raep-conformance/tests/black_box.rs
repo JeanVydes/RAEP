@@ -1,606 +1,234 @@
-//! Black-box conformance over the real carriers.
-//!
-//! The reference server is launched on an ephemeral port and driven exactly as
-//! a client would: an actual WebSocket connection and actual HTTP requests
-//! with an actual SSE stream. Nothing below reaches into server or carrier
-//! internals to build an expectation; every assertion is about an observable
-//! wire outcome.
-
+//! Complete carrier paths, using the public router and real runtime ports.
+//! Pull SSE bodies explicitly so a revocation test cannot race kernel buffering.
+#![cfg(test)]
+use axum::{
+    body::{to_bytes, Body},
+    http::{Request as Http, StatusCode},
+    response::Response as HttpReply,
+    Router,
+};
 use futures_util::StreamExt;
-use std::net::SocketAddr;
-use std::time::Duration;
-use tokio::net::TcpListener;
+use raep_conformance::reference_runtime::ReferenceRuntime;
+use raep_ports::{
+    Authentication, Authenticator as AuthPort, Authorization, Authorizer, BoxFuture, ScopeCheck,
+};
+use raep_server::{ProtocolServer, RuntimeBinding, ServerConfig};
+use raep_types::*;
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::time::timeout;
+use tower::ServiceExt;
+#[path = "support/auth.rs"]
+mod auth;
+#[path = "black_box/http.rs"]
+mod http;
+#[path = "black_box/socket.rs"]
+mod socket;
 
-const CREDENTIAL: &str = "alice";
+fn now() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
 
-#[derive(Clone)]
-struct TestAuthenticator;
-
-impl raep_ports::Authenticator for TestAuthenticator {
+#[derive(Clone, Default)]
+struct Policy {
+    deny_read: Arc<AtomicBool>,
+    expiry: Option<i64>,
+}
+impl AuthPort for Policy {
     type Error = raep_http::auth::AuthError;
-
     fn authenticate<'a>(
         &'a self,
         credential: &'a str,
-    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authentication, Self::Error>> {
+    ) -> BoxFuture<'a, Result<Authentication, Self::Error>> {
         Box::pin(async move {
-            match credential {
-                CREDENTIAL => Ok(raep_ports::Authentication {
-                    principal: raep_ports::Principal::new("alice", None, serde_json::json!({})),
-                    expires_at_millis: None,
-                }),
-                "expired" => Ok(raep_ports::Authentication {
-                    principal: raep_ports::Principal::new("alice", None, serde_json::json!({})),
-                    expires_at_millis: Some(0),
-                }),
-                _ => Err(raep_http::auth::AuthError::Invalid),
-            }
+            let mut identity = auth::Authenticator.authenticate(credential).await?;
+            identity.expires_at_millis = self.expiry;
+            Ok(identity)
         })
     }
-
-    fn refresh<'a>(
-        &'a self,
-        credential: &'a str,
-    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authentication, Self::Error>> {
-        self.authenticate(credential)
+    fn refresh<'a>(&'a self, c: &'a str) -> BoxFuture<'a, Result<Authentication, Self::Error>> {
+        self.authenticate(c)
     }
 }
-
-#[derive(Clone)]
-struct TestAuthorizer;
-
-impl raep_ports::Authorizer for TestAuthorizer {
+impl Authorizer for Policy {
     type Error = std::convert::Infallible;
-
     fn authorize<'a>(
         &'a self,
-        principal: &'a str,
-        _scope: &'a raep_domain::Scope,
-    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authorization, Self::Error>> {
-        // Only alice is granted anything; every other principal is denied.
+        p: &'a Principal,
+        check: &'a ScopeCheck,
+    ) -> BoxFuture<'a, Result<Authorization, Self::Error>> {
         Box::pin(async move {
-            Ok(if principal == "alice" {
-                raep_ports::Authorization::Allowed
-            } else {
-                raep_ports::Authorization::Denied {
-                    reason: "not granted".to_owned(),
-                }
-            })
+            if self.deny_read.load(Ordering::SeqCst)
+                && check.scope == Scope::Standard(StandardScope::Observe)
+            {
+                return Ok(Authorization::Denied {
+                    reason: "grant withdrawn".into(),
+                });
+            }
+            auth::AllowAlice.authorize(p, check).await
         })
     }
 }
-
-/// Starts the reference server and returns its address.
-async fn serve() -> SocketAddr {
-    let server = raep_server::ProtocolServer::without_runtime(raep_server::ServerConfig::default())
-        .expect("valid config");
-    let state = raep_http::shared_state(server, TestAuthorizer, TestAuthenticator, 1024)
-        .expect("valid state");
-    let app = raep_http::router(state);
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let address = listener.local_addr().expect("address");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    address
+fn app<A: Authorizer + Send + Sync + 'static>(
+    host: RuntimeBinding,
+    policy: A,
+    identity: Policy,
+) -> Router {
+    let server = ProtocolServer::with_runtime(ServerConfig::default(), host).unwrap();
+    raep_http::router(raep_http::shared_state(server, policy, identity, 8).unwrap())
 }
-
-async fn websocket(
-    address: SocketAddr,
-    credential: Option<&str>,
-) -> Result<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    tokio_tungstenite::tungstenite::Error,
-> {
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    let mut request = format!("ws://{address}/raep/v1/ws")
-        .into_client_request()
-        .expect("valid request");
-    request
-        .headers_mut()
-        .insert("Sec-WebSocket-Protocol", "raep.v1".parse().expect("header"));
-    if let Some(credential) = credential {
-        request.headers_mut().insert(
-            "Authorization",
-            format!("Bearer {credential}").parse().expect("header"),
-        );
-    }
-    tokio_tungstenite::connect_async(request)
-        .await
-        .map(|(socket, _)| socket)
+fn negotiation() -> Frame {
+    Envelope::new(
+        FrameId::generate(),
+        now(),
+        (),
+        Control::Negotiate(Negotiate {
+            client: ClientId::generate(),
+            capabilities: vec![],
+        }),
+    )
+    .into()
 }
-
-async fn next_json(
-    socket: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-) -> serde_json::Value {
-    use tokio_tungstenite::tungstenite::Message;
-    let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
-        .await
-        .expect("no timeout")
-        .expect("a frame")
-        .expect("a valid frame");
-    match message {
-        Message::Text(text) => serde_json::from_str(&text).expect("a JSON envelope"),
-        other => panic!("expected a text frame, got {other:?}"),
-    }
+fn request(body: Request) -> Frame {
+    Envelope::new(FrameId::generate(), now(), (), body).into()
 }
-
-/// Sends one envelope as a text frame.
-async fn send_json(
-    socket: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-    value: &serde_json::Value,
-) {
-    use futures_util::SinkExt;
-    use tokio_tungstenite::tungstenite::Message;
-    socket
-        .send(Message::Text(serde_json::to_string(value).unwrap().into()))
-        .await
-        .expect("send");
-}
-
-fn envelope(kind: &str, session: &str, id: &str, payload: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({
-        "version": "1.0",
-        "id": id,
-        "session_id": session,
-        "timestamp": 1,
-        "type": kind,
-        "payload": payload,
+fn create() -> Request {
+    Request::Attach(AttachRequest {
+        target: SessionTarget::Create(AgentId::new("demo").unwrap()),
+        access: AttachAccess::AcquireController,
+        invocation: InvocationId::generate(),
+        after: None,
     })
 }
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_websocket_connection_executes_real_operations() {
-    let address = serve().await;
-    let mut socket = websocket(address, Some(CREDENTIAL)).await.expect("connect");
-
-    let hello = next_json(&mut socket).await;
-    assert_eq!(hello["type"], "HELLO");
-    assert_eq!(hello["session_id"], "");
-
-    send_json(
-        &mut socket,
-        &envelope(
-            "SESSION_ATTACH",
-            "session-1",
-            "attach-1",
-            serde_json::json!({"agent_id": "demo", "mode": "controller"}),
-        ),
-    )
-    .await;
-    let attached = next_json(&mut socket).await;
-    assert_eq!(attached["type"], "SESSION_ATTACHED");
-    assert_eq!(attached["ref"], "attach-1");
-
-    send_json(
-        &mut socket,
-        &envelope(
-            "USER_INPUT",
-            "session-1",
-            "input-1",
-            serde_json::json!({"prompt": "hello"}),
-        ),
-    )
-    .await;
-    let accepted = next_json(&mut socket).await;
-    assert_eq!(accepted["type"], "USER_INPUT_ACCEPTED");
-    assert_eq!(accepted["ref"], "input-1");
-
-    // An unsupported standard operation is answered explicitly.
-    send_json(
-        &mut socket,
-        &envelope("SESSION_FORK", "session-1", "fork-1", serde_json::json!({})),
-    )
-    .await;
-    let error = next_json(&mut socket).await;
-    assert_eq!(error["type"], "ERROR");
-    assert_eq!(error["payload"]["code"], "UNKNOWN_TYPE");
+fn submit(attachment: &Attachment, text: &str) -> SubmitRequest {
+    SubmitRequest {
+        attachment: attachment.attachment.clone(),
+        invocation: InvocationId::generate(),
+        message: Message {
+            id: MessageId::generate(),
+            content: Content::new(vec![ContentPart::Text(text.into())]).unwrap(),
+        },
+    }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unauthenticated_or_expired_websocket_is_refused() {
-    let address = serve().await;
-    assert!(websocket(address, None).await.is_err());
-    assert!(websocket(address, Some("expired")).await.is_err());
-    assert!(websocket(address, Some("nobody")).await.is_err());
+async fn body(response: HttpReply) -> Vec<u8> {
+    to_bytes(response.into_body(), 1_048_576)
+        .await
+        .unwrap()
+        .to_vec()
+}
+struct HttpPeer {
+    router: Router,
+    connection: ConnectionId,
+    binding: Attachment,
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn http_commands_execute_and_their_events_reach_the_sse_stream() {
-    let address = serve().await;
-    let client = reqwest::Client::new();
-
-    // Attach first so the session exists, then subscribe before commanding.
-    let attach = client
-        .post(format!(
-            "http://{address}/raep/v1/sessions/session-1/commands"
-        ))
-        .header("authorization", format!("Bearer {CREDENTIAL}"))
-        .json(&envelope(
-            "SESSION_ATTACH",
-            "session-1",
-            "attach-1",
-            serde_json::json!({"agent_id": "demo"}),
-        ))
-        .send()
-        .await
-        .expect("attach request");
-    assert_eq!(attach.status(), reqwest::StatusCode::ACCEPTED);
-
-    let stream = client
-        .get(format!(
-            "http://{address}/raep/v1/sessions/session-1/events"
-        ))
-        .header("authorization", format!("Bearer {CREDENTIAL}"))
-        .send()
-        .await
-        .expect("stream request");
-    assert_eq!(stream.status(), reqwest::StatusCode::OK);
-
-    let command = client
-        .post(format!(
-            "http://{address}/raep/v1/sessions/session-1/commands"
-        ))
-        .header("authorization", format!("Bearer {CREDENTIAL}"))
-        .json(&envelope(
-            "USER_INPUT",
-            "session-1",
-            "input-1",
-            serde_json::json!({"prompt": "hello"}),
-        ))
-        .send()
-        .await
-        .expect("command request");
-    assert_eq!(command.status(), reqwest::StatusCode::OK);
-    let body: serde_json::Value = command.json().await.expect("JSON body");
-    assert_eq!(body["accepted"], true);
-    assert!(body["outcome"]["seq"].as_u64().unwrap_or(0) >= 1);
-
-    // The sequenced event is observable on the stream. The SSE response stays
-    // open, so read chunks until the expected event appears, with a deadline.
-    let mut stream = stream;
-
-    let found = tokio::time::timeout(Duration::from_secs(10), async {
-        let mut collected = String::new();
-        loop {
-            match stream.chunk().await {
-                Ok(Some(chunk)) => {
-                    collected.push_str(&String::from_utf8_lossy(&chunk));
-                    if collected.contains("USER_INPUT_ACCEPTED") {
-                        return true;
-                    }
-                }
-                Ok(None) | Err(_) => return false,
-            }
+impl HttpPeer {
+    async fn start(host: &ReferenceRuntime, policy: Policy) -> Self {
+        let router = app(host.binding(), policy.clone(), policy);
+        let info = Http::get("/raep/v2/info")
+            .header("authorization", "Bearer alice")
+            .body(Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(info).await.unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Frame>(&body(response).await).unwrap(),
+            Frame::Control(Envelope {
+                message: Control::Hello(_),
+                ..
+            })
+        ));
+        let response = Self::post(&router, None, negotiation()).await;
+        let Frame::Control(Envelope {
+            message: Control::Welcome(w),
+            ..
+        }) = serde_json::from_slice(&body(response).await).unwrap()
+        else {
+            panic!("negotiation failed")
+        };
+        let id = w.connection;
+        let Response::Attached(binding) = Self::send(&router, &id, create(), StatusCode::OK).await
+        else {
+            panic!("attachment failed")
+        };
+        Self {
+            router,
+            connection: id,
+            binding,
         }
-    })
-    .await
-    .expect("the stream produced an event before the timeout");
-    assert!(found, "the accepted input was published to the stream");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn http_errors_are_typed_not_false_successes() {
-    let address = serve().await;
-    let client = reqwest::Client::new();
-    let post = |body: serde_json::Value, credential: &str| {
-        client
-            .post(format!(
-                "http://{address}/raep/v1/sessions/session-1/commands"
-            ))
-            .header("authorization", format!("Bearer {credential}"))
-            .json(&body)
-            .send()
-    };
-
-    let unauthenticated = post(
-        envelope("SESSION_ATTACH", "session-1", "a", serde_json::json!({})),
-        "nobody",
-    )
-    .await
-    .expect("request");
-    assert_eq!(unauthenticated.status(), reqwest::StatusCode::UNAUTHORIZED);
-
-    let unsupported = post(
-        envelope("SESSION_FORK", "session-1", "b", serde_json::json!({})),
-        CREDENTIAL,
-    )
-    .await
-    .expect("request");
-    assert_eq!(
-        unsupported.status(),
-        reqwest::StatusCode::UNPROCESSABLE_ENTITY
-    );
-    let body: serde_json::Value = unsupported.json().await.expect("JSON body");
-    assert_eq!(body["error"]["code"], "UNKNOWN_TYPE");
-
-    let mismatched = post(
-        envelope(
-            "SESSION_ATTACH",
-            "other-session",
-            "c",
-            serde_json::json!({}),
-        ),
-        CREDENTIAL,
-    )
-    .await
-    .expect("request");
-    assert_eq!(mismatched.status(), reqwest::StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_duplicate_operation_does_not_repeat_its_effect() {
-    let address = serve().await;
-    let client = reqwest::Client::new();
-    let post = |body: serde_json::Value| {
-        client
-            .post(format!(
-                "http://{address}/raep/v1/sessions/session-1/commands"
-            ))
-            .header("authorization", format!("Bearer {CREDENTIAL}"))
-            .json(&body)
-            .send()
-    };
-    post(envelope(
-        "SESSION_ATTACH",
-        "session-1",
-        "attach-1",
-        serde_json::json!({"agent_id": "demo"}),
-    ))
-    .await
-    .expect("attach");
-
-    let input = envelope(
-        "USER_INPUT",
-        "session-1",
-        "input-1",
-        serde_json::json!({"prompt": "hello"}),
-    );
-    let first: serde_json::Value = post(input.clone())
-        .await
-        .expect("first")
-        .json()
-        .await
-        .expect("JSON");
-    let second: serde_json::Value = post(input)
-        .await
-        .expect("second")
-        .json()
-        .await
-        .expect("JSON");
-    let first_seq = first["outcome"]["seq"].as_u64().expect("a sequence");
-    assert_eq!(second["accepted"], true);
-    assert_eq!(
-        second["outcome"]["seq"].as_u64(),
-        Some(first_seq),
-        "the retry replays the original outcome instead of re-executing"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn session_resources_are_authorized_and_typed() {
-    let address = serve().await;
-    let client = reqwest::Client::new();
-    // Unauthenticated resource reads are refused.
-    let anonymous = client
-        .get(format!(
-            "http://{address}/raep/v1/sessions/session-1/history"
-        ))
-        .send()
-        .await
-        .expect("request");
-    assert_eq!(anonymous.status(), reqwest::StatusCode::UNAUTHORIZED);
-
-    // The reference server exposes no runtime, so history is an explicit
-    // unsupported answer, never an empty page.
-    let history = client
-        .get(format!(
-            "http://{address}/raep/v1/sessions/session-1/history"
-        ))
-        .header("authorization", format!("Bearer {CREDENTIAL}"))
-        .send()
-        .await
-        .expect("request");
-    assert_eq!(history.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
-    let body: serde_json::Value = history.json().await.expect("JSON body");
-    assert_eq!(body["error"]["code"], "UNKNOWN_TYPE");
-
-    // An invalid page bound is rejected before any runtime work.
-    let invalid = client
-        .get(format!(
-            "http://{address}/raep/v1/sessions/session-1/history?limit=0"
-        ))
-        .header("authorization", format!("Bearer {CREDENTIAL}"))
-        .send()
-        .await
-        .expect("request");
-    assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
-
-    let configuration = client
-        .get(format!(
-            "http://{address}/raep/v1/sessions/session-1/configuration"
-        ))
-        .header("authorization", format!("Bearer {CREDENTIAL}"))
-        .send()
-        .await
-        .expect("request");
-    assert_eq!(
-        configuration.status(),
-        reqwest::StatusCode::UNPROCESSABLE_ENTITY
-    );
-}
-
-/// Core profile: the connection lifecycle the RFC requires.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn core_connection_lifecycle() {
-    let address = serve().await;
-    let mut socket = websocket(address, Some(CREDENTIAL)).await.expect("connect");
-    let hello = next_json(&mut socket).await;
-    assert_eq!(hello["type"], "HELLO");
-    assert_eq!(hello["session_id"], "");
-    assert!(hello["payload"]["capabilities"]
-        .as_array()
-        .expect("capabilities")
-        .iter()
-        .any(|capability| capability == "transport.ws"));
-
-    send_json(
-        &mut socket,
-        &envelope(
-            "SESSION_ATTACH",
-            "session-1",
-            "attach-1",
-            serde_json::json!({"agent_id": "demo", "mode": "controller"}),
-        ),
-    )
-    .await;
-    let attached = next_json(&mut socket).await;
-    assert_eq!(attached["type"], "SESSION_ATTACHED");
-    assert_eq!(attached["ref"], "attach-1");
-    assert!(attached["payload"]["last_seq"].is_number());
-
-    // A second connection attaches as observer and may not control.
-    let mut observer = websocket(address, Some(CREDENTIAL)).await.expect("connect");
-    let _ = next_json(&mut observer).await;
-    send_json(
-        &mut observer,
-        &envelope(
-            "SESSION_ATTACH",
-            "session-1",
-            "attach-observer",
-            serde_json::json!({"agent_id": "demo", "mode": "observer"}),
-        ),
-    )
-    .await;
-    let observer_attached = next_json(&mut observer).await;
-    assert_eq!(observer_attached["type"], "SESSION_ATTACHED");
-    send_json(
-        &mut observer,
-        &envelope(
-            "USER_INPUT",
-            "session-1",
-            "input-observer",
-            serde_json::json!({"prompt": "should not run"}),
-        ),
-    )
-    .await;
-    let refused = next_json(&mut observer).await;
-    assert_eq!(refused["type"], "ERROR");
-    assert_eq!(refused["payload"]["code"], "FORBIDDEN");
-
-    // Detach releases the attachment.
-    send_json(
-        &mut socket,
-        &envelope(
-            "SESSION_DETACH",
-            "session-1",
-            "detach-1",
-            serde_json::json!({}),
-        ),
-    )
-    .await;
-    let detached = next_json(&mut socket).await;
-    assert_eq!(detached["type"], "USER_INPUT_ACCEPTED");
-    assert_eq!(detached["payload"]["detached"], true);
-}
-
-/// Resilient profile: ordering, replay and acknowledgement over SSE.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn resilient_replay_and_acknowledgement() {
-    let address = serve().await;
-    let client = reqwest::Client::new();
-    let attach = |id: &str| {
-        envelope(
-            "SESSION_ATTACH",
-            "session-1",
-            id,
-            serde_json::json!({"agent_id": "demo"}),
-        )
-    };
-    let post = |body: serde_json::Value| {
-        client
-            .post(format!(
-                "http://{address}/raep/v1/sessions/session-1/commands"
-            ))
-            .header("authorization", format!("Bearer {CREDENTIAL}"))
-            .json(&body)
-            .send()
-    };
-    post(attach("attach-1")).await.expect("attach");
-
-    // Two executed inputs produce contiguous sequences.
-    for id in ["input-1", "input-2"] {
-        let response = post(envelope(
-            "USER_INPUT",
-            "session-1",
-            id,
-            serde_json::json!({"prompt": "hello"}),
-        ))
-        .await
-        .expect("input");
-        assert_eq!(response.status(), reqwest::StatusCode::OK);
     }
-
-    // A reconnecting stream with Last-Event-ID=1 replays from 2 without gaps.
-    let stream = client
-        .get(format!(
-            "http://{address}/raep/v1/sessions/session-1/events"
-        ))
-        .header("authorization", format!("Bearer {CREDENTIAL}"))
-        .header("last-event-id", "1")
-        .send()
-        .await
-        .expect("stream");
-    assert_eq!(stream.status(), reqwest::StatusCode::OK);
-    let mut stream = stream;
-    // The stream starts with HELLO; the first *sequenced* event is the replay.
-    let first_sequenced = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let chunk = stream.chunk().await.expect("chunk").expect("valid chunk");
-            let text = String::from_utf8_lossy(&chunk).to_string();
-            if let Some(id) = text
-                .lines()
-                .find_map(|line| line.strip_prefix("id: "))
-                .and_then(|id| id.trim().parse::<u64>().ok())
-            {
-                return (id, text);
-            }
+    async fn post(router: &Router, connection: Option<&ConnectionId>, frame: Frame) -> HttpReply {
+        let mut req = Http::post("/raep/v2/commands")
+            .header("authorization", "Bearer alice")
+            .header("content-type", "application/json");
+        if let Some(id) = connection {
+            req = req.header("x-raep-connection-id", id.as_str())
         }
-    })
-    .await
-    .expect("a sequenced event before the timeout");
-    // The first replayed event is the second accepted input (seq 2), never a
-    // duplicate of seq 1 and never a gap.
-    assert_eq!(
-        first_sequenced.0, 2,
-        "replay must start after Last-Event-ID: {}",
-        first_sequenced.1
-    );
-
-    // A malformed Last-Event-ID is an explicit error, not a silent restart.
-    let invalid = client
-        .get(format!(
-            "http://{address}/raep/v1/sessions/session-1/events"
-        ))
-        .header("authorization", format!("Bearer {CREDENTIAL}"))
-        .header("last-event-id", "not-a-number")
-        .send()
-        .await
-        .expect("stream");
-    assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
-
-    // An ACK for a sequence the stream never produced is rejected.
-    let ack = post(envelope(
-        "ACK",
-        "session-1",
-        "ack-1",
-        serde_json::json!({"last_seq": 999}),
-    ))
-    .await
-    .expect("ack");
-    assert_eq!(ack.status(), reqwest::StatusCode::BAD_REQUEST);
+        router
+            .clone()
+            .oneshot(
+                req.body(Body::from(serde_json::to_vec(&frame).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+    async fn send(
+        router: &Router,
+        id: &ConnectionId,
+        command: Request,
+        status: StatusCode,
+    ) -> Response {
+        let frame = request(command);
+        let correlation = frame.id().clone();
+        let response = Self::post(router, Some(id), frame).await;
+        let code = response.status();
+        let bytes = body(response).await;
+        assert_eq!(code, status, "{}", String::from_utf8_lossy(&bytes));
+        let Frame::Response(reply) = serde_json::from_slice(&bytes).unwrap() else {
+            panic!("expected response")
+        };
+        assert_eq!(reply.header.metadata.request, correlation);
+        reply.message
+    }
+    async fn call(&self, command: Request, status: StatusCode) -> Response {
+        Self::send(&self.router, &self.connection, command, status).await
+    }
+    async fn subscribe(&self, after: Option<&str>) -> HttpReply {
+        let mut req = Http::get(format!("/raep/v2/sessions/{}/events", self.binding.session))
+            .header("authorization", "Bearer alice")
+            .header("x-raep-attachment-id", self.binding.attachment.as_str())
+            .header("x-raep-connection-id", self.connection.as_str());
+        if let Some(value) = after {
+            req = req.header("last-event-id", value)
+        }
+        self.router
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+    async fn begin(&self) -> ExecutionId {
+        let Response::Accepted(result) = self
+            .call(
+                Request::Submit(submit(&self.binding, "hello")),
+                StatusCode::OK,
+            )
+            .await
+        else {
+            panic!("submission denied")
+        };
+        result.execution
+    }
 }

@@ -9,15 +9,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rustup@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           toolchain: stable
           components: rustfmt, clippy
+      - run: rustup toolchain install 1.89.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3,cargo-machete@0.10.1
       - uses: astral-sh/setup-uv@v5
       - run: uv venv .venv && uv pip install --python .venv/bin/python jsonschema referencing
       - run: ./scripts/verify.sh
 
   pages:
+    needs: verify
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

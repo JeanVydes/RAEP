@@ -24,4 +24,4 @@ No wire change.
 
 ## Verification
 
-`architecture/transport.md`, `raep-http` tests.
+The RFC binding requirements and `raep-http` tests.

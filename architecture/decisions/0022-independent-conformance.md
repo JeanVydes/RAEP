@@ -16,7 +16,7 @@ Shared libraries do not constitute independent implementations. Stability requir
 
 ## Consequences
 
-The repository reports honestly that only the reference implementation exists here.
+An independent peer must encode and interpret the exchange without calling the implementation under test.
 
 ## Compatibility impact
 
@@ -24,4 +24,4 @@ None.
 
 ## Verification
 
-`architecture/conformance.md`.
+`cargo test --locked -p raep-conformance --test independent_interop`.

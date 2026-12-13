@@ -1,262 +1,261 @@
-//! Production-path acceptance: the protocol server's single dispatch entry.
-//!
-//! These tests use only the public API a carrier uses - a session handle and
-//! [`raep_server::dispatch::Request`] - never a private field or a helper that
-//! bypasses admission.
+#![cfg(test)]
+//! Production path: real handshake, attachment authorization, host effect and replay.
+use raep_ports::*;
+use raep_server::{
+    ConnectionContext, OperationRegistry, ProtocolServer, RuntimeBinding, ServerConfig,
+};
+use raep_types::*;
+use std::{
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+use tokio::sync::Notify;
 
-use raep_server::attachments::AttachmentId;
-use raep_server::dispatch::{Authenticated, Outcome, Request};
-
-/// Runs one frame through the session's dispatch entry, as a carrier does.
-fn dispatch(
-    server: &raep_server::ProtocolServer,
-    request: Request<'_>,
-) -> Result<Outcome, ServerError> {
-    let session_id = request.frame.session_id.clone();
-    let mut handle = server.session(&session_id).unwrap();
-    futures_lite_block_on(handle.dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(&raep_types::OperationCatalog::new(1), request, None))
+#[path = "acceptance/host.rs"]
+mod host;
+use host::Host;
+struct Fixture {
+    server: ProtocolServer,
+    host: Arc<Host>,
+    connection: ConnectionContext,
 }
-
-fn futures_lite_block_on<T>(future: impl std::future::Future<Output = T>) -> T {
-    let mut future = std::pin::pin!(future);
-    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-    loop {
-        match future.as_mut().poll(&mut context) {
-            std::task::Poll::Ready(value) => return value,
-            std::task::Poll::Pending => std::thread::yield_now(),
+impl Fixture {
+    fn new(limit: usize) -> Self {
+        let host = Arc::new(Host::default());
+        let runtime = RuntimeBinding::new(
+            host.clone(),
+            host.clone(),
+            host.clone(),
+            host.clone(),
+            host.clone(),
+            host.clone(),
+            OperationRegistry::new(4, 4096, 4096),
+        );
+        let mut config = ServerConfig::default();
+        config.admission.sessions = limit.try_into().unwrap();
+        let server = ProtocolServer::with_runtime(config, runtime).unwrap();
+        let auth = Authentication {
+            principal: Principal {
+                subject: SubjectId::generate(),
+                tenant: None,
+            },
+            expires_at_millis: None,
+        };
+        let (connection, _) = server
+            .negotiate(
+                auth,
+                Negotiate {
+                    client: ClientId::generate(),
+                    capabilities: vec![],
+                },
+                0,
+            )
+            .unwrap();
+        Self {
+            server,
+            host,
+            connection,
+        }
+    }
+    async fn dispatch(&self, request: Request) -> Response {
+        let id = FrameId::generate();
+        let response = self
+            .server
+            .dispatch(
+                &self.connection,
+                Envelope::new(id.clone(), 0, (), request),
+                self.host.as_ref(),
+                1_900_000_000_000,
+            )
+            .await;
+        assert_eq!(response.header.metadata.request, id);
+        response.message
+    }
+    async fn attach(&self, session: &str, access: AttachAccess) -> Result<AttachmentId, ErrorCode> {
+        match self
+            .dispatch(Request::Attach(AttachRequest {
+                target: SessionTarget::Existing(SessionId::new(session).unwrap()),
+                access,
+                invocation: InvocationId::generate(),
+                after: None,
+            }))
+            .await
+        {
+            Response::Attached(binding) => Ok(binding.attachment),
+            Response::Rejected(error) => Err(error.code),
+            other => panic!("unexpected {other:?}"),
         }
     }
 }
-use raep_server::{ProtocolServer, ServerConfig, ServerError};
-use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType};
-use serde_json::json;
 
-fn caller(subject: &str) -> Authenticated {
-    Authenticated {
-        principal: raep_ports::Principal::new(subject, None, json!({})),
-        expires_at_millis: None,
-    }
-}
-
-fn frame(kind: StandardFrameType, session: &str) -> Envelope<serde_json::Value> {
-    let mut frame = Envelope::new(
-        FrameType::Standard(kind),
-        json!({"agent_id": "demo", "prompt": "hello"}),
-        1,
-    );
-    frame.session_id = session.to_owned();
-    frame
-}
-
-fn server() -> ProtocolServer {
-    ProtocolServer::without_runtime(ServerConfig::default()).expect("valid config")
-}
-
-fn attach(
-    server: &mut ProtocolServer,
-    session: &str,
-    attachment: &AttachmentId,
-    caller: &Authenticated,
-) -> Result<Outcome, ServerError> {
-    let frame = frame(StandardFrameType::SessionAttach, session);
-    dispatch(
-        server,
-        Request {
-            frame: &frame,
-            caller,
-            attachment: Some(attachment),
-            mode: Some(AttachMode::Controller),
-            now_millis: 1,
+fn submit(id: &AttachmentId) -> Request {
+    Request::Submit(SubmitRequest {
+        attachment: id.clone(),
+        invocation: InvocationId::new("submit").unwrap(),
+        message: Message {
+            id: MessageId::new("message").unwrap(),
+            content: Content::new(vec![ContentPart::Text("one input".into())]).unwrap(),
         },
-    )
+    })
+}
+
+fn run(future: impl std::future::Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), future)
+                .await
+                .unwrap()
+        })
 }
 
 #[test]
-fn a_controller_can_submit_input_and_an_observer_cannot() {
-    let mut server = server();
-    let alice = caller("alice");
-    let controller = AttachmentId::new("conn-controller").unwrap();
-    attach(&mut server, "session-1", &controller, &alice).unwrap();
-
-    let input = frame(StandardFrameType::UserInput, "session-1");
-    let executed = dispatch(
-        &server,
-        Request {
-            frame: &input,
-            caller: &alice,
-            attachment: Some(&controller),
-            mode: Some(AttachMode::Controller),
-            now_millis: 2,
-        },
-    )
-    .unwrap();
-    assert!(matches!(executed, Outcome::Executed { .. }));
-
-    let observer = AttachmentId::new("conn-observer").unwrap();
-    let observer_frame = frame(StandardFrameType::SessionAttach, "session-1");
-    dispatch(
-        &server,
-        Request {
-            frame: &observer_frame,
-            caller: &alice,
-            attachment: Some(&observer),
-            mode: Some(AttachMode::Observer),
-            now_millis: 2,
-        },
-    )
-    .unwrap();
-    let denied = dispatch(
-        &server,
-        Request {
-            frame: &input,
-            caller: &alice,
-            attachment: Some(&observer),
-            mode: Some(AttachMode::Observer),
-            now_millis: 3,
-        },
-    )
-    .unwrap_err();
-    assert!(matches!(denied, ServerError::NotAuthorizedAttachment));
+fn attachment_role_and_generation_fence_real_effects_and_idempotent_retransmission() {
+    run(async {
+        let f = Fixture::new(1);
+        let first = f
+            .attach("demo", AttachAccess::AcquireController)
+            .await
+            .unwrap();
+        let reader = f.attach("demo", AttachAccess::Observe).await.unwrap();
+        for id in [reader, AttachmentId::generate()] {
+            assert!(matches!(
+                f.dispatch(submit(&id)).await,
+                Response::Rejected(ProtocolError {
+                    code: ErrorCode::Standard(StandardErrorCode::Forbidden),
+                    ..
+                })
+            ));
+        }
+        let receipt = f.dispatch(submit(&first)).await;
+        assert!(matches!(receipt, Response::Accepted(_)));
+        let replacement = f
+            .attach(
+                "demo",
+                AttachAccess::ReplaceController {
+                    expected: first.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            f.dispatch(submit(&first)).await,
+            Response::Rejected(_)
+        ));
+        assert_eq!(f.dispatch(submit(&replacement)).await, receipt);
+        assert_eq!(f.host.calls.load(Ordering::SeqCst), 1);
+    })
 }
 
 #[test]
-fn a_duplicate_operation_does_not_repeat_its_effect() {
-    let mut server = server();
-    let alice = caller("alice");
-    let controller = AttachmentId::new("conn-1").unwrap();
-    attach(&mut server, "session-1", &controller, &alice).unwrap();
-    let input = frame(StandardFrameType::UserInput, "session-1");
-    let request = || Request {
-        frame: &input,
-        caller: &alice,
-        attachment: Some(&controller),
-        mode: Some(AttachMode::Controller),
-        now_millis: 2,
-    };
-    let first = dispatch(&server, request()).unwrap();
-    let Outcome::Executed { outcome } = first else {
-        panic!("the first operation executes");
-    };
-    let second = dispatch(&server, request()).unwrap();
-    assert!(matches!(
-        second,
-        Outcome::Replayed { .. } | Outcome::InFlight
-    ));
-    let handle = server.session("session-1").unwrap();
-    let session = handle.lock();
-    // One accepted input produced exactly one sequenced event.
-    assert_eq!(session.delivery().high_water(), 1);
-    assert!(outcome.get("seq").is_some());
+fn missing_resource_and_unsupported_mechanism_are_rejected_before_execution() {
+    run(async {
+        let f = Fixture::new(1);
+        let attachment = f
+            .attach("demo", AttachAccess::AcquireController)
+            .await
+            .unwrap();
+        let unknown = ExecutionId::generate();
+        let cancellation = f
+            .dispatch(Request::Cancel(CancelRequest {
+                attachment: attachment.clone(),
+                invocation: InvocationId::generate(),
+                execution: unknown.clone(),
+            }))
+            .await;
+        assert!(matches!(
+            cancellation,
+            Response::Rejected(ProtocolError {
+                code: ErrorCode::Standard(StandardErrorCode::NotFound),
+                ..
+            })
+        ));
+        let steering = f
+            .dispatch(Request::Steer(SteerRequest {
+                attachment,
+                invocation: InvocationId::generate(),
+                execution: unknown,
+                content: Content::new(vec![ContentPart::Text("stop".into())]).unwrap(),
+            }))
+            .await;
+        assert!(matches!(
+            steering,
+            Response::Rejected(ProtocolError {
+                code: ErrorCode::Standard(StandardErrorCode::CapabilityRequired),
+                ..
+            })
+        ));
+        assert_eq!(f.host.calls.load(Ordering::SeqCst), 0);
+    })
 }
 
 #[test]
-fn an_unsupported_operation_is_never_executed() {
-    let server = server();
-    let alice = caller("alice");
-    let unsupported = frame(StandardFrameType::SessionFork, "session-1");
-    let error = dispatch(
-        &server,
-        Request {
-            frame: &unsupported,
-            caller: &alice,
-            attachment: None,
-            mode: None,
-            now_millis: 1,
-        },
-    )
-    .unwrap_err();
-    assert!(matches!(error, ServerError::UnsupportedOperation(_)));
-    assert_eq!(error.wire_code(), "UNKNOWN_TYPE");
-    // No effect: no event was published and nothing attached.
-    let handle = server.session("session-1").unwrap();
-    let session = handle.lock();
-    assert_eq!(session.delivery().high_water(), 0);
-    assert!(session.attachments().is_empty());
+fn unverified_targets_cannot_consume_bounded_session_capacity() {
+    run(async {
+        let f = Fixture::new(1);
+        assert!(f.attach("missing", AttachAccess::Observe).await.is_err());
+        f.attach("known", AttachAccess::Observe).await.unwrap();
+        assert_eq!(
+            f.attach("other", AttachAccess::Observe).await,
+            Err(ErrorCode::Standard(StandardErrorCode::ResourceExhausted))
+        );
+    })
 }
 
 #[test]
-fn an_unattached_caller_cannot_control_a_session() {
-    let server = server();
-    let alice = caller("alice");
-    let input = frame(StandardFrameType::UserInput, "session-1");
-    let error = dispatch(
-        &server,
-        Request {
-            frame: &input,
-            caller: &alice,
-            attachment: None,
-            mode: Some(AttachMode::Controller),
-            now_millis: 1,
-        },
-    )
-    .unwrap_err();
-    assert!(matches!(error, ServerError::NotAuthorizedAttachment));
+fn a_slow_host_effect_does_not_block_an_independent_session() {
+    run(async {
+        let f = Fixture::new(2);
+        let blocked = f
+            .attach("blocked", AttachAccess::AcquireController)
+            .await
+            .unwrap();
+        let fast = f
+            .attach("fast", AttachAccess::AcquireController)
+            .await
+            .unwrap();
+        let (first, ()) = tokio::join!(f.dispatch(submit(&blocked)), async {
+            f.host.entered.notified().await;
+            assert!(matches!(
+                f.dispatch(submit(&fast)).await,
+                Response::Accepted(_)
+            ));
+            f.host.resume.notify_one();
+        });
+        assert!(matches!(first, Response::Accepted(_)));
+        assert_eq!(f.host.calls.load(Ordering::SeqCst), 2);
+    })
 }
 
 #[test]
-fn independent_sessions_progress_independently() {
-    use std::sync::mpsc;
-    use std::thread;
-
-    let server = server();
-    let handle_a = server.session("session-a").unwrap();
-    let handle_b = server.session("session-b").unwrap();
-    let (locked_tx, locked_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-
-    // Hold session A's lock while session B is fully served.
-    let holder = thread::spawn(move || {
-        let _guard = handle_a.lock();
-        locked_tx.send(()).unwrap();
-        release_rx.recv().unwrap();
-    });
-    locked_rx.recv().unwrap();
-    let served_b = handle_b.lock().delivery_mut().emit(
-        "session-b",
-        StandardFrameType::SessionState,
-        json!({}),
-        1,
-    );
-    assert!(served_b.is_ok());
-    release_tx.send(()).unwrap();
-    holder.join().unwrap();
-}
-
-#[test]
-fn the_session_directory_is_bounded() {
-    let config = ServerConfig {
-        max_sessions: 1,
-        ..ServerConfig::default()
-    };
-    let server = ProtocolServer::without_runtime(config).unwrap();
-    server.session("first").unwrap();
-    let error = server.session("second").unwrap_err();
-    assert!(matches!(error, ServerError::SessionLimit { max: 1 }));
-}
-
-#[test]
-fn a_repeated_cancel_is_deduplicated() {
-    let mut server = server();
-    let alice = caller("alice");
-    let controller = AttachmentId::new("conn-1").unwrap();
-    attach(&mut server, "session-1", &controller, &alice).unwrap();
-    let mut cancel = frame(StandardFrameType::CancelTurn, "session-1");
-    cancel.payload = json!({"reason": "user"});
-    let run = || {
-        let mut handle = server.session("session-1").unwrap();
-        futures_lite_block_on(handle.dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(
-            &raep_types::OperationCatalog::new(1),
-            Request {
-                frame: &cancel,
-                caller: &alice,
-                attachment: Some(&controller),
-                mode: Some(AttachMode::Controller),
-                now_millis: 2,
-            },
-            None,
-        ))
-    };
-    assert!(matches!(run(), Ok(Outcome::Executed { .. })));
-    // The same operation identity never executes twice.
-    assert!(matches!(run(), Ok(Outcome::Replayed { .. })));
+fn peer_cannot_interrupt_delivery_by_sending_a_server_control() {
+    run(async {
+        let f = Fixture::new(1);
+        let attachment = f.attach("known", AttachAccess::Observe).await.unwrap();
+        let notice = Control::DeliveryInterrupted(DeliveryInterrupted {
+            attachment: attachment.clone(),
+            error: ProtocolError::new(ErrorCode::Standard(StandardErrorCode::Forbidden), "denied"),
+        });
+        let error = f
+            .server
+            .control(
+                &f.connection,
+                Envelope::new(FrameId::generate(), 0, (), notice),
+                f.host.as_ref(),
+                1_900_000_000_000,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            ErrorCode::Standard(StandardErrorCode::ProtocolViolation)
+        );
+        assert!(f.server.attachment(&f.connection, &attachment).is_ok());
+        assert_eq!(f.host.calls.load(Ordering::SeqCst), 0);
+    })
 }

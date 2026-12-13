@@ -1,20 +1,20 @@
 #![warn(missing_docs)]
 
-use raep_domain::Scope;
 use raep_ports::{Authorization, Authorizer};
-use std::collections::HashMap;
+use raep_ports::{Principal, ScopeCheck};
+
 use std::convert::Infallible;
 
 /// In-memory allow-list authorizer.
 #[derive(Clone, Debug, Default)]
 pub struct MemoryAuthorizer {
-    grants: HashMap<String, Vec<Scope>>,
+    grants: Vec<(Principal, ScopeCheck)>,
 }
 
 impl MemoryAuthorizer {
     /// Grants one scope to a principal.
-    pub fn grant(&mut self, principal: impl Into<String>, scope: Scope) {
-        self.grants.entry(principal.into()).or_default().push(scope);
+    pub fn grant(&mut self, principal: Principal, scope: ScopeCheck) {
+        self.grants.push((principal, scope));
     }
 }
 
@@ -23,13 +23,13 @@ impl Authorizer for MemoryAuthorizer {
 
     fn authorize<'a>(
         &'a self,
-        principal: &'a str,
-        scope: &'a Scope,
+        principal: &'a Principal,
+        scope: &'a ScopeCheck,
     ) -> raep_ports::BoxFuture<'a, Result<Authorization, Self::Error>> {
         let allowed = self
             .grants
-            .get(principal)
-            .is_some_and(|scopes| scopes.iter().any(|granted| granted == scope));
+            .iter()
+            .any(|(owner, grant)| owner == principal && grant == scope);
         Box::pin(async move {
             Ok(if allowed {
                 Authorization::Allowed

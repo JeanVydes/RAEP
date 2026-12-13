@@ -1,369 +1,288 @@
-//! Runtime execution through the production dispatch path.
-//!
-//! The protocol admits and settles synchronously; the runtime execution runs
-//! between those two phases with no session lock held. These tests use the real
-//! reference runtime and the public dispatch entry.
+#![cfg(test)]
+//! The public host boundary: lifecycle, replay, key conflict and cancellation.
+//! Production request admission is exercised by the independent carrier tests.
 
-use raep_conformance::reference_runtime::ReferenceRuntime;
-use raep_ports::HistoryAccess;
-use raep_server::dispatch::{Authenticated, Outcome, Request, Runtime};
-use raep_server::runtime::{Absent, RuntimeCapabilities};
-use raep_server::{ProtocolServer, ServerConfig};
-use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType, UserInput};
-use serde_json::json;
+use raep_conformance::reference_runtime::{operations, ReferenceRuntime};
+use raep_core::{Fingerprint, OperationKey};
+use raep_ports::{InvocationContext, ObservationCursor, RuntimeError};
+use raep_server::runtime::RuntimeBinding;
+use raep_types::{
+    AgentId, CapabilitySet, Content, ContentPart, Event, ExecutionId, ExecutionLifecycle,
+    ExecutionObservation, ExecutionOutcome, InteractionEvent, InvocationId, Message, MessageId,
+    Principal, ResourceRef, SessionId, SubjectId, TenantId,
+};
 
-fn caller() -> Authenticated {
-    Authenticated {
-        principal: raep_ports::Principal::new("alice", None, json!({})),
-        expires_at_millis: None,
-    }
-}
-
-fn frame(kind: StandardFrameType, session: &str, id: &str) -> Envelope<serde_json::Value> {
-    let mut frame = Envelope::new(
-        FrameType::Standard(kind),
-        json!({"agent_id": "demo", "prompt": "hello", "mode": "controller"}),
-        1,
-    );
-    frame.id = raep_types::FrameId::new(id).unwrap();
-    frame.session_id = session.to_owned();
-    frame
-}
-
-fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
-    let mut future = std::pin::pin!(future);
-    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-    loop {
-        match future.as_mut().poll(&mut context) {
-            std::task::Poll::Ready(value) => return value,
-            std::task::Poll::Pending => std::thread::yield_now(),
-        }
-    }
-}
-
-fn runtime(
-) -> RuntimeCapabilities<ReferenceRuntime, ReferenceRuntime, Absent, Absent, Absent, Absent> {
-    RuntimeCapabilities {
-        sessions: Some(ReferenceRuntime::new()),
-        execution: Some(ReferenceRuntime::new()),
-        ..RuntimeCapabilities::default()
-    }
-}
-
-#[test]
-fn an_exposed_runtime_executes_the_admitted_input() {
-    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
-    let mut handle = server.session("session-1").unwrap();
-    let mut runtime = runtime();
-    let caller = caller();
-    let attach = frame(StandardFrameType::SessionAttach, "session-1", "attach-1");
-    block_on(
-        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
-            &raep_types::OperationCatalog::new(1),
-            Request {
-                frame: &attach,
-                caller: &caller,
-                attachment: None,
-                mode: Some(AttachMode::Controller),
-                now_millis: 1,
-            },
-            None,
-        ),
-    )
-    .unwrap();
-
-    let input = frame(StandardFrameType::UserInput, "session-1", "input-1");
-    let outcome = block_on(handle.dispatch(
-        &raep_types::OperationCatalog::new(1),
-        Request {
-            frame: &input,
-            caller: &caller,
-            attachment: None,
-            mode: Some(AttachMode::Controller),
-            now_millis: 2,
-        },
-        Some(Runtime::new(&mut runtime)),
-    ))
-    .unwrap();
-    let Outcome::Executed { outcome } = outcome else {
-        panic!("the input executed");
+fn caller(action: &str, resource: ResourceRef) -> InvocationContext {
+    let principal = Principal {
+        subject: SubjectId::new("alice").unwrap(),
+        tenant: None,
     };
-    assert_eq!(outcome["accepted"], true);
-    assert!(
-        outcome["result"]["execution"].is_string(),
-        "the runtime's execution id is reported: {outcome}"
-    );
-
-    // The runtime actually received the work: its history holds the input.
-    let session = raep_domain::EntityId::new("session-1").unwrap();
-    let page = block_on(
-        runtime
-            .execution
-            .as_ref()
-            .expect("the execution capability ran the work")
-            .page(
-                &session,
-                &raep_types::HistoryPageRequest {
-                    cursor: None,
-                    limit: 10,
-                    max_bytes: None,
-                    order: None,
-                    include_rewound: false,
-                },
-            ),
+    InvocationContext::new(
+        OperationKey::new(principal, resource, InvocationId::new(action).unwrap()),
+        Fingerprint::new([1; 32]),
+        CapabilitySet::new(),
     )
-    .unwrap();
-    match page {
-        raep_types::HistoryPageOutcome::Page { items, .. } => {
-            assert!(!items.is_empty(), "the runtime recorded the input");
-        }
-        other => panic!("expected a page, got {other:?}"),
+}
+async fn create(binding: &RuntimeBinding) -> SessionId {
+    let ctx = caller("create", ResourceRef::Agent(AgentId::new("demo").unwrap()));
+    let agents = binding.agents().discover(ctx.principal()).await.unwrap();
+    assert_eq!(agents[0].id, AgentId::new("demo").unwrap());
+    let sessions = binding.sessions();
+    let session = sessions.create(&ctx, &agents[0].id).await.unwrap();
+    assert_eq!(sessions.create(&ctx, &agents[0].id).await.unwrap(), session);
+    assert!(sessions.exists(ctx.principal(), &session).await.unwrap());
+    session
+}
+
+fn message() -> Message {
+    Message {
+        id: MessageId::generate(),
+        content: Content::new(vec![ContentPart::Text("café".to_owned())]).unwrap(),
     }
 }
 
-#[test]
-fn a_runtime_failure_is_settled_as_a_rejection() {
-    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
-    let mut handle = server.session("session-1").unwrap();
-    let mut runtime = runtime();
-    let caller = caller();
-    let attach = frame(StandardFrameType::SessionAttach, "session-1", "attach-1");
-    block_on(
-        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
-            &raep_types::OperationCatalog::new(1),
-            Request {
-                frame: &attach,
-                caller: &caller,
-                attachment: None,
-                mode: Some(AttachMode::Controller),
-                now_millis: 1,
-            },
-            None,
-        ),
-    )
-    .unwrap();
-    // An invalid session identifier reaches the runtime boundary as an error.
-    let mut input = frame(StandardFrameType::UserInput, "session-1", "input-1");
-    input.session_id = "session-1".to_owned();
-    let outcome = block_on(handle.dispatch(
-        &raep_types::OperationCatalog::new(1),
-        Request {
-            frame: &input,
-            caller: &caller,
-            attachment: None,
-            mode: Some(AttachMode::Controller),
-            now_millis: 2,
-        },
-        Some(Runtime::new(&mut runtime)),
+async fn read(
+    binding: &RuntimeBinding,
+    id: &ExecutionId,
+    mut after: Option<ObservationCursor>,
+) -> Vec<(ObservationCursor, Event)> {
+    let mut observations = Vec::new();
+    while let Some((cursor, event)) = binding
+        .observation()
+        .next(id, after.as_ref())
+        .await
+        .unwrap()
+    {
+        assert_ne!(after.as_ref(), Some(&cursor));
+        assert_eq!(event.execution(), Some(id));
+        assert!(
+            observations.len() < 32,
+            "reference execution failed to settle or pause"
+        );
+        after = Some(cursor.clone());
+        observations.push((cursor, event));
+    }
+    observations
+}
+
+#[tokio::test]
+async fn input_retries_join_one_execution_without_consuming_another_observers_cursor() {
+    let host = ReferenceRuntime::new();
+    let binding = host.binding();
+    assert_eq!(binding.capabilities(), CapabilitySet::new());
+    assert!(binding.steering().is_none());
+    let session = create(&binding).await;
+    let input = message();
+    let ctx = caller("submit", ResourceRef::Session(session.clone()));
+    let first = binding
+        .execution()
+        .submit(&ctx, &session, input.clone())
+        .await
+        .unwrap();
+    assert_eq!(host.submitted(&first), Some(input.clone()));
+    let mut second_read = read(&binding, &first, None).await;
+    let joined = binding
+        .execution()
+        .submit(&ctx, &session, input)
+        .await
+        .unwrap();
+    assert_eq!(joined, first);
+    assert_eq!(host.execution_count(), 1);
+    assert_eq!(read(&binding, &joined, None).await, second_read);
+    let resume = second_read.remove(0).0;
+    assert_eq!(read(&binding, &joined, Some(resume)).await, second_read);
+    assert_eq!(
+        second_read
+            .iter()
+            .filter(|(_, event)| event.is_terminal())
+            .count(),
+        1
+    );
+    assert!(second_read.last().unwrap().1.is_terminal());
+    let conflict = InvocationContext::new(
+        ctx.key().clone(),
+        Fingerprint::new([2; 32]),
+        ctx.negotiated().clone(),
+    );
+    assert!(matches!(
+        binding
+            .execution()
+            .submit(&conflict, &session, message())
+            .await,
+        Err(RuntimeError::Conflict { .. })
     ));
-    // The reference runtime accepts it; the important invariant is that the
-    // operation settles either way and is never left in flight.
-    assert!(outcome.is_ok() || outcome.is_err());
-    let session_state = handle.lock();
-    assert!(session_state.delivery().high_water() >= 1);
+    assert_eq!(host.execution_count(), 1);
 }
 
-#[test]
-fn an_absent_execution_capability_keeps_the_protocol_only_outcome() {
-    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
-    let mut handle = server.session("session-1").unwrap();
-    let caller = caller();
-    let attach = frame(StandardFrameType::SessionAttach, "session-1", "attach-1");
-    block_on(
-        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
-            &raep_types::OperationCatalog::new(1),
-            Request {
-                frame: &attach,
-                caller: &caller,
-                attachment: None,
-                mode: Some(AttachMode::Controller),
-                now_millis: 1,
-            },
-            None,
-        ),
-    )
-    .unwrap();
-    let input = frame(StandardFrameType::UserInput, "session-1", "input-1");
-    let outcome = block_on(
-        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
-            &raep_types::OperationCatalog::new(1),
-            Request {
-                frame: &input,
-                caller: &caller,
-                attachment: None,
-                mode: Some(AttachMode::Controller),
-                now_millis: 2,
-            },
-            None,
-        ),
-    )
-    .unwrap();
-    let Outcome::Executed { outcome } = outcome else {
-        panic!("the input executed");
-    };
-    assert_eq!(outcome["accepted"], true);
-    assert!(outcome["result"]["execution"].is_null());
-}
-
-#[test]
-fn the_runtime_input_is_the_wire_input() {
-    let frame = frame(StandardFrameType::UserInput, "session-1", "input-1");
-    let input: UserInput = serde_json::from_value(frame.payload.clone()).unwrap();
-    assert_eq!(input.prompt.as_deref(), Some("hello"));
-}
-
-#[test]
-fn an_unregistered_extension_is_unsupported_but_a_registered_one_is_checked() {
-    use raep_server::ServerError;
-    use raep_types::{Idempotency, InvocationMode, OperationDescriptor, SideEffect};
-
-    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
-    let mut handle = server.session("session-1").unwrap();
-    let caller = caller();
-    let mut extension = frame(StandardFrameType::SessionAttach, "session-1", "ext-1");
-    extension.kind = FrameType::Extension("acme.echo".to_owned());
-    extension.payload = json!({});
-
-    // Unregistered: an explicit unsupported outcome, never a silent success.
-    let outcome = block_on(
-        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
-            &raep_types::OperationCatalog::new(1),
-            Request {
-                frame: &extension,
-                caller: &caller,
-                attachment: None,
-                mode: None,
-                now_millis: 1,
-            },
-            None,
-        ),
+#[tokio::test]
+async fn an_idle_read_is_not_settlement_and_cancel_retry_emits_one_terminal() {
+    let host = ReferenceRuntime::interactive();
+    let binding = host.bind_operations(operations::registry(host.clone()).unwrap());
+    let session = create(&binding).await;
+    let ctx = caller("submit", ResourceRef::Session(session.clone()));
+    let id = binding
+        .execution()
+        .submit(&ctx, &session, message())
+        .await
+        .unwrap();
+    let pending = read(&binding, &id, None).await;
+    assert!(pending.iter().all(|(_, e)| !e.is_terminal()));
+    assert!(
+        matches!(&pending.last().unwrap().1,Event::Interaction(event) if matches!(&event.value,InteractionEvent::Opened(_)))
     );
-    assert!(matches!(outcome, Err(ServerError::UnsupportedOperation(_))));
-
-    // Registered: the descriptor's required input is enforced before anything
-    // runs, so a payload missing it is an invalid frame.
-    let mut catalog = raep_types::OperationCatalog::new(4);
-    catalog
-        .register(
-            OperationDescriptor {
-                id: "acme.echo".to_owned(),
-                namespace: Some("acme".to_owned()),
-                version: "1".to_owned(),
-                title: "Echo".to_owned(),
-                description: None,
-                input_schema: json!({"type": "object", "required": ["text"]}),
-                output_schema: None,
-                resources: vec!["session".to_owned()],
-                requires: Vec::new(),
-                side_effect: SideEffect::ReadOnly,
-                mode: InvocationMode::Immediate,
-                cancellable: false,
-                progress: false,
-                idempotency: Idempotency::Natural,
+    let checkpoint = pending.last().unwrap().0.clone();
+    assert!(read(&binding, &id, Some(checkpoint.clone()))
+        .await
+        .is_empty());
+    let closing = caller("close", ResourceRef::Session(session.clone()));
+    assert!(matches!(
+        binding.sessions().close(&closing, &session).await,
+        Err(RuntimeError::Conflict { .. })
+    ));
+    let cancel = caller("cancel", ResourceRef::Execution(id.clone()));
+    let foreign = InvocationContext::new(
+        OperationKey::new(
+            Principal {
+                tenant: Some(TenantId::new("another").unwrap()),
+                ..cancel.principal().clone()
             },
-            raep_types::MAX_SCHEMA_BYTES,
-        )
-        .unwrap();
-    let outcome = block_on(
-        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
-            &catalog,
-            Request {
-                frame: &extension,
-                caller: &caller,
-                attachment: None,
-                mode: None,
-                now_millis: 1,
-            },
-            None,
+            cancel.key().resource().clone(),
+            cancel.invocation().clone(),
         ),
+        cancel.fingerprint().clone(),
+        cancel.negotiated().clone(),
     );
-    assert!(matches!(outcome, Err(ServerError::InvalidFrame(_))));
-
-    // With the required property the operation is still unsupported, because
-    // this deployment registers no handler for it: a descriptor is metadata,
-    // not an implementation.
-    extension.payload = json!({"text": "hello"});
-    let outcome = block_on(
-        handle.dispatch::<Absent, Absent, Absent, Absent, Absent, Absent>(
-            &catalog,
-            Request {
-                frame: &extension,
-                caller: &caller,
-                attachment: None,
-                mode: None,
-                now_millis: 1,
-            },
-            None,
-        ),
+    assert!(matches!(
+        binding.execution().cancel(&foreign, &id).await,
+        Err(RuntimeError::NotFound)
+    ));
+    binding.execution().cancel(&cancel, &id).await.unwrap();
+    binding.execution().cancel(&cancel, &id).await.unwrap();
+    let suffix = read(&binding, &id, Some(checkpoint)).await;
+    assert_eq!(suffix.iter().filter(|(_, e)| e.is_terminal()).count(), 1);
+    assert!(
+        matches!(&suffix.last().unwrap().1,Event::Execution(payload) if matches!(&payload.observation,ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled{outcome:ExecutionOutcome::Cancelled})))
     );
-    assert!(matches!(outcome, Err(ServerError::UnsupportedOperation(_))));
-}
-
-#[test]
-fn job_listing_is_bounded_and_honours_its_filter() {
-    use raep_ports::{JobControl, JobQuery};
-    use raep_types::{JobState, OutputChunk};
-
-    let mut runtime = ReferenceRuntime::new();
-    let session = raep_domain::EntityId::new("job-1").unwrap();
-    runtime
-        .record_job("job-1", JobState::Running, Vec::new())
-        .unwrap();
-    runtime
-        .record_job(
-            "job-2",
-            JobState::Completed,
-            vec![
-                OutputChunk {
-                    stream: "stdout".to_owned(),
-                    index: 0,
-                    data: "one".to_owned(),
-                },
-                OutputChunk {
-                    stream: "stdout".to_owned(),
-                    index: 1,
-                    data: "two".to_owned(),
-                },
-            ],
-        )
-        .unwrap();
-    runtime
-        .record_job("job-3", JobState::Completed, Vec::new())
-        .unwrap();
-
-    // No filter: the limit is applied while collecting.
-    let all = block_on(runtime.list(&JobQuery {
-        status: None,
-        limit: Some(2),
-    }))
-    .unwrap();
-    assert_eq!(all.len(), 2);
-
-    // Status filter, case-insensitive.
-    let completed = block_on(runtime.list(&JobQuery {
-        status: Some("completed".to_owned()),
-        limit: Some(10),
-    }))
-    .unwrap();
-    assert_eq!(completed.len(), 2);
-    assert!(completed
+    assert!(suffix
         .iter()
-        .all(|summary| summary.state == JobState::Completed));
+        .all(|(_, e)| !matches!(e, Event::Message(_) | Event::OperationResult(_))));
+    binding.sessions().close(&closing, &session).await.unwrap();
+    binding.sessions().close(&closing, &session).await.unwrap();
+    assert!(!binding
+        .sessions()
+        .exists(ctx.principal(), &session)
+        .await
+        .unwrap());
+    assert!(matches!(
+        binding.execution().submit(&ctx, &session, message()).await,
+        Err(RuntimeError::NotFound)
+    ));
+}
 
-    // State and retained output are observable per job.
-    assert_eq!(
-        block_on(runtime.state(&session)).unwrap(),
-        Some(JobState::Running)
+#[tokio::test]
+async fn concurrent_invocations_isolate_replies_expiry_and_terminal_observations() {
+    use raep_types::{ApprovalDecision, InteractionAnswer};
+    let host = ReferenceRuntime::interactive();
+    let binding = host.binding();
+    let session = create(&binding).await;
+    let other = binding
+        .sessions()
+        .create(
+            &caller(
+                "create-other",
+                ResourceRef::Agent(AgentId::new("demo").unwrap()),
+            ),
+            &AgentId::new("demo").unwrap(),
+        )
+        .await
+        .unwrap();
+    let a = caller("first", ResourceRef::Session(session.clone()));
+    let b = caller("second", ResourceRef::Session(session.clone()));
+    let (left, right) = tokio::join!(
+        binding.execution().submit(&a, &session, message()),
+        binding.execution().submit(&b, &session, message())
     );
-    let job_two = raep_domain::EntityId::new("job-2").unwrap();
-    assert_eq!(block_on(runtime.output(&job_two, 0, 1)).unwrap().len(), 1);
+    let (left, right) = (left.unwrap(), right.unwrap());
+    assert_ne!(left, right);
+    assert_eq!(host.execution_count(), 2);
+    for id in [&left, &right] {
+        let target = raep_types::ResourceRef::Execution(id.clone());
+        assert!(binding
+            .resources()
+            .belongs_to(a.principal(), &session, &target)
+            .await
+            .unwrap());
+        assert!(!binding
+            .resources()
+            .belongs_to(a.principal(), &other, &target)
+            .await
+            .unwrap());
+    }
+    let left_events = read(&binding, &left, None).await;
+    let right_events = read(&binding, &right, None).await;
+    let interaction = left_events
+        .iter()
+        .find_map(|(_, e)| match e {
+            Event::Interaction(item) => match &item.value {
+                InteractionEvent::Opened(opened) => Some(opened.id.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    let reply = caller("reply", ResourceRef::Session(session.clone()));
+    let answer = InteractionAnswer::Approval(ApprovalDecision::Approve);
+    assert!(binding
+        .interactions()
+        .respond(&reply, &other, &interaction, answer.clone())
+        .await
+        .is_err());
+    assert_eq!(read(&binding, &left, None).await, left_events);
+    for _ in 0..2 {
+        binding
+            .interactions()
+            .respond(&reply, &session, &interaction, answer.clone())
+            .await
+            .unwrap();
+    }
+    assert_eq!(read(&binding, &right, None).await, right_events);
+    let settled = read(&binding, &left, None).await;
+    assert_eq!(settled.iter().filter(|(_, e)| e.is_terminal()).count(), 1);
+    assert!(
+        matches!(&settled.last().unwrap().1,Event::Execution(payload) if matches!(&payload.observation,ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled{outcome:ExecutionOutcome::Completed{..}})))
+    );
+    host.advance_to(60_000);
+    let expired = read(
+        &binding,
+        &right,
+        Some(right_events.last().unwrap().0.clone()),
+    )
+    .await;
+    assert!(
+        matches!(&expired[0].1,Event::Interaction(item) if matches!(&item.value,InteractionEvent::Expired(_)))
+    );
+    assert!(
+        matches!(&expired.last().unwrap().1,Event::Execution(payload) if matches!(&payload.observation,ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled{outcome:ExecutionOutcome::Cancelled})))
+    );
+    assert_eq!(read(&binding, &left, None).await, settled);
+}
 
-    // Cancellation is a real transition, and cancelling a finished job is a
-    // conflict, not a silent success.
-    block_on(runtime.cancel(&session)).unwrap();
-    assert_eq!(
-        block_on(runtime.state(&session)).unwrap(),
-        Some(JobState::Killed)
-    );
-    assert!(block_on(runtime.cancel(&job_two)).is_err());
+#[test]
+fn discovery_and_negotiated_extension_mechanisms_are_distinct() {
+    let host = ReferenceRuntime::new();
+    let mut ops = operations::registry(host.clone()).unwrap();
+    let exact = ops.descriptors().next().unwrap().id.clone();
+    let other = raep_types::OperationContractId {
+        name: exact.name.clone(),
+        version: raep_types::ContractVersion::new("unknown").unwrap(),
+    };
+    assert!(ops.offer_extension(&other).is_err());
+    assert!(ops.offer_extension(&exact).unwrap());
+    assert!(!ops.offer_extension(&exact).unwrap());
+    let binding = host.bind_operations(ops);
+    let caps = binding.capabilities();
+    assert!(caps.contains_extension(&exact.name));
+    assert!(binding.operations().get(&other).is_none());
+    assert_eq!(caps.advertised().len(), 1);
+    assert_eq!(binding.operations().descriptors().count(), 2);
 }

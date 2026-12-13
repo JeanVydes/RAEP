@@ -1,21 +1,15 @@
 # Security policy
 
-## Supported versions
+The [protocol draft](rfc.md) and its [generated reference](docs/frame-index.md)
+define the target of security review. Development revisions are not a
+production-support promise.
 
-RAEP is a Draft (`0.1.0`, wire `1.0`). Bugs in the specification or in the
-reference implementation are fixed in `main`.
+Report vulnerabilities privately through GitHub **Security → Report a
+vulnerability**. Include the affected commit and crate or section, a minimal
+reproduction with synthetic credentials and the expected security boundary.
+Do not disclose a live system, user payload or secret in an issue.
 
-## Reporting a vulnerability
-
-Open a private security advisory through GitHub
-(`Security → Report a vulnerability`) on this repository. Include the
-affected section or crate and a minimal reproduction.
-
-Do not open a public issue for a vulnerability until it is fixed.
-
-## Scope
-
-- Authentication, authorization, tenancy and token handling (§4, §24, §25).
-- Sandbox, job and artifact boundaries (§13, §14).
-- The protocol must never expose provider credentials, native provider
-  payloads or sandbox internals to clients (§1.1).
+In scope: authentication and principal isolation, authorization and revocation,
+attachment control, idempotency and fencing, schema and frame handling,
+confidentiality of public projections, replay isolation and resource bounds.
+A host must protect its transport and authorize its own effects independently.

@@ -8,10 +8,9 @@
 //! values are not interchangeable.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// Who produced one usage value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UsageSource {
     /// The model provider reported it.
@@ -23,7 +22,7 @@ pub enum UsageSource {
 }
 
 /// One measured quantity with its provenance.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Measured {
     /// The value.
     pub value: u64,
@@ -31,17 +30,8 @@ pub struct Measured {
     pub source: UsageSource,
 }
 
-/// A monetary amount in a named currency.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Money {
-    /// Decimal amount as a string to avoid floating-point rounding.
-    pub amount: String,
-    /// ISO 4217 code.
-    pub currency: String,
-}
-
 /// Usage for one turn, execution or attempt.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct UsageObservation {
     /// Input tokens.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -70,10 +60,4 @@ pub struct UsageObservation {
     /// Time spent in tool execution.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_ms: Option<Measured>,
-    /// Cost, when the runtime can attribute it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cost: Option<Money>,
-    /// Runtime-specific additional dimensions.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub extra: Option<Value>,
 }

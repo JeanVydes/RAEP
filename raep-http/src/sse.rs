@@ -1,256 +1,153 @@
-#![warn(missing_docs)]
-
-//! Server-Sent Events carrier.
-//!
-//! The stream carries the same envelopes, in the same order, as the WebSocket
-//! binding. It owns SSE framing (`id`, `event`, `data`, keepalive) and nothing
-//! else: a stream disconnect does not cancel runtime work.
-//!
-//! Opening the stream authenticates the caller and attaches an observer (or a
-//! controller) to the session. `Last-Event-ID` resumes from replay. A gap is
-//! never papered over: the stream emits one explicit `REPLAY_UNAVAILABLE`
-//! event and then continues from the live tail, so a client always knows
-//! whether it lost events.
-
-use crate::commands::{directory_session, identity_now};
-use crate::state::SharedState;
+//! SSE observes an existing, authenticated binding. Reading a URL never
+//! acquires authority. A numeric SSE id is resolved only inside that stream.
+use crate::{
+    commands::error,
+    state::{failure, header, now, Reader, Shared},
+};
 use axum::{
     extract::{Path, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
+    http::{header::CACHE_CONTROL, HeaderMap},
     response::{
-        sse::{Event, KeepAlive, Sse},
-        IntoResponse, Response,
+        sse::{Event, KeepAlive},
+        IntoResponse, Response, Sse,
     },
 };
-use futures_util::StreamExt;
-use raep_server::attachments::AttachmentId;
-use raep_server::dispatch::{Authenticated, Request};
-use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType};
-use serde_json::Value;
-use std::convert::Infallible;
-use std::sync::Arc;
-use tokio::sync::broadcast;
+use raep_ports::{Authenticator, Authorizer};
+use raep_server::ConnectionContext;
+use raep_types::{
+    AttachmentId, Control, Envelope, FrameId, ProtocolError, Replay, Sequence,
+    StandardErrorCode as Code, StreamPosition,
+};
+use std::{convert::Infallible, time::Duration};
 
-/// Maximum events buffered before an SSE consumer is told it lagged.
-pub const STREAM_BACKLOG: usize = 1024;
+struct Subscription<A, U> {
+    state: Shared<A, U>,
+    connection: ConnectionContext,
+    reader: Reader<A, U>,
+}
 
-/// Opens the event stream for a session and resumes from `Last-Event-ID`.
+impl<A: Authorizer + Sync, U> Subscription<A, U> {
+    async fn next(&self) -> Option<Event> {
+        let id = &self.reader.id;
+        let server = &self.state.server;
+        // Pull one at the consumer's pace: each item is reauthorized after any
+        // previous network stall. No queue of stale authorized projections.
+        let pull = server.next_events(&self.connection, id, &self.state.authorizer, 1);
+        // The request credential can be shorter lived than the negotiated
+        // connection. An idle keepalive must not retain its exclusive reader.
+        let batch = if let Some(expiry) = self.connection.expires_at_millis() {
+            let remaining = u64::try_from(expiry.checked_sub(now())?).ok()?;
+            tokio::time::timeout(Duration::from_millis(remaining), pull)
+                .await
+                .ok()?
+        } else {
+            pull.await
+        };
+        let event = batch.ok()?.into_iter().next()?;
+        let fields = self.state.sse.event(&event).ok()?;
+        let output = Event::default()
+            .event(fields.event)
+            .id(fields.id?.to_string())
+            .data(fields.data);
+        if self
+            .connection
+            .expires_at_millis()
+            .is_some_and(|expires| expires <= now())
+        {
+            return None;
+        }
+        // Axum's response body is the final observable handoff on this binding;
+        // it does not prove receipt or processing at the peer.
+        server
+            .record_emitted(&self.connection, id, &event.header.metadata.position)
+            .ok()?;
+        Some(output)
+    }
+}
+
+async fn subscribe<A: Authorizer + Sync, U: Authenticator>(
+    state: Shared<A, U>,
+    session: &str,
+    headers: &HeaderMap,
+) -> Result<Subscription<A, U>, ProtocolError> {
+    let identity = state.authenticate(headers).await?;
+    let connection = state.connection(&identity, headers)?;
+    let raw = header(headers, "x-raep-attachment-id")?
+        .ok_or_else(|| failure(Code::MalformedRequest, "attachment required"))?;
+    let id = AttachmentId::new(raw)
+        .map_err(|_| failure(Code::MalformedRequest, "invalid attachment"))?;
+    let binding = state.server.attachment(&connection, &id)?;
+    if binding.session.as_str() != session {
+        return Err(failure(
+            Code::Forbidden,
+            "attachment does not belong to this session",
+        ));
+    }
+    let reader = Reader::claim(&state, id)?;
+    if let Some(raw) = header(headers, "last-event-id")? {
+        let sequence = raw
+            .parse::<Sequence>()
+            .map_err(|_| failure(Code::MalformedRequest, "invalid Last-Event-ID"))?;
+        if raw != sequence.to_string() {
+            return Err(failure(
+                Code::MalformedRequest,
+                "noncanonical Last-Event-ID",
+            ));
+        }
+        let after = Some(StreamPosition {
+            stream: binding.stream,
+            sequence,
+        });
+        let control = Envelope::new(
+            FrameId::generate(),
+            now(),
+            (),
+            Control::Replay(Replay {
+                attachment: reader.id.clone(),
+                after,
+            }),
+        );
+        state
+            .server
+            .control(&connection, control, &state.authorizer, now())
+            .await?;
+    }
+    Ok(Subscription {
+        state,
+        connection,
+        reader,
+    })
+}
+
+/// Subscribes a single reader. A revoked, expired, or discontinuous open
+/// stream ends rather than skipping records; a replay request returns typed
+/// gap details on the next attempt.
 pub async fn events<A, U>(
-    State(state): State<Arc<SharedState<A, U>>>,
-    Path(session_id): Path<String>,
+    State(state): State<Shared<A, U>>,
+    Path(session): Path<String>,
     headers: HeaderMap,
 ) -> Response
 where
-    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
-    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
+    A: Authorizer + Send + Sync + 'static,
+    U: Authenticator + Send + Sync + 'static,
 {
-    let last_seen = match headers.get("last-event-id").map(|value| value.to_str()) {
-        None => 0,
-        Some(Ok(value)) => match value.parse::<u64>() {
-            Ok(sequence) => sequence,
-            Err(_) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    axum::Json(serde_json::json!({"error": {"code": "INVALID_FRAME", "message": "Last-Event-ID must be a sequence number"}})),
-                )
-                    .into_response()
-            }
-        },
-        Some(Err(_)) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                axum::Json(serde_json::json!({"error": {"code": "INVALID_FRAME", "message": "Last-Event-ID is not valid UTF-8"}})),
-            )
-                .into_response()
-        }
+    let subscription = match subscribe(state, &session, &headers).await {
+        Ok(s) => s,
+        Err(e) => return error(e),
     };
-    let identity = match state
-        .authenticate_header(
-        headers
-            .get("authorization")
-            .and_then(|value| value.to_str().ok()),
-        )
-        .await
-    {
-        Ok(identity) => identity,
-        Err(_) => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                axum::Json(serde_json::json!({"error": {"code": "UNAUTHENTICATED", "message": "authentication is required"}})),
-            )
-                .into_response()
-        }
-    };
-    let now = identity_now();
-    if identity.is_expired(now) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            axum::Json(serde_json::json!({"error": {"code": "UNAUTHENTICATED", "message": "the credential expired"}})),
-        )
-            .into_response();
-    }
-    match state
-        .authorizer()
-        .authorize(
-            &identity.subject(),
-            &raep_domain::Scope::new(format!("session.observe@{session_id}"))
-                .unwrap_or_else(|_| raep_domain::Scope::new("invalid").expect("bounded literal")),
-        )
-        .await
-    {
-        Ok(raep_ports::Authorization::Allowed) => {}
-        Ok(raep_ports::Authorization::Denied { reason }) => {
-            return (
-                StatusCode::FORBIDDEN,
-                axum::Json(serde_json::json!({"error": {"code": "FORBIDDEN", "message": reason}})),
-            )
-                .into_response();
-        }
-        Err(_) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                axum::Json(serde_json::json!({"error": {"code": "UNAVAILABLE", "message": "the policy could not be evaluated"}})),
-            )
-                .into_response();
-        }
-    }
-
-    // Attach this stream as a consumer so its acknowledgements are tracked.
-    let attachment_id = AttachmentId::new(format!("sse-{}", raep_types::FrameId::generate())).ok();
-    let caller = Authenticated {
-        principal: identity.principal().clone(),
-        expires_at_millis: identity.expires_at_millis(),
-    };
-    let attach_frame = {
-        let mut frame = Envelope::new(
-            FrameType::Standard(StandardFrameType::SessionAttach),
-            serde_json::json!({"agent_id": "stream", "mode": "observer"}),
-            now,
-        );
-        frame.session_id = session_id.clone();
-        frame
-    };
-    let server_operations = state.server().operations().clone();
-    {
-        let mut handle = match directory_session(&state, &session_id) {
-            Ok(handle) => handle,
-            Err(error) => return crate::commands::server_error_response(&error),
-        };
-        if let Err(error) = handle
-            .dispatch::<raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent, raep_server::runtime::Absent>(
-                &server_operations,
-                Request {
-                    frame: &attach_frame,
-                    caller: &caller,
-                    attachment: attachment_id.as_ref(),
-                    mode: Some(AttachMode::Observer),
-                    now_millis: now,
-                },
-                None,
-            )
-            .await
-        {
-            return crate::commands::server_error_response(&error);
-        }
-    }
-
-    let receiver = state.subscribe();
-    // Capture the high-water mark and the replay together under one session
-    // lock, so no event can fall between replay and live.
-    let (hello, replay, high_water) = {
-        let server = state.server();
-        let handle = server.session(&session_id).ok();
-        let hello = server.hello(now).ok();
-        match handle {
-            Some(handle) => {
-                let session = handle.lock();
-                let high_water = session.delivery().high_water();
-                let replay = session.delivery().replay_after(last_seen).ok();
-                (hello, replay, high_water)
-            }
-            None => (hello, None, 0),
-        }
-    };
-    let mut frames: Vec<Envelope<Value>> = hello.into_iter().collect();
-    match replay {
-        Some(events) => frames.extend(
-            events
-                .into_iter()
-                .filter(|event| event.seq.unwrap_or(0) > last_seen),
-        ),
-        None => frames.push(truncated_frame()),
-    }
-    let initial = futures_util::stream::iter(
-        frames
-            .into_iter()
-            .map(|frame| Ok::<_, Infallible>(sse_event(frame))),
-    );
-    let live = futures_util::stream::unfold(
-        (receiver, session_id.clone(), high_water, attachment_id),
-        |(mut receiver, session, mut seen, attachment)| async move {
-            loop {
-                match receiver.recv().await {
-                    Ok(frame) if frame.session_id == session => {
-                        if let Some(sequence) = frame.seq {
-                            if sequence <= seen {
-                                continue;
-                            }
-                            seen = sequence;
-                        }
-                        return Some((
-                            Ok::<_, Infallible>(sse_event(frame)),
-                            (receiver, session, seen, attachment),
-                        ));
-                    }
-                    Ok(_) => continue,
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        return Some((
-                            Ok(sse_event(truncated_frame())),
-                            (receiver, session, seen, attachment),
-                        ));
-                    }
-                    Err(broadcast::error::RecvError::Closed) => return None,
-                }
-            }
-        },
-    );
-    let mut response = Sse::new(initial.chain(live))
-        .keep_alive(KeepAlive::default())
-        .into_response();
-    response
-        .headers_mut()
-        .insert("cache-control", HeaderValue::from_static("no-cache"));
-    response
-        .headers_mut()
-        .insert("x-accel-buffering", HeaderValue::from_static("no"));
-    response
-}
-
-fn truncated_frame() -> Envelope<Value> {
-    Envelope::new(
-        FrameType::Standard(StandardFrameType::Error),
-        serde_json::json!({
-            "code": "REPLAY_UNAVAILABLE",
-            "message": "the replay window no longer holds the requested events; rebuild from SESSION_STATE",
-            "retryable": false,
-        }),
-        0,
+    let stream = futures_util::stream::unfold(subscription, |s| async move {
+        let event = s.next().await?;
+        Some((Ok::<_, Infallible>(event), s))
+    });
+    (
+        [
+            (CACHE_CONTROL, "no-store"),
+            (
+                axum::http::HeaderName::from_static("x-accel-buffering"),
+                "no",
+            ),
+        ],
+        Sse::new(stream).keep_alive(KeepAlive::default()),
     )
-}
-
-/// Converts one envelope into one SSE event.
-pub fn sse_event(frame: Envelope<Value>) -> Event {
-    let sequence = frame.seq;
-    let event = serde_json::to_value(&frame.kind)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "message".to_owned());
-    let event = Event::default()
-        .event(event)
-        .json_data(frame)
-        .unwrap_or_else(|_| Event::default().event("ERROR").data("{}"));
-    match sequence {
-        Some(sequence) => event.id(sequence.to_string()),
-        None => event,
-    }
+        .into_response()
 }

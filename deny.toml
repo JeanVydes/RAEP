@@ -1,0 +1,23 @@
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["Apache-2.0", "MIT", "BSD-3-Clause", "Unicode-3.0"]
+# The native carrier uses Rustls for certificate and identity verification.
+# Scope its permissive ISC dependencies to the audited lockfile versions.
+exceptions = [
+    { crate = "ring@0.17.14", allow = ["ISC"] },
+    { crate = "rustls-webpki@0.103.17", allow = ["ISC"] },
+    { crate = "untrusted@0.9.0", allow = ["ISC"] },
+]
+
+[bans]
+# The workspace uses path-only dependencies for sibling crates.
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

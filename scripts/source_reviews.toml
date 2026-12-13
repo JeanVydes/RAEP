@@ -1,0 +1,2 @@
+# Per-file exceptions require a reviewed maximum and a reason a split would
+# obscure a single responsibility. Remove each when the file shrinks.

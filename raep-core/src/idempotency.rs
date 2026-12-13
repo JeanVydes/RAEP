@@ -2,15 +2,14 @@
 
 //! Idempotent admission: one authoritative lifecycle per operation identity.
 //!
-//! The module is deliberately cohesive rather than split by line count: the
-//! registry, the admission vocabulary and the reservation lifecycle are one
-//! state machine. The registry owns the retained outcomes; a [`Reservation`]
+//! The registry owns the retained outcomes; a [`Reservation`]
 //! is the caller's token into the same lifecycle, and its [`Drop`] is the only
 //! transition that runs without a registry reference.
 
 use crate::DeliveryError;
+use raep_types::{InvocationId, Principal, ResourceRef};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use std::fmt;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -21,100 +20,47 @@ use std::sync::Arc;
 /// and the caller-supplied operation identifier. Two principals can never
 /// share an entry, and the same identifier on another resource is a different
 /// operation.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OperationKey {
-    principal: String,
-    resource: String,
-    operation: String,
+    principal: Principal,
+    resource: ResourceRef,
+    invocation: InvocationId,
 }
-
 impl OperationKey {
-    /// Creates a bounded operation identity.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DeliveryError::InvalidCapacity`] when a component is empty
-    /// or longer than 128 characters.
-    pub fn new(
-        principal: impl Into<String>,
-        resource: impl Into<String>,
-        operation: impl Into<String>,
-    ) -> Result<Self, DeliveryError> {
-        let bounded = |value: String| (1..=128).contains(&value.chars().count());
-        let principal = principal.into();
-        let resource = resource.into();
-        let operation = operation.into();
-        if !bounded(principal.clone()) || !bounded(resource.clone()) || !bounded(operation.clone())
-        {
-            return Err(DeliveryError::InvalidCapacity);
-        }
-        Ok(Self {
+    /// Binds an invocation to an authenticated principal and authorized resource.
+    pub fn new(principal: Principal, resource: ResourceRef, invocation: InvocationId) -> Self {
+        Self {
             principal,
             resource,
-            operation,
-        })
+            invocation,
+        }
     }
-
-    /// Returns the authenticated principal.
-    pub fn principal(&self) -> &str {
+    /// Structural subject and tenant; never flattened to delimited text.
+    pub fn principal(&self) -> &Principal {
         &self.principal
     }
-
-    /// Returns the target resource.
-    pub fn resource(&self) -> &str {
+    /// Resource on which the invocation acts.
+    pub fn resource(&self) -> &ResourceRef {
         &self.resource
     }
-
-    /// Returns the caller-supplied operation identifier.
-    pub fn operation(&self) -> &str {
-        &self.operation
+    /// Stable invocation reused across request retries.
+    pub fn invocation(&self) -> &InvocationId {
+        &self.invocation
     }
 }
 
-impl fmt::Display for OperationKey {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{}/{}#{}",
-            self.principal, self.resource, self.operation
-        )
-    }
-}
-
-/// A bounded canonical fingerprint of a request's semantic content.
-///
-/// The fingerprint is computed by the layer that owns the request's canonical
-/// form. RAEP defines its *scope*: everything that changes the effect of the
-/// operation, and nothing that legitimately varies on retry (transport
-/// timestamp, envelope id, extension metadata that no operation reads).
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct Fingerprint(String);
-
+/// Fixed-width digest of canonical protocol semantics, not a transport identifier.
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Fingerprint([u8; 32]);
 impl Fingerprint {
-    /// Largest accepted fingerprint, in characters.
-    pub const MAX_LEN: usize = 128;
-
-    /// Validates a caller-computed fingerprint.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DeliveryError::InvalidCapacity`] when it is empty, too long,
-    /// or contains a character outside `[A-Za-z0-9._:-]`.
-    pub fn new(value: impl Into<String>) -> Result<Self, DeliveryError> {
-        let value = value.into();
-        if value.is_empty()
-            || value.chars().count() > Self::MAX_LEN
-            || !value
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
-        {
-            return Err(DeliveryError::InvalidCapacity);
-        }
-        Ok(Self(value))
+    /// Preserves a canonical SHA-256 digest without text recoding.
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
     }
-
-    /// Returns the fingerprint text.
-    pub fn as_str(&self) -> &str {
+    /// Exact digest bytes for durable storage.
+    pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
@@ -278,14 +224,6 @@ struct Entry<V> {
     recorded_at: i64,
 }
 
-impl<V> Entry<V> {
-    /// Returns whether the entry can be evicted without losing a running
-    /// operation.
-    fn is_terminal(&self) -> bool {
-        !matches!(self.state, EntryState::Reserved) || self.reservation.is_abandoned()
-    }
-}
-
 /// A bounded registry of admitted operations with request identity binding.
 ///
 /// It is the protocol-level mechanism behind idempotent commands: concurrent
@@ -301,8 +239,11 @@ impl<V> Entry<V> {
 /// ```
 /// use raep_core::{Admission, Fingerprint, IdempotencyRegistry, OperationKey};
 ///
-/// let key = OperationKey::new("user:1", "session:7", "op-1").unwrap();
-/// let fingerprint = Fingerprint::new("turn-9").unwrap();
+/// use raep_types::{Principal,ResourceRef,SessionId,InvocationId,SubjectId};
+/// let principal = Principal {subject: SubjectId::new("alice").unwrap(),tenant:None};
+/// let session = ResourceRef::Session(SessionId::new("s1").unwrap());
+/// let key = OperationKey::new(principal,session,InvocationId::new("op-1").unwrap());
+/// let fingerprint = Fingerprint::new([9;32]);
 /// let mut registry = IdempotencyRegistry::<u32>::new(8).unwrap();
 /// let Admission::Reserved(reservation) = registry.admit(&key, &fingerprint).unwrap() else {
 ///     panic!("first admission is a reservation");
@@ -320,237 +261,9 @@ pub struct IdempotencyRegistry<V> {
     /// Terminal entries in the order their outcome became terminal, tagged
     /// with the admission generation they belong to. Eviction is FIFO over
     /// settled outcomes; the tag makes a stale entry recognizable.
-    evictable: VecDeque<(OperationKey, u64)>,
+    evictable: Option<VecDeque<(OperationKey, u64)>>,
     generation: u64,
 }
 
-impl<V> IdempotencyRegistry<V> {
-    /// Creates a registry with a positive retention capacity.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DeliveryError::InvalidCapacity`] for zero capacity.
-    pub fn new(capacity: usize) -> Result<Self, DeliveryError> {
-        if capacity == 0 {
-            return Err(DeliveryError::InvalidCapacity);
-        }
-        Ok(Self {
-            capacity,
-            entries: HashMap::new(),
-            evictable: VecDeque::new(),
-            generation: 0,
-        })
-    }
-
-    /// Attempts to admit an operation.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DeliveryError::AdmissionSaturated`] when the registry is at
-    /// capacity and every retained operation is still unsettled, and
-    /// [`DeliveryError::GenerationExhausted`] when the admission generation
-    /// counter is exhausted. Neither case inserts an entry.
-    pub fn admit(
-        &mut self,
-        key: &OperationKey,
-        fingerprint: &Fingerprint,
-    ) -> Result<Admission<'_, V>, DeliveryError> {
-        if self.entries.contains_key(key) {
-            return self.lookup(key, fingerprint);
-        }
-        let generation = self
-            .generation
-            .checked_add(1)
-            .ok_or(DeliveryError::GenerationExhausted)?;
-        self.reserve_slot()?;
-        self.generation = generation;
-        let reservation = ReservationState::new();
-        self.entries.insert(
-            key.clone(),
-            Entry {
-                fingerprint: fingerprint.clone(),
-                generation,
-                reservation: Arc::clone(&reservation),
-                state: EntryState::Reserved,
-                recorded_at: 0,
-            },
-        );
-        Ok(Admission::Reserved(Reservation {
-            key: key.clone(),
-            fingerprint: fingerprint.clone(),
-            generation,
-            state: reservation,
-        }))
-    }
-
-    /// Classifies an admission for an already retained operation.
-    fn lookup(
-        &self,
-        key: &OperationKey,
-        fingerprint: &Fingerprint,
-    ) -> Result<Admission<'_, V>, DeliveryError> {
-        let entry = self.entries.get(key).ok_or(DeliveryError::NonMonotonic {
-            sequence: self.generation,
-            last: self.generation,
-        })?;
-        if entry.fingerprint != *fingerprint {
-            return Ok(Admission::Conflict);
-        }
-        Ok(match &entry.state {
-            EntryState::Completed(outcome) => Admission::Recorded {
-                state: AdmissionState::Completed,
-                outcome,
-            },
-            EntryState::Rejected(outcome) => Admission::Recorded {
-                state: AdmissionState::Rejected,
-                outcome,
-            },
-            EntryState::Indeterminate => Admission::Indeterminate,
-            EntryState::Reserved => {
-                if entry.reservation.is_abandoned() {
-                    Admission::Indeterminate
-                } else {
-                    Admission::InFlight
-                }
-            }
-        })
-    }
-
-    /// Makes room for one new entry without ever exceeding the capacity.
-    fn reserve_slot(&mut self) -> Result<(), DeliveryError> {
-        if self.entries.len() < self.capacity {
-            return Ok(());
-        }
-        let evicted = self
-            .next_evictable()
-            .ok_or(DeliveryError::AdmissionSaturated {
-                capacity: self.capacity,
-            })?;
-        self.entries.remove(&evicted);
-        Ok(())
-    }
-
-    /// Returns the oldest terminal entry, if any.
-    ///
-    /// The queue holds terminal entries in the order their outcome became
-    /// terminal, so the common path is amortized constant work. An entry
-    /// abandoned by a dropped reservation is terminal without ever being
-    /// queued, because [`Drop`] has no registry reference; when the queue is
-    /// drained, one linear pass over the retained entries finds the oldest
-    /// such entry by admission order. Work per admission is therefore bounded
-    /// by the capacity, never quadratic.
-    fn next_evictable(&mut self) -> Option<OperationKey> {
-        while let Some((key, generation)) = self.evictable.pop_front() {
-            let current = self
-                .entries
-                .get(&key)
-                .is_some_and(|entry| entry.generation == generation && entry.is_terminal());
-            if current {
-                return Some(key);
-            }
-        }
-        self.entries
-            .iter()
-            .filter(|(_, entry)| entry.is_terminal())
-            .min_by_key(|(_, entry)| entry.generation)
-            .map(|(key, _)| key.clone())
-    }
-
-    /// Records the settled outcome of a reservation.
-    ///
-    /// The outcome of an operation is recorded exactly once: a second token
-    /// of the same operation, a token of an evicted or superseded entry, and
-    /// a token whose operation was abandoned are all rejected.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DeliveryError::NonMonotonic`] when the reservation is stale:
-    /// already settled, abandoned, evicted, or superseded by a newer
-    /// admission.
-    pub fn settle(
-        &mut self,
-        reservation: &Reservation,
-        outcome: V,
-        accepted: bool,
-        recorded_at: i64,
-    ) -> Result<(), DeliveryError> {
-        let entry = self
-            .entries
-            .get_mut(&reservation.key)
-            .ok_or(DeliveryError::NonMonotonic {
-                sequence: reservation.generation,
-                last: self.generation,
-            })?;
-        if entry.generation != reservation.generation
-            || !matches!(entry.state, EntryState::Reserved)
-            || reservation.state.is_abandoned()
-        {
-            return Err(DeliveryError::NonMonotonic {
-                sequence: reservation.generation,
-                last: entry.generation,
-            });
-        }
-        entry.state = if accepted {
-            EntryState::Completed(outcome)
-        } else {
-            EntryState::Rejected(outcome)
-        };
-        entry.recorded_at = recorded_at;
-        self.evictable
-            .push_back((reservation.key.clone(), reservation.generation));
-        Ok(())
-    }
-
-    /// Records that a reserved operation's outcome is indeterminate.
-    ///
-    /// The operation is never executed again under the same identity, and it
-    /// becomes evictable like a settled outcome. A stale reservation is
-    /// ignored: its entry was already settled, evicted or superseded.
-    pub fn abandon(&mut self, reservation: Reservation) {
-        if !reservation.state.abandon() {
-            return;
-        }
-        let mut queued = false;
-        if let Some(entry) = self.entries.get_mut(&reservation.key) {
-            if entry.generation == reservation.generation
-                && matches!(entry.state, EntryState::Reserved)
-            {
-                entry.state = EntryState::Indeterminate;
-                queued = true;
-            }
-        }
-        if queued {
-            self.evictable
-                .push_back((reservation.key.clone(), reservation.generation));
-        }
-    }
-
-    /// Drops settled outcomes recorded before a timestamp.
-    ///
-    /// Reserved operations are never dropped, and neither are indeterminate
-    /// outcomes: they carry no recorded timestamp and remain until capacity
-    /// eviction.
-    pub fn expire(&mut self, before: i64) {
-        self.entries.retain(|_, entry| match &entry.state {
-            EntryState::Completed(_) | EntryState::Rejected(_) => entry.recorded_at >= before,
-            EntryState::Reserved | EntryState::Indeterminate => true,
-        });
-        // Keep the eviction queue bounded by the retained entries: an expired
-        // outcome must not leave its queue slot behind forever.
-        self.evictable
-            .retain(|(key, generation)| match self.entries.get(key) {
-                Some(entry) => entry.generation == *generation,
-                None => false,
-            });
-    }
-
-    /// Returns the number of retained entries.
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Returns whether the registry retains nothing.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-}
+mod registry;
+mod retention;

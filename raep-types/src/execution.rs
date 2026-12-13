@@ -8,12 +8,21 @@
 //! work is happening; several can coexist, and none of them is a terminal
 //! authority.
 
+use crate::{ErrorCode, ExecutionId, ExtensionName};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+
+// Serde's internally tagged unit visitor discards all remaining fields.
+// An execution must never accept a contradictory outcome or confirmation.
+fn empty_body<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Empty {}
+    Empty::deserialize(d).map(|_| ())
+}
 
 /// Why a settled execution ended.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields, tag = "status", rename_all = "snake_case")]
 pub enum ExecutionOutcome {
     /// It finished normally.
     Completed {
@@ -24,30 +33,23 @@ pub enum ExecutionOutcome {
     /// It failed.
     Failed {
         /// Stable error code.
-        code: String,
+        code: ErrorCode,
         /// Safe diagnostic.
         message: String,
         /// Whether a retry may succeed.
         retryable: bool,
     },
     /// It was cancelled and the runtime confirmed it.
-    Cancelled {
-        /// Whether the runtime acknowledged the cancellation.
-        acknowledged: bool,
-    },
-    /// It ended in a state the protocol cannot classify, for example after a
-    /// crash. It is not proof that nothing happened.
-    Indeterminate {
-        /// Safe diagnostic.
-        reason: String,
-    },
+    #[serde(deserialize_with = "empty_body")]
+    Cancelled,
 }
 
 /// The lifecycle of one execution.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "phase", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields, tag = "phase", rename_all = "snake_case")]
 pub enum ExecutionLifecycle {
     /// Admitted by the protocol, not yet started by the runtime.
+    #[serde(deserialize_with = "empty_body")]
     Admitted,
     /// Waiting for runtime capacity.
     Queued {
@@ -56,8 +58,10 @@ pub enum ExecutionLifecycle {
         position: Option<u32>,
     },
     /// The runtime is working on it.
+    #[serde(deserialize_with = "empty_body")]
     Active,
     /// Cancellation was requested but not acknowledged.
+    #[serde(deserialize_with = "empty_body")]
     Cancelling,
     /// Final.
     Settled {
@@ -97,33 +101,23 @@ impl ExecutionLifecycle {
 }
 
 /// One kind of observable work.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityKind {
-    /// Assembling context.
-    PreparingContext,
-    /// Calling a model provider.
-    CallingProvider,
-    /// Reasoning over content.
+    /// Generating content.
+    Generating,
+    /// Exposed reasoning.
     Reasoning,
-    /// Producing answer output.
-    ProducingOutput,
-    /// Running a tool.
-    ExecutingTool,
-    /// Waiting for human approval.
-    AwaitingApproval,
-    /// Retrying after a transient failure.
-    Retrying,
-    /// Compacting context.
-    Compacting,
-    /// Waiting for another execution.
-    WaitingOnExecution,
-    /// Runtime-defined activity.
-    Custom(String),
+    /// Executing a tool.
+    ToolExecution,
+    /// Waiting on a consumer response.
+    AwaitingInteraction,
+    /// Host-specific named activity.
+    Extension(ExtensionName),
 }
 
 /// One activity occurrence.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Activity {
     /// What is happening.
     pub kind: ActivityKind,
@@ -133,7 +127,7 @@ pub struct Activity {
 }
 
 /// The current set of activities for one execution.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ActivitySet {
     /// Activities in progress. Order is significant only for presentation.
     pub active: Vec<Activity>,
@@ -158,17 +152,39 @@ impl ActivitySet {
     }
 }
 
-/// A settled execution's stored record.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ExecutionRecord {
+/// One observation emitted by a runtime for an execution.
+///
+/// Lifecycle and activity remain separate dimensions. Unknown runtime states
+/// are preserved as opaque values and never settle the execution.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(
+    deny_unknown_fields,
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case"
+)]
+pub enum ExecutionObservation {
+    /// The authoritative lifecycle changed.
+    Lifecycle(ExecutionLifecycle),
+    /// A lifecycle state the protocol does not classify.
+    UnknownState {
+        /// Runtime-supplied state name.
+        state: String,
+    },
+    /// The set of activities in progress changed.
+    Activities(ActivitySet),
+}
+impl ExecutionObservation {
+    /// Only an authoritative lifecycle settlement is terminal.
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, Self::Lifecycle(ExecutionLifecycle::Settled { .. }))
+    }
+}
+/// One runtime observation of the identified execution.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExecutionObservationPayload {
     /// Execution identity.
-    pub id: String,
-    /// Session it belongs to, when it has one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    /// Lifecycle at the time of the record.
-    pub lifecycle: ExecutionLifecycle,
-    /// Runtime-provided metadata.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<Value>,
+    pub execution_id: ExecutionId,
+    /// Lifecycle or activities.
+    pub observation: ExecutionObservation,
 }

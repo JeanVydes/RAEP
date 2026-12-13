@@ -1,0 +1,22 @@
+[package]
+name = "raep-example"
+description = "An independent copy-editing agent and its external RAEP client"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+raep-types = { path = "../../raep-types" }
+raep-ports = { path = "../../raep-ports" }
+raep-server = { path = "../../raep-server" }
+raep-http = { path = "../../raep-http" }
+raep-client = { path = "../../raep-client" }
+raep-net = { path = "../../raep-net" }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["macros", "rt", "net", "time", "sync"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

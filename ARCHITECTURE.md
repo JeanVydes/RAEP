@@ -1,102 +1,32 @@
 # RAEP architecture
 
-**Status:** implementation architecture for this repository.
-**Normative companion:** [`rfc.md`](rfc.md) defines interoperable wire
-behavior; this document and [`architecture/`](architecture/) define how the
-reference implementation is organized. When they disagree about the wire, the
-RFC wins. When they disagree about ownership, this document wins.
+One invariant separates the protocol from a host: two independent runtimes
+may execute the same public request differently while interoperating with the
+same client. A host can replace its agent loop, tooling or persistence without
+changing the wire. A client can change its interface without knowing those
+details.
 
-## Purpose
+## Request path
 
-RAEP provides interoperable remote interaction with agentic runtimes, and
-reusable infrastructure for implementing that interaction: typed protocol
-representations, delivery, admission, authorization, replay, transports,
-server and client composition, extension discovery and executable
-conformance.
+1. The binding authenticates and limits a connection. Decode once into a
+   typed frame. Message family determines required header metadata.
+2. Apply the operational set negotiated for this connection. Intersect
+   installed support with configuration and peer support; close dependencies
+   by removing unsupported entries.
+3. Resolve principal, attachment and resource authority for the exact action.
+   Discovery and presentation grant nothing.
+4. The server reserves an invocation before passing it to its owner. Runtime
+   ports expose observations, not hidden agent state. Extension operations
+   use one dispatcher, including dynamically described contracts.
+5. A single stream owner orders publication. A durable implementation commits
+   related state atomically under its fence. The carrier only delivers it.
+6. The client resolves request correlations, assembles public messages,
+   detects gaps and tracks ACKs. Losing a response does not authorize retry.
 
-It is not an agent harness. It does not own inference, tool execution,
-context assembly, orchestration policy or presentation rendering.
+## Boundaries
 
-## Fundamental ownership
-
-| Concept | Authoritative owner |
-| --- | --- |
-| Execution and application state | The concrete runtime, behind `raep-ports` capability contracts |
-| Protocol semantics, observation, admission, delivery, connection authority | RAEP (`raep-types`, `raep-core`, `raep-server`) |
-| Physical storage representation | The storage adapter implementing a RAEP port |
-| Carrier mechanics (HTTP, WebSocket, SSE) | `raep-http`, `raep-transport` |
-| Local projections, caches, cursors | The client (`raep-client`) |
-
-A runtime adapter never hands its whole service object to RAEP, and RAEP never
-becomes a second mutable copy of runtime state.
-
-## Runtime boundary
-
-`raep-ports` defines small, independent capability contracts
-(`SessionAccess`, `ExecutionControl`, `ExecutionObservationPort`,
-`HistoryAccess`, `Configuration`, `ArtifactAccess`, `JobControl`, ...). A
-runtime implements only what it has. There is no universal `AgentRuntime`
-trait and no mandatory model/tool loop: the removed `ExecutionCoordinator`
-was inference orchestration, not protocol infrastructure.
-
-## Delivery boundary
-
-Event delivery is owned independently from runtime execution:
-`raep-server::delivery::SessionDelivery` owns one session's sequence, retention
-and per-consumer acknowledgement. Sequence allocation is fallible; a value is
-never reused after exhaustion. Replay distinguishes truncation, future
-cursors, holes and stream replacement.
-
-## Authorization boundary
-
-Authenticated identity, capability negotiation, resource visibility and
-permission to execute are four independent facts. A capability is not a grant,
-a resource id is not a grant, and a relationship is not a grant. The admission
-pipeline (`raep-server::admission`) is the single place where a request becomes
-an operation.
-
-## Extension boundary
-
-Extensions contribute discoverable operations and observational semantics
-through namespaced identifiers. They cannot bypass authentication,
-authorization, idempotency, admission, sequencing, resource limits or
-lifecycle guarantees.
-
-## Crate map
-
-```text
-raep-types      wire contract: envelopes, ids, standard payloads, profiles, descriptors
-raep-domain     portable domain invariants (session/turn/job aggregates)
-raep-ports      substitution contracts: runtime capabilities, storage, auth, clock
-raep-core       portable delivery primitives: sequencing, replay, admission identity
-raep-application reusable protocol use cases over the domain
-raep-memory     deterministic in-memory adapters
-raep-transport  carrier codecs (WebSocket text, SSE framing)
-raep-server     protocol composition: admission, attachments, delivery
-raep-http       Axum carriers: WebSocket, SSE, HTTP commands, auth
-raep-client     reusable client: correlation, ordering, dedup, recovery
-raep-conformance executable black-box verification and the reference runtime
-```
-
-The dependency graph is checked mechanically
-(`scripts/check_dependencies.py`): wire types depend on no runtime, core on no
-application, the reference runtime is isolated, and nothing depends on Norte
-Code or Norte.
-
-## Independence
-
-RAEP does not depend on Norte Code, Norte, Faceta, TerminalUI or any
-inference SDK. Norte Code is a reference consumer studied read-only; see
-[`docs/implementation/nortecode-integration.md`](docs/implementation/nortecode-integration.md).
-
-## Conformance
-
-Protocol behavior is verified through public black-box scenarios
-(`raep-conformance`), and conformance reports distinguish supported-and-passed,
-supported-and-failed, unsupported, skipped-with-reason and not-executed.
-
-## Performance
-
-Performance is measured at real execution boundaries with reproducible
-benchmarks; claims require recorded evidence. See
-[`architecture/performance.md`](architecture/performance.md).
+See the [ownership map](architecture/ownership.md), [decisions](architecture/decisions/README.md),
+[performance method](architecture/performance.md) and [integration guide](docs/implementation-guide.md).
+The [RFC](rfc.md) is normative. Tests of a pure transition, wire vectors,
+two independent peers and restart under a host journal answer different
+questions. None can stand in for the others.

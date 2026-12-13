@@ -1,548 +1,257 @@
-#![warn(missing_docs)]
+//! Small, bounded in-memory host for public-port conformance. Not a durable
+//! runtime or an inference loop. Clones share the same host and test clock.
 
-//! A deterministic reference runtime for integration and conformance.
-//!
-//! It simulates agent work without any model, credential or network: a
-//! submitted input produces a scripted sequence of observations, and a tool
-//! activity is reported without executing anything. It exists to exercise the
-//! public protocol paths, not to compete with real runtimes.
-//!
-//! It is a library type, never a dependency of the server infrastructure.
-
-use raep_domain::{DomainError, EntityId};
+use raep_core::{Fingerprint, OperationKey};
 use raep_ports::{
-    AdapterError, BoxFuture, Configuration, ConfigurationChange, ConfigurationOutcome,
-    ConfigurationSnapshot, ExecutionControl, ExecutionId, ExecutionObservation,
-    ExecutionObservationPort, HistoryAccess, OutputChannel, PresentationAccess, SessionAccess,
+    AgentDiscovery, ExecutionControl, ExecutionObservationPort, InteractionAccess,
+    InvocationContext, ObservationCursor, ResourceAccess, RuntimeError, RuntimeFuture,
+    SessionAccess,
 };
-use raep_types::{ExecutionLifecycle, ExecutionOutcome, UserInput};
-use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use thiserror::Error;
+use raep_server::{operations::OperationRegistry, runtime::RuntimeBinding};
+use raep_types::*;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
-/// Failure of the reference runtime.
-#[derive(Clone, Debug, Error, PartialEq)]
-pub enum ReferenceFailure {
-    /// The deterministic identifier space is exhausted.
-    #[error("the reference identifier space is exhausted")]
-    Exhausted,
-    /// A domain invariant rejected the value.
-    #[error(transparent)]
-    Domain(#[from] DomainError),
+const CAPACITY: usize = 64;
+
+#[derive(Clone, Debug, Default)]
+enum Profile {
+    #[default]
+    Conversation,
+    Streaming,
+    Interactive,
+    ClientTools,
 }
 
-/// One scripted step the runtime replays for an execution.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ScriptedStep {
-    /// A lifecycle state name.
-    State(String),
-    /// A text delta.
-    Text(String),
-    /// A reasoning delta.
-    Reasoning(String),
-    /// A tool activity announcement.
-    Tool {
-        /// Tool name.
-        name: String,
-        /// Safe summary of arguments.
-        arguments: Value,
-    },
-    /// Final settlement.
-    Settled(String),
-}
-
-/// Deterministic scripted runtime state.
+/// A fixture for consumers that exercise RAEP through its actual host ports.
+/// Each instance admits up to 64 sessions and 64 executions; use a fresh
+/// instance for a new test. Multiple executions per session are independent.
 #[derive(Clone, Debug, Default)]
 pub struct ReferenceRuntime {
-    sessions: BTreeMap<String, Vec<raep_types::PageItem>>,
-    executions: BTreeMap<String, Vec<ScriptedStep>>,
-    positions: BTreeMap<String, usize>,
-    configuration: BTreeMap<String, Value>,
-    configuration_revision: BTreeMap<String, u64>,
-    deferred_configuration: BTreeMap<String, Value>,
-    views: BTreeMap<String, (u64, raep_types::View)>,
-    jobs: BTreeMap<String, (raep_types::JobState, Vec<raep_types::OutputChunk>)>,
-    next: u64,
+    profile: Profile,
+    state: Arc<Mutex<State>>,
 }
 
-/// Projects one scripted step onto the wire-shaped observation.
-fn project(step: ScriptedStep, index: u64) -> ExecutionObservation {
-    match step {
-        ScriptedStep::State(state) => match state.as_str() {
-            "ACTIVE" => ExecutionObservation::Lifecycle(ExecutionLifecycle::Active),
-            "QUEUED" => {
-                ExecutionObservation::Lifecycle(ExecutionLifecycle::Queued { position: None })
-            }
-            "ADMITTED" => ExecutionObservation::Lifecycle(ExecutionLifecycle::Admitted),
-            "CANCELLING" => ExecutionObservation::Lifecycle(ExecutionLifecycle::Cancelling),
-            other => ExecutionObservation::UnknownState {
-                state: other.to_owned(),
-            },
-        },
-        ScriptedStep::Text(delta) => ExecutionObservation::Delta {
-            channel: OutputChannel::Text,
-            delta,
-            index,
-        },
-        ScriptedStep::Reasoning(delta) => ExecutionObservation::Delta {
-            channel: OutputChannel::Reasoning,
-            delta,
-            index,
-        },
-        ScriptedStep::Tool { name, arguments } => ExecutionObservation::Notice {
-            frame_type: "TOOL_CALL_STARTED".to_owned(),
-            payload: json!({"tool_name": name, "arguments": arguments}),
-        },
-        ScriptedStep::Settled(state) => ExecutionObservation::Settled(match state.as_str() {
-            "cancelled" => ExecutionOutcome::Cancelled { acknowledged: true },
-            "failed" => ExecutionOutcome::Failed {
-                code: "REFERENCE_FAILED".to_owned(),
-                message: "the reference runtime failed the execution".to_owned(),
-                retryable: false,
-            },
-            "indeterminate" => ExecutionOutcome::Indeterminate {
-                reason: "the reference runtime cannot classify the end".to_owned(),
-            },
-            other => ExecutionOutcome::Completed {
-                stop_reason: Some(other.to_owned()),
-            },
-        }),
+#[derive(Default, Debug)]
+struct State {
+    now_ms: i64,
+    sessions: BTreeMap<SessionId, Session>,
+    runs: BTreeMap<ExecutionId, Run>,
+}
+
+#[derive(Debug)]
+struct Session {
+    create: Receipt,
+    closed: Option<Receipt>,
+}
+#[derive(Debug)]
+struct Receipt {
+    owner: Principal,
+    key: OperationKey,
+    fingerprint: Fingerprint,
+}
+impl Receipt {
+    fn new(ctx: &InvocationContext) -> Self {
+        Self {
+            owner: ctx.principal().clone(),
+            key: ctx.key().clone(),
+            fingerprint: ctx.fingerprint().clone(),
+        }
+    }
+    fn matches(&self, ctx: &InvocationContext) -> Result<bool, RuntimeError> {
+        if self.owner != *ctx.principal() || self.key != *ctx.key() {
+            return Ok(false);
+        }
+        if self.fingerprint != *ctx.fingerprint() {
+            return Err(conflict("different invocation content"));
+        }
+        Ok(true)
+    }
+}
+#[derive(Debug)]
+struct Run {
+    submit: Receipt,
+    session: SessionId,
+    input: Message,
+    operation_output: Option<OperationOutput>,
+    events: Vec<Event>,
+    interaction: Option<InteractionOpened>,
+    settlement: Option<Receipt>,
+}
+fn conflict(reason: &str) -> RuntimeError {
+    RuntimeError::Conflict {
+        reason: reason.into(),
     }
 }
 
-/// The default script: started, reasoning, text, a tool, settled.
-pub fn default_script() -> Vec<ScriptedStep> {
-    vec![
-        ScriptedStep::State("ACTIVE".to_owned()),
-        ScriptedStep::Reasoning("considering the request".to_owned()),
-        ScriptedStep::Tool {
-            name: "reference.echo".to_owned(),
-            arguments: json!({"echo": "deterministic"}),
-        },
-        ScriptedStep::Text("done".to_owned()),
-        ScriptedStep::Settled("completed".to_owned()),
-    ]
-}
-
+mod execution;
+pub mod operations;
+use execution::interaction;
 impl ReferenceRuntime {
-    /// Creates an empty runtime.
+    /// A conversation without tools, reasoning or external interactions.
     pub fn new() -> Self {
         Self::default()
     }
-
-    /// Returns the number of sessions created.
+    /// Produces exactly 5,000 replayable observations for a single submission,
+    /// including 4,994 one-byte deltas, two phases, framing and settlement.
+    pub fn streaming() -> Self {
+        Self {
+            profile: Profile::Streaming,
+            ..Self::default()
+        }
+    }
+    /// A host that observes a lookup and requests approval to show the result.
+    /// Time starts at zero and advances only through [Self::advance_to].
+    pub fn interactive() -> Self {
+        Self {
+            profile: Profile::Interactive,
+            ..Self::default()
+        }
+    }
+    /// A host requiring negotiated client-tool interactions for each submission.
+    /// A matching client answer, not the observation alone, completes the tool.
+    pub fn client_tools() -> Self {
+        Self {
+            profile: Profile::ClientTools,
+            ..Self::default()
+        }
+    }
+    /// Installs the core ports and exactly the optional ports of this profile.
+    pub fn binding(&self) -> RuntimeBinding {
+        self.bind_operations(OperationRegistry::new(8, 16 * 1024, 64 * 1024))
+    }
+    /// Uses caller-supplied registrations instead of an empty registry.
+    pub fn bind_operations(&self, operations: OperationRegistry) -> RuntimeBinding {
+        let host = Arc::new(self.clone());
+        let binding = RuntimeBinding::new(
+            host.clone(),
+            host.clone(),
+            host.clone(),
+            host.clone(),
+            host.clone(),
+            host.clone(),
+            operations,
+        );
+        match self.profile {
+            Profile::ClientTools => binding.with_client_tools(host),
+            Profile::Conversation | Profile::Streaming | Profile::Interactive => binding,
+        }
+    }
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    /// Number of admitted executions including finished ones.
+    pub fn execution_count(&self) -> usize {
+        self.state().runs.len()
+    }
+    /// Number of host sessions including closed ones.
     pub fn session_count(&self) -> usize {
-        self.sessions.len()
+        self.state().sessions.len()
     }
-
-    fn allocate(&mut self, prefix: &str) -> Result<String, ReferenceFailure> {
-        self.next = self
-            .next
-            .checked_add(1)
-            .ok_or(ReferenceFailure::Exhausted)?;
-        Ok(format!("{prefix}-{}", self.next))
+    /// Inspect an admitted input from the harness side of the test, never over RAEP.
+    pub fn submitted(&self, id: &ExecutionId) -> Option<Message> {
+        self.state().runs.get(id).map(|run| run.input.clone())
     }
-
-    /// Returns retained history of a session.
-    pub fn history(&self, session: &EntityId) -> &[raep_types::PageItem] {
-        self.sessions
-            .get(session.as_str())
-            .map_or(&[], Vec::as_slice)
+    /// Move the host clock forward to a Unix millisecond instant. Past times are ignored.
+    /// Expiry wins atomically against answers or cancellation under the host lock.
+    pub fn advance_to(&self, now_ms: i64) {
+        let mut state = self.state();
+        state.now_ms = state.now_ms.max(now_ms);
+        let now = state.now_ms;
+        for (id, run) in &mut state.runs {
+            if let Some(opened) = run.interaction.take_if(|item| item.expires_at_ms <= now) {
+                run.events
+                    .push(interaction(id, InteractionEvent::Expired(opened.id)));
+                run.finish(id, ExecutionOutcome::Cancelled);
+            }
+        }
     }
 }
-
+fn agent() -> Result<AgentId, RuntimeError> {
+    AgentId::new("demo").map_err(|_| RuntimeError::InvalidIdentifier)
+}
+impl AgentDiscovery for ReferenceRuntime {
+    fn discover<'a>(&'a self, _: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
+        Box::pin(async {
+            Ok(vec![AgentDescriptor {
+                id: agent()?,
+                name: "Demo".into(),
+                description: None,
+                resources: vec![],
+            }])
+        })
+    }
+}
 impl SessionAccess for ReferenceRuntime {
-    type Error = ReferenceFailure;
-
     fn create<'a>(
-        &'a mut self,
-        _agent_id: &'a str,
-    ) -> BoxFuture<'a, Result<EntityId, Self::Error>> {
-        Box::pin(async move {
-            let id = self.allocate("session")?;
-            let session = EntityId::new(id.clone())?;
-            self.sessions.insert(id, Vec::new());
-            Ok(session)
-        })
-    }
-
-    fn exists<'a>(&'a self, session: &'a EntityId) -> BoxFuture<'a, Result<bool, Self::Error>> {
-        Box::pin(async move { Ok(self.sessions.contains_key(session.as_str())) })
-    }
-
-    fn close<'a>(
-        &'a mut self,
-        session: &'a EntityId,
-        _purge: bool,
-    ) -> BoxFuture<'a, Result<(), Self::Error>> {
-        Box::pin(async move {
-            self.sessions.remove(session.as_str());
-            Ok(())
-        })
-    }
-}
-
-impl ExecutionControl for ReferenceRuntime {
-    type Error = ReferenceFailure;
-
-    fn submit<'a>(
-        &'a mut self,
-        session: &'a EntityId,
-        input: UserInput,
-    ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
-        Box::pin(async move {
-            let id = self.allocate("execution")?;
-            let execution =
-                ExecutionId::new(id.clone()).map_err(|_| ReferenceFailure::Exhausted)?;
-            self.executions.insert(id.clone(), default_script());
-            self.positions.insert(id.clone(), 0);
-            let prompt = input.prompt.unwrap_or_default();
-            let item = raep_types::PageItem {
-                id: self.allocate("item")?,
-                kind: "message".to_owned(),
-                content: json!({"role": "user", "text": prompt}),
-                created_at: 0,
-                truncated: false,
-            };
-            self.sessions
-                .entry(session.as_str().to_owned())
-                .or_default()
-                .push(item);
-            Ok(execution)
-        })
-    }
-
-    fn steer<'a>(
-        &'a mut self,
-        _execution: &'a ExecutionId,
-        _input: UserInput,
-    ) -> BoxFuture<'a, Result<(), Self::Error>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn cancel<'a>(
-        &'a mut self,
-        execution: &'a ExecutionId,
-        _request: raep_types::CancelTurn,
-    ) -> BoxFuture<'a, Result<(), Self::Error>> {
-        Box::pin(async move {
-            self.executions.insert(
-                execution.as_str().to_owned(),
-                vec![ScriptedStep::Settled("cancelled".to_owned())],
-            );
-            self.positions.insert(execution.as_str().to_owned(), 0);
-            Ok(())
-        })
-    }
-}
-
-impl ExecutionObservationPort for ReferenceRuntime {
-    type Error = ReferenceFailure;
-
-    fn next<'a>(
-        &'a mut self,
-        execution: &'a ExecutionId,
-    ) -> BoxFuture<'a, Result<Option<ExecutionObservation>, Self::Error>> {
-        Box::pin(async move {
-            let key = execution.as_str().to_owned();
-            let position = self.positions.get(&key).copied().unwrap_or(0);
-            let step = self
-                .executions
-                .get(&key)
-                .and_then(|steps| steps.get(position))
-                .cloned();
-            self.positions
-                .insert(key.clone(), position.checked_add(1).unwrap_or(position));
-            Ok(step.map(|step| project(step, position as u64)))
-        })
-    }
-}
-
-impl HistoryAccess for ReferenceRuntime {
-    type Error = ReferenceFailure;
-
-    fn page<'a>(
         &'a self,
-        session: &'a EntityId,
-        request: &'a raep_types::HistoryPageRequest,
-    ) -> BoxFuture<'a, Result<raep_types::HistoryPageOutcome, Self::Error>> {
+        ctx: &'a InvocationContext,
+        target: &'a AgentId,
+    ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async move {
-            use raep_types::{Cursor, HistoryPageOutcome};
-            let items = self
-                .sessions
-                .get(session.as_str())
-                .cloned()
-                .unwrap_or_default();
-            // A cursor is bound to this resource: the offset is prefixed by the
-            // session it was issued for, so a foreign cursor is never a page.
-            let (bound_session, offset) = match request.cursor.as_ref() {
-                Some(cursor) => match cursor.as_str().rsplit_once(':') {
-                    Some((bound, offset)) => match offset.parse::<usize>() {
-                        Ok(offset) => (Some(bound.to_owned()), offset),
-                        Err(_) => return Ok(HistoryPageOutcome::StaleCursor),
-                    },
-                    None => return Ok(HistoryPageOutcome::StaleCursor),
+            if *target != agent()? {
+                return Err(RuntimeError::NotFound);
+            }
+            let mut state = self.state();
+            for (id, session) in &state.sessions {
+                if session.create.matches(ctx)? {
+                    return Ok(id.clone());
+                }
+            }
+            if state.sessions.len() >= CAPACITY {
+                return Err(conflict("session capacity"));
+            }
+            let id = SessionId::generate();
+            state.sessions.insert(
+                id.clone(),
+                Session {
+                    create: Receipt::new(ctx),
+                    closed: None,
                 },
-                None => (None, 0),
-            };
-            if let Some(bound) = bound_session {
-                if bound != session.as_str() {
-                    return Ok(HistoryPageOutcome::ForeignCursor);
-                }
-            }
-            let start = offset.min(items.len());
-            let limit = usize::try_from(request.limit).unwrap_or(usize::MAX);
-            let max_bytes = request
-                .max_bytes
-                .and_then(|bytes| usize::try_from(bytes).ok())
-                .unwrap_or(usize::MAX);
-            let end = start.saturating_add(limit).min(items.len());
-            let mut page = Vec::new();
-            let mut bytes = 0usize;
-            for item in items.get(start..end).unwrap_or_default() {
-                let size = serde_json::to_string(item)
-                    .map(|text| text.len())
-                    .unwrap_or(0);
-                let Some(next) = bytes.checked_add(size) else {
-                    break;
-                };
-                if next > max_bytes {
-                    if page.is_empty() {
-                        return Ok(HistoryPageOutcome::ItemTooLarge {
-                            item_id: item.id.clone(),
-                            bytes: size as u64,
-                        });
-                    }
-                    break;
-                }
-                bytes = next;
-                page.push(item.clone());
-            }
-            let next = (start + page.len() < items.len())
-                .then(|| format!("{}:{}", session.as_str(), start + page.len()))
-                .and_then(|cursor| Cursor::new(cursor).ok());
-            Ok(HistoryPageOutcome::Page {
-                items: page,
-                next,
-                revision: None,
-            })
+            );
+            Ok(id)
         })
     }
-}
-
-impl Configuration for ReferenceRuntime {
-    type Error = ReferenceFailure;
-
-    fn effective<'a>(
+    fn exists<'a>(
         &'a self,
-        session: &'a EntityId,
-    ) -> BoxFuture<'a, Result<ConfigurationSnapshot, Self::Error>> {
+        principal: &'a Principal,
+        id: &'a SessionId,
+    ) -> RuntimeFuture<'a, bool> {
         Box::pin(async move {
-            let value = self
-                .configuration
-                .get(session.as_str())
-                .cloned()
-                .unwrap_or_else(|| json!({"profile": "reference"}));
-            Ok(ConfigurationSnapshot {
-                value,
-                revision: self
-                    .configuration_revision
-                    .get(session.as_str())
-                    .copied()
-                    .unwrap_or(0),
-            })
-        })
-    }
-
-    fn apply<'a>(
-        &'a mut self,
-        session: &'a EntityId,
-        change: ConfigurationChange,
-    ) -> BoxFuture<'a, Result<ConfigurationOutcome, Self::Error>> {
-        Box::pin(async move {
-            let current = self
-                .configuration_revision
-                .get(session.as_str())
-                .copied()
-                .unwrap_or(0);
-            // Conditional mutation: a caller that read another revision never
-            // overwrites this one.
-            if let Some(expected) = change.expected_revision {
-                if expected != current {
-                    return Ok(ConfigurationOutcome::Conflict { current });
-                }
-            }
-            let Some(object) = change.override_value.as_object() else {
-                return Ok(ConfigurationOutcome::Unsupported {
-                    fields: vec!["$".to_owned()],
-                });
-            };
-            let unsupported: Vec<String> = object
-                .keys()
-                .filter(|field| *field != "sampling" && *field != "reasoning")
-                .cloned()
-                .collect();
-            if !unsupported.is_empty() {
-                return Ok(ConfigurationOutcome::Unsupported {
-                    fields: unsupported,
-                });
-            }
-            if change.apply_now {
-                self.configuration
-                    .insert(session.as_str().to_owned(), change.override_value);
-                let revision = current.checked_add(1).ok_or(ReferenceFailure::Exhausted)?;
-                self.configuration_revision
-                    .insert(session.as_str().to_owned(), revision);
-                Ok(ConfigurationOutcome::Applied { revision })
-            } else {
-                self.deferred_configuration
-                    .insert(session.as_str().to_owned(), change.override_value);
-                Ok(ConfigurationOutcome::Deferred { revision: current })
-            }
-        })
-    }
-}
-
-/// Asserts the reference failure satisfies the adapter contract.
-pub fn _error_contract_holds<E: AdapterError>() {}
-
-impl PresentationAccess for ReferenceRuntime {
-    type Error = ReferenceFailure;
-
-    fn view<'a>(
-        &'a self,
-        resource: &'a str,
-        known_revision: Option<u64>,
-    ) -> BoxFuture<'a, Result<raep_types::ViewOutcome, Self::Error>> {
-        Box::pin(async move {
-            use raep_types::{PresentationLimits, ValidatedView, ViewOutcome};
-            let Some((revision, view)) = self.views.get(resource) else {
-                return Ok(ViewOutcome::NotFound);
-            };
-            if known_revision.is_some_and(|known| known >= *revision) {
-                return Ok(ViewOutcome::NotModified {
-                    revision: known_revision.unwrap_or(*revision),
-                });
-            }
-            // The view is validated at the runtime boundary: a view that
-            // violates the vocabulary's bounds is an unavailable capability,
-            // never a silently truncated tree.
-            match ValidatedView::new(view.clone(), &PresentationLimits::default()) {
-                Ok(view) => Ok(ViewOutcome::Current {
-                    view: Box::new(view),
-                }),
-                Err(_) => Ok(ViewOutcome::Unavailable { retryable: false }),
-            }
-        })
-    }
-}
-
-impl ReferenceRuntime {
-    /// Records a job with its retained output.
-    pub fn record_job(
-        &mut self,
-        id: &str,
-        state: raep_types::JobState,
-        output: Vec<raep_types::OutputChunk>,
-    ) -> Result<(), ReferenceFailure> {
-        if self.jobs.contains_key(id) {
-            return Err(ReferenceFailure::Exhausted);
-        }
-        self.jobs.insert(id.to_owned(), (state, output));
-        Ok(())
-    }
-
-    /// Publishes a view for a resource at a revision.
-    ///
-    /// A later revision supersedes an earlier one; a lower revision is refused
-    /// so a stale view can never overwrite a newer one.
-    pub fn publish_view(
-        &mut self,
-        resource: &str,
-        revision: u64,
-        view: raep_types::View,
-    ) -> Result<(), ReferenceFailure> {
-        if let Some((current, _)) = self.views.get(resource) {
-            if revision <= *current {
-                return Err(ReferenceFailure::Exhausted);
-            }
-        }
-        self.views.insert(resource.to_owned(), (revision, view));
-        Ok(())
-    }
-}
-
-impl raep_ports::JobControl for ReferenceRuntime {
-    type Error = ReferenceFailure;
-
-    fn state<'a>(
-        &'a self,
-        job: &'a EntityId,
-    ) -> BoxFuture<'a, Result<Option<raep_types::JobState>, Self::Error>> {
-        Box::pin(async move { Ok(self.jobs.get(job.as_str()).map(|(state, _)| state.clone())) })
-    }
-
-    fn output<'a>(
-        &'a self,
-        job: &'a EntityId,
-        from_index: u64,
-        limit: usize,
-    ) -> BoxFuture<'a, Result<Vec<raep_types::OutputChunk>, Self::Error>> {
-        Box::pin(async move {
-            let chunks = self
-                .jobs
-                .get(job.as_str())
-                .map(|(_, chunks)| chunks.as_slice())
-                .unwrap_or_default();
-            Ok(chunks
-                .iter()
-                .skip(usize::try_from(from_index).unwrap_or(usize::MAX))
-                .take(limit)
-                .cloned()
-                .collect())
-        })
-    }
-
-    fn cancel<'a>(&'a mut self, job: &'a EntityId) -> BoxFuture<'a, Result<(), Self::Error>> {
-        Box::pin(async move {
-            match self.jobs.get_mut(job.as_str()) {
-                Some((state, _)) if *state == raep_types::JobState::Running => {
-                    *state = raep_types::JobState::Killed;
-                    Ok(())
-                }
-                Some(_) => Err(ReferenceFailure::Exhausted),
-                None => Err(ReferenceFailure::Exhausted),
-            }
-        })
-    }
-
-    fn list<'a>(
-        &'a self,
-        query: &'a raep_ports::JobQuery,
-    ) -> BoxFuture<'a, Result<Vec<raep_ports::JobSummary>, Self::Error>> {
-        Box::pin(async move {
-            let limit = query.limit.unwrap_or(100);
-            let wanted = query
-                .status
-                .as_deref()
-                .map(|status| status.to_ascii_uppercase());
-            // The limit is applied while collecting, never after building the
-            // whole list.
             Ok(self
-                .jobs
-                .iter()
-                .filter(|(_, (state, _))| {
-                    wanted
-                        .as_deref()
-                        .is_none_or(|wanted| format!("{state:?}").eq_ignore_ascii_case(wanted))
-                })
-                .take(usize::try_from(limit).unwrap_or(usize::MAX))
-                .map(|(id, (state, chunks))| raep_ports::JobSummary {
-                    id: EntityId::new(id.clone()).unwrap_or_else(|_| EntityId::new("job").unwrap()),
-                    state: state.clone(),
-                    output_chunks: chunks.len() as u64,
-                })
-                .collect())
+                .state()
+                .sessions
+                .get(id)
+                .is_some_and(|s| s.create.owner == *principal && s.closed.is_none()))
+        })
+    }
+    fn close<'a>(&'a self, ctx: &'a InvocationContext, id: &'a SessionId) -> RuntimeFuture<'a, ()> {
+        Box::pin(async move {
+            let mut state = self.state();
+            if state.runs.values().any(|r| {
+                r.submit.owner == *ctx.principal() && r.session == *id && r.interaction.is_some()
+            }) {
+                return Err(conflict("active execution"));
+            }
+            let session = state
+                .sessions
+                .get_mut(id)
+                .filter(|s| s.create.owner == *ctx.principal())
+                .ok_or(RuntimeError::NotFound)?;
+            if let Some(closed) = &session.closed {
+                if closed.matches(ctx)? {
+                    return Ok(());
+                }
+                return Err(RuntimeError::NotFound);
+            }
+            session.closed = Some(Receipt::new(ctx));
+            Ok(())
         })
     }
 }
+
+mod resources;

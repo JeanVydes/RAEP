@@ -28,12 +28,24 @@ interoperates on the wire; this file states how to build it.
 - The reference runtime (`raep-conformance::reference_runtime`) must never be
   a dependency of `raep-server` or `raep-http`.
 
+The host owns execution strategy, private state, policies and effects.
+Do not standardize its features, even as optional profiles. A proposed
+standard mechanism must justify why operations, resources, extension events
+and interactions cannot interoperate, and specify both peers' obligations,
+negotiation, limits, compatibility, threats and executable evidence. A
+transport binding is not a semantic capability. Composition establishes
+support; configuration may restrict it, never invent it.
+
 ## 3. Search before introducing
 
 Before adding a type, trait, enum, function, constant, macro, crate, error,
 registry, schema, configuration mechanism or lifecycle abstraction: search the
 workspace and the dependencies for an existing owner. Reuse or correct it. Do
 not add a second abstraction to avoid fixing the first.
+
+Before changing a shared boundary, coordinate its owner, consumers and
+migration. Migrate all callers and delete superseded paths in the same
+delivery. Never add a legacy alias, parallel handler or fallback flag.
 
 ## 4. Types
 
@@ -61,7 +73,7 @@ not add a second abstraction to avoid fixing the first.
 
 Every lifecycle declares its owner, named states, accepted events,
 transition preconditions, terminal outcomes, cancellation semantics, recovery
-semantics and stale-event behavior (see `architecture/execution.md`).
+semantics and stale-event behavior (see [execution semantics](rfc.md#7-execution-and-observation)).
 Do not reconstruct lifecycle from unrelated booleans, do not mix independent
 dimensions (see `ExecutionLifecycle` vs `ActivitySet`), and do not introduce
 typestate merely to raise compile-time complexity.
@@ -93,6 +105,11 @@ typestate merely to raise compile-time complexity.
   operation; `RuntimeError::Unsupported` exists for that.
 - Document ownership, preconditions, outputs, errors and lifecycle.
 
+Prefer generics for known implementations, associated types for choices
+fixed by the implementation, dynamic dispatch at heterogeneous boundaries.
+Use established Rust naming: as_* borrows, to_* converts, into_* consumes.
+Mark results that should not be discarded with #[must_use].
+
 ## 9. Macros
 
 Prefer types, functions and methods. `macro_rules!` only for genuine
@@ -118,7 +135,12 @@ before new proc macros; a proc-macro crate only for an established need.
   established validator, disable uncontrolled remote `$ref`, verify the
   generated schema matches the serializer, and keep positive and negative
   compatibility fixtures.
-- A stale generated artifact fails CI.
+- A stale generated artifact fails CI. Derive wire metadata, references and
+  schemas from the same declarations. Do not copy tables to Python or prose.
+  Decode into a typed message whose payload determines its discriminator.
+  Reuse the serializer's actual types; test both accepted and rejected data.
+- Credentials must not appear in diagnostics, Debug output or public errors.
+  A reference never grants authority or implicitly triggers a network fetch.
 
 ## 11. Errors
 
@@ -138,7 +160,9 @@ Production code must not use `unwrap`, `expect`, `panic!`, `todo!`,
 `unimplemented!`, `unreachable!`, unchecked indexing or unchecked arithmetic.
 Use checked operations and handle sequence exhaustion explicitly; never
 saturate where saturation breaks uniqueness or monotonicity. Tests may assert.
-Never weaken a lint to make an implementation easier.
+Every package inherits the root lint policy with `[lints] workspace = true`.
+Test-specific allowances live in clippy.toml. Never weaken a lint, add
+unexplained suppressions, skip tests or change deadlines to get green.
 
 ## 13. Unsafe
 
@@ -170,7 +194,7 @@ Resource exhaustion is not an ordinary backend error.
 Measure before optimizing. Distinguish request processing, admission,
 serialization, storage, sequencing, publication, fanout, network delivery and
 client processing. No speculative pooling or allocation schemes, and no
-claimed improvement without comparable measurements (`docs/implementation/progress.md`
+claimed improvement without comparable measurements (`docs/implementation/benchmarks.md`
 records them).
 
 ## 17. Public API
@@ -193,7 +217,9 @@ Modules by domain ownership; no `utils`, `helpers`, `misc` or `common`
 dumping grounds. ~300 physical lines per Rust file and ~40 per function are
 review thresholds, not decomposition mandates: a large cohesive algorithm
 may justify an exception, and an oversized file must either shrink or have a
-recorded decomposition decision. Never create forwarding-only modules to
+recorded decomposition decision. The source gate checks every Rust file;
+exceptions in scripts/source_reviews.toml require a path-specific maximum
+and rationale, and expire when the file shrinks below the threshold. Never create forwarding-only modules to
 satisfy a line count. Names state domain meaning; no `Manager`, `Service`,
 `Handler`, `Context`, `Provider` by reflex, and no `New`/`Legacy`/`V2` names
 that only postpone a migration.
@@ -202,8 +228,7 @@ that only postpone a migration.
 
 Document public crates, modules, types, functions, traits and macros with
 semantics, ownership, preconditions, units, lifetimes, errors, compatibility,
-cancellation, recovery and limits. Explain constraints, not history. Examples
-compile or are marked conceptual.
+cancellation, recovery and limits. Explain constraints, not history. Executable examples must compile and use the public integration surface.
 
 ## 21. Testing
 
@@ -239,6 +264,7 @@ schema, TODO or superficial test is not completion.
 
 One authoritative entry point: `scripts/verify.sh`. It runs formatting,
 compilation, clippy, tests, doc tests, no-default-features tests, MSRV,
-dependency and architecture checks, and the spec validation. Run it before
+dependency and architecture checks, source reviews, cargo deny, cargo
+machete, public docs, spec validation, conformance and independent peers. Run it before
 claiming a change is done. CI runs the same script, never a different
 definition of correctness.

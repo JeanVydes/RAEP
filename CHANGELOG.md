@@ -5,17 +5,12 @@ All notable changes to RAEP are recorded here. The project follows
 
 ## [Unreleased]
 
-### Added
+### Breaking draft
 
-- Public documentation site at `https://raep.vyde.dev` (GitHub Pages from `docs/`).
-- Frame index generated from the message catalog (`docs/frame-index.md`).
-- CI: Rust tests, schema/vector validation, frame-index sync, link check.
-- `STARTED` on `TURN_STATE_CHANGED.state`: the turn is being processed, before the
-  provider produced anything. It follows `QUEUED` and no later phase returns to it.
-- Finer turn phases on `TURN_STATE_CHANGED.state`: `REASONING`, `RESPONDING`,
-  `PREPARING_TOOL`, `COMPACTING` and `RETRYING` beside `CALLING_PROVIDER`. They are
-  optional detail: a server may keep reporting only `CALLING_PROVIDER`, and a client
-  treats any provider phase as a working turn.
+The typed frame baseline is incompatible with the initial flat envelope.
+Use the [wire reference](docs/frame-index.md) and [RFC](rfc.md) together.
+A session can carry independent executions. Host features are exposed by
+exact operation contracts rather than harness-specific profiles.
 
 ## [0.1.0] - 2026-11-05
 

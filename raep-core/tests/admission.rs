@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Admission lifecycle and capacity tests for [`IdempotencyRegistry`].
 //!
 //! Each test is written to fail on the pre-lifecycle registry: the abandoned
@@ -8,40 +9,39 @@ use raep_core::{
     Admission, AdmissionState, DeliveryError, Fingerprint, IdempotencyRegistry, OperationKey,
 };
 
+use raep_types::{InvocationId, Principal, ResourceRef, SessionId, SubjectId};
+fn scoped(subject: &str, session: &str, operation: &str) -> OperationKey {
+    let subject = SubjectId::new(subject);
+    let session = SessionId::new(session);
+    let operation = InvocationId::new(operation);
+    assert!(
+        subject.is_ok() && session.is_ok() && operation.is_ok(),
+        "identifiers in the fixture must be valid"
+    );
+    OperationKey::new(
+        Principal {
+            subject: subject.unwrap_or_else(|_| SubjectId::generate()),
+            tenant: None,
+        },
+        ResourceRef::Session(session.unwrap_or_else(|_| SessionId::generate())),
+        operation.unwrap_or_else(|_| InvocationId::generate()),
+    )
+}
+
 fn key(operation: &str) -> OperationKey {
-    OperationKey::new("principal-a", "session:1", operation).unwrap()
+    scoped("principal-a", "s1", operation)
 }
 
 fn fingerprint(value: &str) -> Fingerprint {
-    Fingerprint::new(value).unwrap()
+    let mut bytes = [0; 32];
+    for (to, from) in bytes.iter_mut().zip(value.bytes()) {
+        *to = from;
+    }
+    Fingerprint::new(bytes)
 }
 
-#[test]
-fn a_full_registry_rejects_instead_of_exceeding_capacity() {
-    let mut registry = IdempotencyRegistry::<u32>::new(1).unwrap();
-    let request = fingerprint("content");
-    let Admission::Reserved(first) = registry.admit(&key("first"), &request).unwrap() else {
-        panic!("first admission reserves");
-    };
-    assert_eq!(
-        registry.admit(&key("second"), &request).err(),
-        Some(DeliveryError::AdmissionSaturated { capacity: 1 })
-    );
-    assert_eq!(registry.len(), 1);
-    assert_eq!(
-        registry.admit(&key("first"), &request).unwrap(),
-        Admission::InFlight
-    );
-
-    // Settling the retained operation makes room again.
-    registry.settle(&first, 1, true, 0).unwrap();
-    assert!(matches!(
-        registry.admit(&key("second"), &request).unwrap(),
-        Admission::Reserved(_)
-    ));
-    assert_eq!(registry.len(), 1);
-}
-
+#[path = "admission/retention.rs"]
+mod retention;
 #[test]
 fn an_abandoned_operation_is_indeterminate_not_in_flight() {
     let mut registry = IdempotencyRegistry::<u32>::new(4).unwrap();
@@ -65,7 +65,35 @@ fn an_abandoned_operation_is_indeterminate_not_in_flight() {
 }
 
 #[test]
-fn a_dropped_reservation_is_indeterminate_and_evictable() {
+fn only_an_explicit_stable_key_retry_reopens_an_indeterminate_operation() {
+    let mut registry = IdempotencyRegistry::<u32>::new(4).unwrap();
+    let request = fingerprint("content");
+    let operation = key("op");
+    let Admission::Reserved(first) = registry.admit(&operation, &request).unwrap() else {
+        panic!("reserves");
+    };
+    registry.abandon(first);
+    assert_eq!(
+        registry.admit(&operation, &request).unwrap(),
+        Admission::Indeterminate
+    );
+
+    let Admission::Reserved(retry) = registry.retry_indeterminate(&operation, &request).unwrap()
+    else {
+        panic!("explicit stable-key reconciliation reserves a new generation");
+    };
+    assert_eq!(registry.settle(&retry, 7, true, 10), Ok(()));
+    assert!(matches!(
+        registry.admit(&operation, &request).unwrap(),
+        Admission::Recorded {
+            state: AdmissionState::Completed,
+            outcome: 7
+        }
+    ));
+}
+
+#[test]
+fn a_dropped_reservation_is_indeterminate_even_under_capacity_pressure() {
     let mut registry = IdempotencyRegistry::<u32>::new(1).unwrap();
     let request = fingerprint("content");
     let Admission::Reserved(reservation) = registry.admit(&key("first"), &request).unwrap() else {
@@ -76,11 +104,14 @@ fn a_dropped_reservation_is_indeterminate_and_evictable() {
         registry.admit(&key("first"), &request).unwrap(),
         Admission::Indeterminate
     );
-    // An indeterminate outcome is terminal: it never blocks admission.
-    assert!(matches!(
-        registry.admit(&key("second"), &request).unwrap(),
-        Admission::Reserved(_)
-    ));
+    assert_eq!(
+        registry.admit(&key("second"), &request).err(),
+        Some(DeliveryError::AdmissionSaturated { capacity: 1 })
+    );
+    assert_eq!(
+        registry.admit(&key("first"), &request).unwrap(),
+        Admission::Indeterminate
+    );
 }
 
 #[test]
@@ -200,68 +231,16 @@ fn principals_and_resources_are_part_of_the_operation_identity() {
     let mut registry = IdempotencyRegistry::<&str>::new(4).unwrap();
     let request = fingerprint("content");
     let _ = registry
-        .admit(
-            &OperationKey::new("principal-a", "session:1", "op-1").unwrap(),
-            &request,
-        )
+        .admit(&scoped("principal-a", "s1", "op-1"), &request)
         .unwrap();
     let other_principal = registry
-        .admit(
-            &OperationKey::new("principal-b", "session:1", "op-1").unwrap(),
-            &request,
-        )
+        .admit(&scoped("principal-b", "s1", "op-1"), &request)
         .unwrap();
     assert!(matches!(other_principal, Admission::Reserved(_)));
     let other_resource = registry
-        .admit(
-            &OperationKey::new("principal-a", "session:2", "op-1").unwrap(),
-            &request,
-        )
+        .admit(&scoped("principal-a", "s2", "op-1"), &request)
         .unwrap();
     assert!(matches!(other_resource, Admission::Reserved(_)));
-}
-
-#[test]
-fn eviction_keeps_an_in_flight_operation_and_evicts_settled_fifo() {
-    let mut registry = IdempotencyRegistry::<u32>::new(2).unwrap();
-    let request = fingerprint("content");
-
-    // An in-flight operation is never evicted, even when it is the oldest.
-    let Admission::Reserved(running) = registry.admit(&key("running"), &request).unwrap() else {
-        panic!("reserves");
-    };
-    let Admission::Reserved(first) = registry.admit(&key("first"), &request).unwrap() else {
-        panic!("reserves");
-    };
-    registry.settle(&first, 1, true, 0).unwrap();
-
-    // Capacity holds one in-flight and one settled entry: the settled entry
-    // makes room for the next operation instead of the running one.
-    let Admission::Reserved(second) = registry.admit(&key("second"), &request).unwrap() else {
-        panic!("reserves");
-    };
-    registry.settle(&second, 2, true, 0).unwrap();
-    assert_eq!(
-        registry.admit(&key("running"), &request).unwrap(),
-        Admission::InFlight
-    );
-    assert_eq!(
-        registry.admit(&key("second"), &request).unwrap(),
-        Admission::Recorded {
-            state: AdmissionState::Completed,
-            outcome: &2
-        }
-    );
-
-    // `first` was the oldest settled outcome, so it was evicted before
-    // `second`: a changed fingerprint reserves anew instead of conflicting.
-    assert!(matches!(
-        registry
-            .admit(&key("first"), &fingerprint("other"))
-            .unwrap(),
-        Admission::Reserved(_)
-    ));
-    drop(running);
 }
 
 #[test]
@@ -289,42 +268,7 @@ fn a_rejected_outcome_is_distinguishable_from_a_completed_one() {
 }
 
 #[test]
-fn retention_expiry_drops_only_settled_entries() {
-    let mut registry = IdempotencyRegistry::<u32>::new(4).unwrap();
-    let request = fingerprint("content");
-    let Admission::Reserved(reservation) = registry.admit(&key("settled"), &request).unwrap()
-    else {
-        panic!("reserves");
-    };
-    registry.settle(&reservation, 1, true, 100).unwrap();
-    let _ = registry.admit(&key("running"), &request).unwrap();
-    registry.expire(101);
-    assert_eq!(registry.len(), 1);
-    assert!(matches!(
-        registry.admit(&key("settled"), &request).unwrap(),
-        Admission::Reserved(_)
-    ));
-}
-
-#[test]
-fn an_indeterminate_outcome_survives_retention_expiry() {
-    let mut registry = IdempotencyRegistry::<u32>::new(4).unwrap();
-    let request = fingerprint("content");
-    let Admission::Reserved(reservation) = registry.admit(&key("op"), &request).unwrap() else {
-        panic!("reserves");
-    };
-    registry.abandon(reservation);
-    registry.expire(i64::MAX);
-    assert_eq!(
-        registry.admit(&key("op"), &request).unwrap(),
-        Admission::Indeterminate
-    );
-}
-
-#[test]
-fn fingerprints_reject_unbounded_or_foreign_text() {
-    assert!(Fingerprint::new("").is_err());
-    assert!(Fingerprint::new("x".repeat(Fingerprint::MAX_LEN + 1)).is_err());
-    assert!(Fingerprint::new("has space").is_err());
-    assert!(Fingerprint::new("sha256:ab_cd.01").is_ok());
+fn fingerprints_preserve_every_digest_byte() {
+    let bytes = std::array::from_fn(|i| u8::try_from(i).unwrap());
+    assert_eq!(Fingerprint::new(bytes).as_bytes(), &bytes);
 }

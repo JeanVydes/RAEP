@@ -1,104 +1,163 @@
-#![warn(missing_docs)]
-
-use crate::{Modality, QueuePolicy};
+use crate::*;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::fmt;
-
-/// A multimodal input part.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ContentPart {
-    /// Part modality.
-    #[serde(rename = "type")]
-    pub kind: Modality,
-    /// Text content for text parts.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    /// External or inline source for non-text parts.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source: Option<Value>,
-    /// MIME type for non-text parts.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mime_type: Option<String>,
+/// Visible input or assembled output, not private inference state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Message {
+    /// Stable identifier within its typed domain.
+    pub id: MessageId,
+    /// Ordered nonempty visible content.
+    pub content: Content,
 }
 
-/// User input payload.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct UserInput {
-    /// Plain text input. Exactly one of `prompt` and `content` is required.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub prompt: Option<String>,
-    /// Multimodal input. Exactly one of `prompt` and `content` is required.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content: Option<Vec<ContentPart>>,
-    /// Behavior when another turn is active.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub queue_policy: Option<QueuePolicy>,
-    /// Per-turn configuration overrides.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub overrides: Option<Value>,
-    /// Arbitrary caller metadata.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<Value>,
+/// Host-defined content within the negotiated frame bound.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExtensionContent {
+    /// Case-sensitive public name.
+    pub name: ExtensionName,
+    /// Extension-owned JSON subject to the carrier frame bound.
+    pub payload: serde_json::Value,
 }
 
-impl UserInput {
-    /// Creates a text input.
-    pub fn prompt(prompt: impl Into<String>) -> Result<Self, PayloadError> {
-        let prompt = prompt.into();
-        if prompt.is_empty() {
-            return Err(PayloadError::EmptyPrompt);
-        }
-        Ok(Self {
-            prompt: Some(prompt),
-            ..Self::default()
-        })
-    }
-
-    /// Creates multimodal input after checking that it is non-empty.
-    pub fn content(content: Vec<ContentPart>) -> Result<Self, PayloadError> {
-        if content.is_empty() {
-            return Err(PayloadError::EmptyContent);
-        }
-        Ok(Self {
-            content: Some(content),
-            ..Self::default()
-        })
-    }
-
-    /// Validates the exactly-one content rule from the wire schema.
-    pub fn validate(&self) -> Result<(), PayloadError> {
-        match (self.prompt.as_deref(), self.content.as_deref()) {
-            (Some(prompt), None) if !prompt.is_empty() => Ok(()),
-            (None, Some(content)) if !content.is_empty() => Ok(()),
-            (Some(_), Some(_)) => Err(PayloadError::MultipleInputs),
-            _ => Err(PayloadError::MissingInput),
-        }
-    }
+/// Complete new part with a zero-based contiguous index.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PartAdded {
+    /// Identity of the message being updated.
+    pub message: MessageId,
+    /// Zero-based contiguous fragment or part index.
+    pub index: u32,
+    /// New complete part at the next contiguous index.
+    pub part: ContentPart,
 }
 
-/// Errors raised while constructing a payload.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// UTF-8 text appended at this exact byte offset; valid only for text parts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PartDelta {
+    /// Identity of the message being updated.
+    pub message: MessageId,
+    /// Zero-based index of the text part to extend.
+    pub index: u32,
+    /// Zero-based byte offset of the next fragment.
+    pub offset: u64,
+    /// Visible UTF-8 text appended without interpreting it as structured content.
+    pub text: String,
+}
+/// Visible content. Media references resolve to host-validated resources.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ContentPart {
+    /// Text variant.
+    Text(String),
+    /// Image variant.
+    Image(MediaSource),
+    /// Audio variant.
+    Audio(MediaSource),
+    /// Video variant.
+    Video(MediaSource),
+    /// File variant.
+    File(ResourceRef),
+    /// Structured variant.
+    Structured(serde_json::Value),
+    /// Extension variant.
+    Extension(ExtensionContent),
+}
+/// Ordered visible output of one message.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum MessageEvent {
+    /// Opened variant.
+    Opened(MessageId),
+    /// PartAdded variant.
+    PartAdded(PartAdded),
+    /// PartDelta variant.
+    PartDelta(PartDelta),
+    /// Closed variant.
+    Closed(MessageId),
+}
+/// Input is admitted only on explicit finish.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum InputChunk {
+    /// Part variant.
+    Part(ContentPart),
+    /// Finish variant.
+    Finish,
+    /// Abort variant.
+    Abort,
+}
+/// Upload one fragment or end the transfer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum TransferChunk {
+    /// Data variant.
+    Data(BoundedBytes),
+    /// Finish variant.
+    Finish,
+    /// Abort variant.
+    Abort,
+}
+/// Media references are resolved under resource authorization, never by fetching arbitrary URLs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MediaSource {
+    /// Reference to the typed media resource. The host validates media class and size on access.
+    pub resource: ResourceRef,
+}
+/// Content construction failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PayloadError {
-    /// Text input was empty.
-    EmptyPrompt,
-    /// Multimodal input had no parts.
-    EmptyContent,
-    /// Both input forms were supplied.
-    MultipleInputs,
-    /// Neither input form was supplied.
-    MissingInput,
+    /// Required collection is missing or larger than its protocol ceiling.
+    #[error("content outside allowed length")]
+    InvalidLength,
 }
-
-impl fmt::Display for PayloadError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::EmptyPrompt => "prompt must not be empty",
-            Self::EmptyContent => "content must contain at least one part",
-            Self::MultipleInputs => "exactly one of prompt and content is required",
-            Self::MissingInput => "prompt or content is required",
-        })
-    }
+macro_rules! bounded {
+    ($name:ident,$item:ty,$source:literal,$limit:literal,$doc:literal) => {
+        #[doc=$doc]
+        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+        #[serde(try_from=$source)]
+        #[schemars(!try_from)]
+        pub struct $name(#[schemars(length(min=1,max=$limit))] Vec<$item>);
+        impl $name {
+            /// Maximum item count before lower deployment limits.
+            pub const MAX_LEN: usize = $limit;
+            /// Check the protocol bounds.
+            pub fn new(items: Vec<$item>) -> Result<Self, PayloadError> {
+                if items.is_empty() || items.len() > Self::MAX_LEN {
+                    return Err(PayloadError::InvalidLength);
+                }
+                Ok(Self(items))
+            }
+            /// Borrow the validated sequence.
+            pub fn as_slice(&self) -> &[$item] {
+                &self.0
+            }
+            /// Recover the validated sequence.
+            pub fn into_inner(self) -> Vec<$item> {
+                self.0
+            }
+        }
+        impl TryFrom<Vec<$item>> for $name {
+            type Error = PayloadError;
+            fn try_from(items: Vec<$item>) -> Result<Self, Self::Error> {
+                Self::new(items)
+            }
+        }
+    };
 }
-
-impl std::error::Error for PayloadError {}
+bounded!(
+    Content,
+    ContentPart,
+    "Vec<ContentPart>",
+    256,
+    "A nonempty ordered collection of at most 256 parts."
+);
+bounded!(
+    BoundedBytes,
+    u8,
+    "Vec<u8>",
+    65536,
+    "A nonempty transfer fragment of at most 64 KiB."
+);

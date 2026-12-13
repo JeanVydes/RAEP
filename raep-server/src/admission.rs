@@ -12,25 +12,27 @@
 
 use crate::ServerError;
 use raep_core::{Admission, Fingerprint, IdempotencyRegistry, OperationKey, Reservation};
-use raep_types::{Envelope, FrameType, StandardFrameType, WIRE_VERSION};
-use serde_json::Value;
+use raep_ports::PendingExecution;
+use raep_types::{ExecutionId, InvocationOutcome, Request, Response};
+use std::collections::BTreeMap;
 
-/// Operations the protocol infrastructure admits itself.
-const PROTOCOL_OPERATIONS: &[StandardFrameType] = &[
-    StandardFrameType::SessionAttach,
-    StandardFrameType::SessionDetach,
-    StandardFrameType::Ack,
-];
-
-/// The protocol-level receipt of one admitted operation.
+/// Stable operation identity and semantic digest used unchanged in storage.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OperationReceipt {
-    /// Identity the operation was admitted under.
+    /// Authenticated identity and validated scope.
     pub key: OperationKey,
     /// Canonical request fingerprint.
-    pub fingerprint: String,
-    /// Standard frame type, when it is one.
-    pub frame_type: String,
+    pub fingerprint: Fingerprint,
+}
+
+impl OperationReceipt {
+    /// Computes the digest after identity and resource authorization, before
+    /// either volatile or durable admission.
+    pub fn new(request: &Request, key: OperationKey) -> Result<Self, ServerError> {
+        let fingerprint = crate::idempotency::request_fingerprint(request, &key)
+            .map_err(|_| ServerError::InvalidFrame("invalid operation semantics".into()))?;
+        Ok(Self { key, fingerprint })
+    }
 }
 
 /// What admission decided.
@@ -44,8 +46,8 @@ pub enum Decision {
     Replay {
         /// Receipt of the original operation.
         receipt: OperationReceipt,
-        /// Recorded outcome, if retained.
-        outcome: Option<Value>,
+        /// Recorded outcome.
+        outcome: Box<Response>,
     },
     /// The operation was admitted earlier and its outcome is indeterminate:
     /// its reservation was abandoned or dropped. Never execute it again.
@@ -58,7 +60,7 @@ pub enum Decision {
 /// The admission pipeline for one server.
 #[derive(Debug)]
 pub struct AdmissionPipeline {
-    registry: IdempotencyRegistry<Value>,
+    registry: IdempotencyRegistry<Response>,
 }
 
 impl AdmissionPipeline {
@@ -70,60 +72,62 @@ impl AdmissionPipeline {
     /// capacity.
     pub fn new(capacity: usize) -> Result<Self, raep_core::DeliveryError> {
         Ok(Self {
-            registry: IdempotencyRegistry::new(capacity)?,
+            registry: IdempotencyRegistry::retaining(capacity)?,
         })
     }
 
-    /// Validates an envelope and admits its operation.
-    ///
-    /// `principal` is the authenticated identity; `resource` is the session or
-    /// connection the operation targets. Both are server-derived: a value in
-    /// the frame is never trusted as identity.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ServerError::UnsupportedVersion`],
-    /// [`ServerError::InvalidFrame`], [`ServerError::IdempotencyConflict`] or
-    /// [`ServerError::OperationInFlight`].
-    pub fn admit(
-        &mut self,
-        envelope: &Envelope<Value>,
-        principal: &str,
-        resource: &str,
+    /// Admits an operation whose identity and scope have already been verified.
+    pub fn admit(&mut self, receipt: OperationReceipt) -> Result<Decision, ServerError> {
+        Self::decision(
+            receipt.clone(),
+            self.registry.admit(&receipt.key, &receipt.fingerprint)?,
+        )
+    }
+
+    pub(crate) fn inspect(&self, receipt: OperationReceipt) -> Result<Decision, ServerError> {
+        let decision = self
+            .registry
+            .inspect(&receipt.key, &receipt.fingerprint)?
+            .ok_or(ServerError::TaskLimit)?;
+        Self::decision(receipt, decision)
+    }
+
+    pub(crate) fn discard_unstarted(&mut self, reservation: Reservation) {
+        self.registry.discard_unstarted(reservation);
+    }
+
+    fn decision(
+        receipt: OperationReceipt,
+        admission: Admission<'_, Response>,
     ) -> Result<Decision, ServerError> {
-        if envelope.version != WIRE_VERSION {
-            return Err(ServerError::UnsupportedVersion(envelope.version.clone()));
-        }
-        match &envelope.kind {
-            FrameType::Standard(kind) if PROTOCOL_OPERATIONS.contains(kind) => {
-                if envelope.session_id != resource && !resource.is_empty() {
-                    return Err(ServerError::InvalidFrame(
-                        "session_id does not match the addressed resource".to_owned(),
-                    ));
-                }
-            }
-            FrameType::Standard(_) | FrameType::Extension(_) => {}
-        }
-        let fingerprint = crate::idempotency::request_fingerprint(envelope).map_err(|error| {
-            ServerError::InvalidFrame(format!("cannot fingerprint the request: {error:?}"))
-        })?;
-        let fingerprint = Fingerprint::new(fingerprint).map_err(|_| {
-            ServerError::InvalidFrame("the computed fingerprint is not representable".to_owned())
-        })?;
-        let key = OperationKey::new(principal, resource, envelope.id.as_str())
-            .map_err(|_| ServerError::InvalidFrame("invalid operation identity".to_owned()))?;
-        let receipt = OperationReceipt {
-            key: key.clone(),
-            fingerprint: fingerprint.as_str().to_owned(),
-            frame_type: format!("{:?}", envelope.kind),
-        };
-        match self.registry.admit(&key, &fingerprint)? {
+        match admission {
             Admission::Reserved(reservation) => Ok(Decision::Execute(receipt, reservation)),
             Admission::InFlight => Ok(Decision::Duplicate),
             Admission::Conflict => Err(ServerError::IdempotencyConflict),
             Admission::Recorded { outcome, .. } => Ok(Decision::Replay {
                 receipt,
-                outcome: Some(outcome.clone()),
+                outcome: Box::new(outcome.clone()),
+            }),
+            Admission::Indeterminate => Ok(Decision::Indeterminate { receipt }),
+        }
+    }
+
+    /// Reopens an indeterminate operation only when its runtime effect is
+    /// protected by the same stable key and fingerprint.
+    pub fn retry_indeterminate(
+        &mut self,
+        receipt: OperationReceipt,
+    ) -> Result<Decision, ServerError> {
+        match self
+            .registry
+            .retry_indeterminate(&receipt.key, &receipt.fingerprint)?
+        {
+            Admission::Reserved(reservation) => Ok(Decision::Execute(receipt, reservation)),
+            Admission::InFlight => Ok(Decision::Duplicate),
+            Admission::Conflict => Err(ServerError::IdempotencyConflict),
+            Admission::Recorded { outcome, .. } => Ok(Decision::Replay {
+                receipt,
+                outcome: Box::new(outcome.clone()),
             }),
             Admission::Indeterminate => Ok(Decision::Indeterminate { receipt }),
         }
@@ -131,7 +135,7 @@ impl AdmissionPipeline {
 
     /// Records the settled outcome of an admitted operation.
     ///
-    /// `accepted` distinguishes a completed operation from a rejected one.
+    /// `accepted` is derived from the typed outcome.
     ///
     /// # Errors
     ///
@@ -139,17 +143,31 @@ impl AdmissionPipeline {
     pub fn settle(
         &mut self,
         reservation: &Reservation,
-        outcome: Value,
-        accepted: bool,
+        outcome: Response,
         recorded_at: i64,
     ) -> Result<(), ServerError> {
+        let accepted = !matches!(outcome, Response::Rejected(_));
         self.registry
             .settle(reservation, outcome, accepted, recorded_at)
             .map_err(|error| ServerError::InvalidFrame(error.to_string()))
     }
 
-    /// Drops settled outcomes older than a timestamp.
-    pub fn expire(&mut self, before: i64) {
-        self.registry.expire(before);
+    /// Marks a reserved operation indeterminate after its caller cannot
+    /// establish a terminal result.
+    pub fn abandon(&mut self, reservation: Reservation) {
+        self.registry.abandon(reservation);
+    }
+
+    /// Do not expire admission while an accepted or started execution is
+    /// pending, even when its original receipt predates the replay horizon.
+    pub fn expire(&mut self, before: i64, pending: &BTreeMap<ExecutionId, PendingExecution>) {
+        self.registry.expire_unless(before, |key, outcome| {
+            let execution = match outcome {
+                Response::Accepted(accepted) => &accepted.execution,
+                Response::Invoked(InvocationOutcome::Started(execution)) => execution,
+                _ => return false,
+            };
+            pending.get(execution).is_some_and(|p| &p.key == key)
+        });
     }
 }
