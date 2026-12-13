@@ -1,4 +1,5 @@
 //! Consumer-side application of correlated responses and ordered events.
+mod interruption;
 use crate::*;
 use raep_types::*;
 
@@ -50,38 +51,6 @@ impl<C: Carrier> Client<C> {
         }))
     }
 
-    fn interrupt(&mut self, notice: &DeliveryInterrupted) -> Result<Delivery, ClientError> {
-        let binding = self.binding.as_ref().ok_or(ClientError::Attachment)?;
-        if notice.attachment != binding.attachment || self.interrupted {
-            return Err(ClientError::Attachment);
-        }
-        let expired =
-            notice.error.code == ErrorCode::Standard(StandardErrorCode::ReplayUnavailable);
-        if expired != notice.error.replay_gap.is_some() {
-            return Err(ClientError::Protocol);
-        }
-        if let Some(gap) = &notice.error.replay_gap {
-            if gap.stream != binding.stream {
-                return Err(ClientError::StreamReplaced);
-            }
-            if gap.earliest > gap.high_water
-                || gap.high_water.map_or(0, Sequence::get) < self.tracker.received_cursor()
-            {
-                return Err(ClientError::Protocol);
-            }
-        }
-        self.tracker.mark_discontinuity()?;
-        self.interrupted = true;
-        self.replay = None;
-        Ok(if expired {
-            Delivery::ReplayExpired {
-                resume_from: self.tracker.confirmed_cursor(),
-            }
-        } else {
-            Delivery::Interrupted
-        })
-    }
-
     fn observation(
         &mut self,
         event: &Envelope<Event>,
@@ -121,7 +90,28 @@ impl<C: Carrier> Client<C> {
         response: &Envelope<Response>,
     ) -> Result<(Correlated, Delivery), ClientError> {
         let id = &response.header.metadata.request;
-        let gap = matches!(&response.message,Response::Rejected(p) if p.code==ErrorCode::Standard(StandardErrorCode::ReplayUnavailable));
+        let gap = if let Response::Rejected(error) = &response.message {
+            if self.replay.as_ref() == Some(id) {
+                let binding = self.binding.as_ref().ok_or(ClientError::Attachment)?;
+                Self::validate_gap(
+                    error,
+                    Some(&binding.stream),
+                    self.tracker.confirmed_cursor(),
+                )?
+            } else if let Some(Request::Attach(attach)) =
+                self.requests.pending.get(id).map(Unanswered::request)
+            {
+                Self::validate_gap(
+                    error,
+                    attach.after.as_ref().map(|p| &p.stream),
+                    attach.after.as_ref().map_or(0, |p| p.sequence.get()),
+                )?
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         let Some(pending) = self.requests.pending.get(id) else {
             let delivery = if self.replay.as_ref() == Some(id) && gap {
                 self.replay = None;
@@ -145,17 +135,30 @@ impl<C: Carrier> Client<C> {
                 self.tracker.bind(binding, request.after.as_ref())?;
                 self.binding = Some(binding.clone());
                 self.interrupted = false;
+                self.draining = false;
                 self.last_ack = request.after.clone();
                 self.replay = None;
             }
-            (_, Response::Closed(session))
-                if self.binding.as_ref().map(|b| &b.session) != Some(session) =>
-            {
-                return Err(ClientError::Protocol)
+            (Request::Close(close), Response::Closed(session)) => {
+                if pending.session() != Some(session) {
+                    return Err(ClientError::Protocol);
+                }
+                // Closing admission does not retire the delivery reader.
+                // Already accepted executions may still publish terminal events.
+                if self
+                    .binding
+                    .as_ref()
+                    .is_some_and(|b| b.attachment == close.attachment)
+                {
+                    self.draining = true;
+                }
             }
-            (_, Response::Closed(_) | Response::Detached(_)) => {
+            (_, Response::Detached(id))
+                if self.binding.as_ref().is_some_and(|b| &b.attachment == id) =>
+            {
                 self.binding = None;
                 self.interrupted = false;
+                self.draining = false;
                 self.replay = None;
                 self.tracker.replace_stream()?;
             }

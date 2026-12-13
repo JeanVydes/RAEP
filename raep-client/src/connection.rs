@@ -109,6 +109,7 @@ pub struct Client<C> {
     pub(crate) capacity: usize,
     pub(crate) binding: Option<Attachment>,
     pub(crate) interrupted: bool,
+    pub(crate) draining: bool,
     pub(crate) last_ack: Option<StreamPosition>,
     pub(crate) replay: Option<FrameId>,
     pub(crate) contracts: BTreeMap<OperationContractId, Idempotency>,
@@ -147,6 +148,7 @@ impl<C: Carrier> Client<C> {
             capacity,
             binding: None,
             interrupted: false,
+            draining: false,
             last_ack: None,
             replay: None,
             contracts: BTreeMap::new(),
@@ -206,6 +208,18 @@ impl<C: Carrier> Client<C> {
         self.ready()?;
         self.requests
             .check(&envelope, self.capacity, self.binding.as_ref())?;
+        if self.draining
+            && envelope.message.attachment().is_some()
+            && !matches!(
+                envelope.message,
+                Request::Detach(_)
+                    | Request::Resource(_)
+                    | Request::Presentation(_)
+                    | Request::Close(_)
+            )
+        {
+            return Err(ClientError::Attachment.into());
+        }
         if self.interrupted
             && envelope.message.attachment().is_some()
             && !matches!(

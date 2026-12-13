@@ -147,6 +147,7 @@ impl<C: Carrier> Client<C> {
         self.handshake = handshake;
         self.binding = None;
         self.interrupted = false;
+        self.draining = false;
         self.last_ack = None;
         self.replay = None;
         self.contracts.clear();

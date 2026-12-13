@@ -137,3 +137,64 @@ fn ordinary_interruption_is_not_fabricated_retention_loss() {
         Err(NextError::Client(ClientError::Attachment))
     ));
 }
+
+#[test]
+fn explicit_replay_cannot_use_another_streams_gap() {
+    let (mut client, script) = connected(4);
+    let attachment = client.attachment().unwrap().attachment.clone();
+    let replay = run(client.replay(1)).unwrap();
+    script.answer(
+        replay,
+        Response::Rejected(expired(attachment, StreamId::generate()).error),
+    );
+    assert!(matches!(
+        run(client.receive()),
+        Err(NextError::Client(ClientError::StreamReplaced))
+    ));
+    assert!(client.cursor().is_none());
+}
+
+#[test]
+fn close_preserves_late_terminal_and_confirmed_ack_until_explicit_detach() {
+    let (mut client, script) = connected(4);
+    let attachment = client.attachment().unwrap().attachment.clone();
+    let id = run(client.send(request(Request::Close(CloseRequest {
+        attachment: attachment.clone(),
+        invocation: InvocationId::generate(),
+    }))))
+    .unwrap();
+    script.answer(id, Response::Closed(session()));
+    run(client.receive()).unwrap();
+    assert_eq!(client.attachment().unwrap().attachment, attachment);
+    let submit = SubmitRequest {
+        attachment: attachment.clone(),
+        invocation: InvocationId::generate(),
+        message: Message {
+            id: MessageId::generate(),
+            content: Content::new(vec![ContentPart::Text("late".into())]).unwrap(),
+        },
+    };
+    assert!(run(client.send(request(Request::Submit(submit)))).is_err());
+    let mut terminal = event(1);
+    terminal.message = Event::Execution(ExecutionObservationPayload {
+        execution_id: ExecutionId::generate(),
+        observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {
+            outcome: ExecutionOutcome::Cancelled,
+        }),
+    });
+    script.push(terminal.into());
+    let late = run(client.receive()).unwrap().unwrap();
+    assert_eq!(late.delivery, Delivery::Deliver { sequence: 1 });
+    client.confirm_processed(&late).unwrap();
+    assert!(run(client.acknowledge_confirmed(9)).unwrap().is_some());
+    assert!(
+        matches!(script.last(),Frame::Control(Envelope{message:Control::Ack(ack),..}) if ack.attachment==attachment && ack.position.sequence.get()==1)
+    );
+    let detach = run(client.send(request(Request::Detach(DetachRequest {
+        attachment: attachment.clone(),
+    }))))
+    .unwrap();
+    script.answer(detach, Response::Detached(attachment));
+    run(client.receive()).unwrap();
+    assert!(client.attachment().is_none());
+}
