@@ -13,6 +13,11 @@ cargo fmt --all -- --check
 echo "== lint policy and source review"
 python3 scripts/check_sources.py
 
+echo "== check standalone libraries (without workspace feature unification)"
+for package in raep-conformance raep-http raep-net; do
+  cargo check --locked -p "$package" --lib
+done
+
 echo "== check (all features)"
 cargo check --workspace --all-targets --all-features --locked
 

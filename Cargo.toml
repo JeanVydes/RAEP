@@ -8,6 +8,8 @@ members = [
     "raep-server",
     "raep-http",
     "raep-client",
+    "raep-net",
+    "example/project",
     "benches",
 ]
 resolver = "2"

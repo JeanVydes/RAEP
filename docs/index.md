@@ -8,5 +8,6 @@ Read the [wire reference](frame-index.md) alongside the
 [normative specification](https://github.com/JeanVydes/RAEP/blob/main/rfc.md).
 Use the schema and vectors **from the same revision as the peer**.
 The [integration guide](implementation-guide.md) explains what the host
-must provide. [RAEP 2.0 benchmarks](implementation/benchmarks.md) distinguish the
+must provide. The [consumer migration guide](implementation/consumer-migration.md)
+shows how to replace a harness-specific client. [RAEP 2.0 benchmarks](implementation/benchmarks.md) distinguish the
 current protocol from pre-2.0 measurements.

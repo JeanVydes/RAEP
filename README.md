@@ -10,7 +10,10 @@ define an incompatible baseline. The reference describes the vocabulary,
 not what a deployment supports. Check the actual negotiation.
 
 - Implement a peer: [JSON Schema](schemas.json), [wire vectors](vectors.json).
+- Connect an independent agent and client: [runnable public walkthrough](example/project/README.md).
 - Connect a host: [integration guide](docs/implementation-guide.md).
+- Replace a harness client: [consumer migration guide](docs/implementation/consumer-migration.md).
+- Inspect reproducible performance: [RAEP 2.0 benchmarks](docs/implementation/benchmarks.md).
 - Review ownership: [architecture](ARCHITECTURE.md) and [decisions](architecture/decisions/README.md).
 - Verify locally: [setup and checks](CONTRIBUTING.md).
 - Report a vulnerability: [security policy](SECURITY.md).

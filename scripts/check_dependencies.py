@@ -14,17 +14,19 @@ import subprocess
 import sys
 
 # Restrict production layers independently of test-only consumers.
-INDEPENDENT = {"raep-server", "raep-http", "raep-client", "raep-conformance"}
-PURE = {"tokio", "axum"}
+INDEPENDENT = {"raep-server", "raep-http", "raep-client", "raep-net", "raep-example", "raep-conformance"}
+PURE = {"tokio", "axum", "reqwest", "tokio-tungstenite", "hyper", "hyper-util", "rustls"}
 FORBIDDEN = {
     "raep-types": INDEPENDENT | PURE | {"raep-ports", "raep-core", "raep-memory", "raep-transport"},
     "raep-core": INDEPENDENT | PURE | {"raep-ports", "raep-memory", "raep-transport"},
     "raep-ports": INDEPENDENT | {"raep-memory"},
     "raep-transport": INDEPENDENT | PURE,
-    "raep-server": {"raep-http", "raep-client", "raep-conformance"},
-    "raep-client": {"raep-server", "raep-http", "raep-conformance"},
+    "raep-server": {"raep-http", "raep-client", "raep-net", "raep-example", "raep-conformance"},
+    "raep-client": PURE | {"raep-server", "raep-http", "raep-net", "raep-example", "raep-conformance"},
+    "raep-net": {"raep-server", "raep-http", "raep-example", "raep-conformance"},
+    "raep-example": {"raep-conformance"},
     "raep-memory": INDEPENDENT,
-    "raep-http": {"raep-conformance"},
+    "raep-http": {"raep-net", "raep-example", "raep-conformance"},
 }
 REFERENCE_REPOS = ("norte", "faceta", "terminalui", "icr", "async-openai", "aws-sdk-bedrock")
 RETIRED = {"raep-application", "raep-domain"}
@@ -127,6 +129,11 @@ def main():
     meta = metadata()
     edges = graph(meta)
     failures = violations(edges, {p["name"] for p in meta["packages"]})
+    for package in meta["packages"]:
+        if package["name"] == "raep-example" and any(
+            dep["name"] == "raep-conformance" for dep in package["dependencies"]
+        ):
+            failures.append("raep-example must not use conformance fixtures, even in tests")
     failures.extend(
         f"RAEP must not ship SQL schema or migration files: {path.relative_to(Path(__file__).resolve().parent.parent)}"
         for path in storage_files()
