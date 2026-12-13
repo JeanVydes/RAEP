@@ -28,10 +28,18 @@ with `Endpoint::with_limits`.
   read a correlated reply before sending another command. Successful POST
   controls have no reply. The SSE stream is pulled as the application reads,
   with one physical reader for the attachment.
-- A deadline or cancellation makes the current carrier's generation
-  unusable. It does not prove the previous effect failed. Inspect the
-  portable client's unresolved requests and use its explicit recovery API
-  with host-backed idempotency. Never resend commands automatically.
+- For an interactive loop, race `Client::receive_selectable()` against
+  local input on the same task. If local input wins while the read is
+  pending, drop the read future, finish the write and resume reading.
+  Both carriers implement `CancelSafeRead`: a pending WebSocket message
+  or control flush, opening HTTP GET, or partial SSE record survives without
+  a second reader. Its original deadline still applies. Once the read
+  returns a frame, process it; a discarded result is not a cancelled read.
+- Cancelling ordinary `Client::receive()` still disconnects the portable
+  client. A carrier deadline, terminal I/O error or cancelled write requires
+  reconnection. It does not prove an earlier effect failed. Inspect unresolved
+  requests and use explicit recovery with host-backed idempotency. Never
+  resend commands automatically or race a write against local input.
 - Close explicitly with `Client::shutdown`; dropping asynchronously
   closes local resources but cannot guarantee that the server received the
   authenticated HTTP release. An expired or interrupted cleanup may fail
