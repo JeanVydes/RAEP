@@ -39,7 +39,8 @@ standard RAEP requests. Keep them as host-domain operations (discovered with
 their exact contract versions, and invoked through RAEP) or as non-RAEP
 management APIs when that is already the boundary.
 
-The CLI/TUI should consume RAEP's network carrier, typed client, assembler
+The CLI/TUI should consume [RAEP's network carrier](../../raep-net/README.md),
+typed client, assembler
 and transport-neutral errors directly. Only domain mapping belongs in the
 existing CLI/TUI application: UI prompts, local validation, command names,
 host operation choices and view rendering. Do not move the old frame

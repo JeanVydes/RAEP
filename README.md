@@ -11,6 +11,7 @@ not what a deployment supports. Check the actual negotiation.
 
 - Implement a peer: [JSON Schema](schemas.json), [wire vectors](vectors.json).
 - Connect an independent agent and client: [runnable public walkthrough](example/project/README.md).
+- Use the native client: [WebSocket and HTTP/SSE carriers](raep-net/README.md).
 - Connect a host: [integration guide](docs/implementation-guide.md).
 - Replace a harness client: [consumer migration guide](docs/implementation/consumer-migration.md).
 - Inspect reproducible performance: [RAEP 2.0 benchmarks](docs/implementation/benchmarks.md).

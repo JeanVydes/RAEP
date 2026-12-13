@@ -1,0 +1,60 @@
+# Native RAEP network carrier
+
+`raep-net` supplies a Tokio-backed `NetworkCarrier` for the
+executor-independent `raep_client::Client`. Use it rather than embedding a
+second frame parser, receipt table or replay tracker in a harness. The
+[public walkthrough](../example/project/README.md) builds and runs independent
+agent and client processes over both supported bindings.
+
+```rust,ignore
+let endpoint = raep_net::Endpoint::new("https://agent.example.org", bearer)?;
+let carrier = endpoint.websocket().await?; // or endpoint.http_sse().await?
+let mut client = raep_client::Client::connect(carrier, offer, 32).await?;
+```
+
+`offer` is a `raep_types::Negotiate`; it advertises mechanisms, not permissions.
+The final argument bounds outstanding client requests and unconfirmed
+deliveries. Configure the carrier's independent frame and deadline bounds
+with `Endpoint::with_limits`.
+
+## Endpoint and connection lifetime
+
+- Pin one bare HTTP(S) origin and its bearer. HTTPS uses the system trust
+  store through Rustls and validates the peer's hostname. HTTP is only for
+  a literal loopback address. The carrier does not follow redirects, copy
+  ambient proxy settings or silently downgrade TLS.
+- WebSocket sends and receives one typed text frame at a time and supports
+  pipelined correlated requests. HTTP keeps one bounded POST reply slot;
+  read a correlated reply before sending another command. Successful POST
+  controls have no reply. The SSE stream is pulled as the application reads,
+  with one physical reader for the attachment.
+- A deadline or cancellation makes the current carrier's generation
+  unusable. It does not prove the previous effect failed. Inspect the
+  portable client's unresolved requests and use its explicit recovery API
+  with host-backed idempotency. Never resend commands automatically.
+- Close explicitly with `Client::shutdown`; dropping asynchronously
+  closes local resources but cannot guarantee that the server received the
+  authenticated HTTP release. An expired or interrupted cleanup may fail
+  once; retiring the local carrier allows another reconnect attempt.
+  Deploy finite-lifetime credentials and have a host-side release policy:
+  if an HTTP Welcome is lost before the client learned its connection ID,
+  the client cannot send a corresponding DELETE. Keep server-side
+  connection and attachment capacity bounded.
+
+## Continuity
+
+Apply each observation (including message assembly) before
+`Client::confirm_processed`, then use `Client::acknowledge_confirmed`. Reopen a
+carrier and call `Client::reconnect` with the same existing session target;
+the client uses its confirmed position, not the last received event. Choose
+controller replacement or observation explicitly under the host's grants.
+Transport reconnection is not execution cancellation.
+
+On a retention gap, restore a host-authorized projection instead of
+guessing the next cursor. The WebSocket peer can send a typed
+`control.delivery_interrupted`; a failed SSE GET returns
+`NetworkError::Rejected` with its typed protocol error. An HTTP Replay can
+race cleanup of the previous GET and return a correlated conflict. Retry
+explicitly or reconnect; the carrier will not advance past unconfirmed
+events. SSE requires a session ID representable as a URL path segment;
+`.` and `..` are rejected.
