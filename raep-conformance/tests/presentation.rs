@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Real catalog references in bounded semantic views. A capability enables
 //! presentation, never the right to invoke the represented operation.
 use raep_conformance::reference_runtime::{operations, ReferenceRuntime};

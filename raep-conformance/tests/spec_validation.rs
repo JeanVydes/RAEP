@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Check all schema references, including paths not reached by valid vectors.
 use jsonschema::{Draft, JSONSchema};
 use raep_conformance::load_frame_vectors;

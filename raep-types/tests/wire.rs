@@ -1,3 +1,4 @@
+#![cfg(test)]
 use raep_types::*;
 use serde_json::json;
 

@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Actual Axum router → typed host → observation → SSE → ACK.
 mod support;
 use axum::{

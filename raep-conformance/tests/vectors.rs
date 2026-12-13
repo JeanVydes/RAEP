@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Compare the independent JSON corpus with the actual transport boundary.
 use raep_conformance::load_frame_vectors;
 use raep_types::{Frame, StandardFrameKind};

@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Transport-independent regression checks on the production admission and delivery owners.
 use raep_core::{DeliveryError, OperationKey};
 use raep_server::{

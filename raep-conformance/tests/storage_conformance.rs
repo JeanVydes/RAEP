@@ -1,3 +1,4 @@
+#![cfg(test)]
 use futures_lite::future::block_on;
 use raep_conformance::storage::run_storage_conformance;
 use raep_memory::MemoryJournal;

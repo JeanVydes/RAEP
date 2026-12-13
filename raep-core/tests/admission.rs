@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Admission lifecycle and capacity tests for [`IdempotencyRegistry`].
 //!
 //! Each test is written to fail on the pre-lifecycle registry: the abandoned

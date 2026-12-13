@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Lifecycle, activity, steering and usage observations.
 #[path = "profiles/descriptors.rs"]
 mod descriptors;

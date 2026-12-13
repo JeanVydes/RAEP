@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Delivery and replay tests for [`ReplayWindow`], [`Sequencer`] and their
 //! error taxonomy.
 

@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Each stage uses a fresh executable, server, host and authenticated socket.
 //! Only disk artifacts cross the process boundary.
 #[path = "support/auth.rs"]

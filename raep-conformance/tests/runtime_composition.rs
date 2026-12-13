@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Installed providers, peer negotiation and permission are separate requirements.
 use raep_conformance::reference_runtime::ReferenceRuntime;
 use raep_core::{Fingerprint, OperationKey};

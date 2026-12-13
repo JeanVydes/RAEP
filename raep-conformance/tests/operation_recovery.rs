@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Long operation evidence must survive independently of the replay window.
 //! The same assertions exercise the volatile journal and a process-reopened
 //! private file fixture, not a new production backend.

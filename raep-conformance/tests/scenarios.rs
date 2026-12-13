@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Exercise live attachment authority, retention and settlement via the public client.
 #[path = "support/auth.rs"]
 mod auth;

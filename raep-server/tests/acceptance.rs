@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Production path: real handshake, attachment authorization, host effect and replay.
 use raep_ports::*;
 use raep_server::{

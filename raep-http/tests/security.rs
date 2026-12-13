@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Checks authentication and stream ownership across distinct HTTP requests.
 mod support;
 use axum::{

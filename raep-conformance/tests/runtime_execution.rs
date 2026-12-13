@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! The public host boundary: lifecycle, replay, key conflict and cancellation.
 //! Production request admission is exercised by the independent carrier tests.
 

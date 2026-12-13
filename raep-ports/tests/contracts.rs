@@ -1,3 +1,4 @@
+#![cfg(test)]
 #[test]
 fn runtime_errors_distinguish_retryable_failures_from_unknown_outcomes() {
     use raep_ports::{Recovery, RuntimeError};

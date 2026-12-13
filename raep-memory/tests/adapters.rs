@@ -1,3 +1,4 @@
+#![cfg(test)]
 use raep_memory::{MemoryArtifactStore, MemoryAuthorizer};
 use raep_ports::{ArtifactStore, Authorization, Authorizer, ScopeCheck};
 

@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Attachment authority: reservations are bound to one transition.
 
 use raep_server::attachments::{AttachmentError, AttachmentSet};

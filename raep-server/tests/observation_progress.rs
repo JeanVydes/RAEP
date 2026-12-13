@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! A slow, cancellation-safe read must complete even when no new host
 //! checkpoint was available before the next ownership renewal.
 use raep_memory::MemoryJournal;

@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! A carrier can stop waiting but cannot abandon a reclaimed submission or
 //! widen the host's negotiated planning context on a direct retry.
 #[path = "runtime_receipts/peer.rs"]

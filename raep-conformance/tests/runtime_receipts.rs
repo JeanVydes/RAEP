@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Exercise authorization, admission and receipt reconciliation at the actual
 //! dispatcher boundary. No direct calls to runtime ports or the registry invoker.
 use raep_conformance::reference_runtime::ReferenceRuntime;

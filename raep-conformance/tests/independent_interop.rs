@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Cross-language WebSocket interoperability for the declared core profile.
 //!
 //! The Python peer is a separate standard-library implementation. Both Rust

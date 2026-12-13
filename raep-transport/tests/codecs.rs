@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! SSE codec conformance: incremental decoding, bounds, and framing.
 
 use raep_transport::{SseCodec, SseDecoder, SseError, SseEvent, SseRecord};
