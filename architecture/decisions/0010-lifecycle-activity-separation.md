@@ -4,7 +4,8 @@
 
 ## Context
 
-Turn state mixed lifecycle (queued/active/terminal) with activity (calling provider, executing tool, reasoning), making a terminal state reconstructible from booleans and forbidding concurrent internal activity.
+An execution can perform several activities at once. Neither the last tool
+result nor an absence of reported activity proves that it ended.
 
 ## Decision
 
@@ -17,11 +18,12 @@ Turn state mixed lifecycle (queued/active/terminal) with activity (calling provi
 
 ## Consequences
 
-Runtimes may report any internal activity without changing lifecycle; late events cannot reopen a settled execution.
+Runtimes may expose selected public activities without changing lifecycle.
+Late events cannot reopen a settled execution.
 
 ## Compatibility impact
 
-Executions, not turns, identify work. Activities are independent observations.
+A cancellation request does not establish a cancelled outcome. Wait for settlement.
 
 ## Verification
 

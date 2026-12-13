@@ -74,9 +74,9 @@ pub enum AdmissionState {
     Completed,
     /// The operation settled with a rejection; the outcome is replayable.
     Rejected,
-    /// The operation was admitted but its outcome is indeterminate: its
-    /// reservation was abandoned or dropped, so its effects may or may not
-    /// have happened. It is never executed again under the same identity.
+    /// The reservation was abandoned and effects may have occurred. Ordinary
+    /// admission does not reopen it. See [`IdempotencyRegistry::retry_indeterminate`]
+    /// for the effect owner's required idempotency guarantee.
     Indeterminate,
     /// The operation was admitted but no outcome was recorded, for example an
     /// entry restored from durable storage without one. In-memory
@@ -87,8 +87,8 @@ pub enum AdmissionState {
 /// The outcome of an admission attempt.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Admission<'a, V> {
-    /// No entry existed: the caller owns execution and must settle the
-    /// returned reservation.
+    /// A fresh reservation was granted, either on first admission or on
+    /// explicit re-admission. The caller owns execution and must settle it.
     Reserved(Reservation),
     /// The same key is running with the same request: wait, do not execute.
     InFlight,
@@ -99,9 +99,9 @@ pub enum Admission<'a, V> {
         /// Replayable outcome.
         outcome: &'a V,
     },
-    /// The same key was admitted earlier and its outcome is indeterminate:
-    /// the reservation was abandoned or dropped. The caller must not execute
-    /// it again, and must not report a settled outcome for it.
+    /// The earlier operation may have taken effect. This result authorizes
+    /// neither execution nor a claim of settlement. Reconcile with the
+    /// effect owner before considering [`IdempotencyRegistry::retry_indeterminate`].
     Indeterminate,
     /// The same key was reused with different semantic content.
     Conflict,
@@ -147,9 +147,9 @@ impl ReservationState {
 
 /// Permission to settle one reserved operation.
 ///
-/// A reservation that is dropped without [`IdempotencyRegistry::settle`]
-/// records an indeterminate outcome: a dropped request future does not prove
-/// that its effects did not occur, so a retry never executes it again.
+/// Dropping the last token of an unsettled reservation leaves its outcome
+/// indeterminate. A dropped request future does not prove that effects did
+/// not occur, so ordinary [`IdempotencyRegistry::admit`] cannot reopen it.
 ///
 /// Cloning a reservation clones the token, not the authority: all tokens of
 /// one operation share its state, exactly one settlement is recorded, and the
@@ -185,8 +185,8 @@ impl Clone for Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         if self.state.tokens.fetch_sub(1, Ordering::AcqRel) == 1 {
-            // The last token is gone without a settlement: the outcome is
-            // indeterminate, never a fresh execution on retry.
+            // If still unsettled, the last token leaves the outcome
+            // indeterminate rather than allowing automatic re-execution.
             self.state.abandon();
         }
     }

@@ -4,7 +4,7 @@
 
 ## Context
 
-Presentation was a client-side concern with no protocol vocabulary, so a service could not expose a view without knowing the renderer.
+A host should be able to describe a view without selecting the renderer.
 
 ## Decision
 
@@ -12,7 +12,7 @@ RAEP describes semantic view intent with a small vocabulary, revisioning, action
 
 ## Alternatives considered
 
-- Ship a UI framework (rejected: wrong layer; depends on Faceta/TerminalUI).
+- Ship a UI framework (rejected: couples the contract to a renderer).
 - Executable UI code (rejected: security).
 
 ## Consequences
@@ -25,4 +25,4 @@ Negotiated optional mechanism. Operation discovery remains available without it.
 
 ## Verification
 
-Check that ignoring the view neither hides the operation nor removes authorization checks.
+Exercise [presentation and authorization](../../raep-conformance/tests/presentation.rs) independently.

@@ -17,18 +17,24 @@ const DEFAULT_MAX_CONSUMERS: usize = 64;
 /// - what each **consumer** has acknowledged (delivery progress),
 /// - what it can still **replay** to a consumer (the intersection).
 ///
-/// An acknowledgement from one consumer therefore never destroys data another
-/// consumer still needs: an item is evicted only when the window is full (the
-/// retention bound) or when every registered consumer has acknowledged it.
+/// Acknowledging or unregistering a consumer allows eviction up to the
+/// lowest cursor of the remaining registered consumers. With no consumers,
+/// the window keeps the retained suffix. Item and byte limits can evict
+/// unacknowledged items independently of this floor.
 ///
 /// ```
-/// use raep_core::ReplayWindow;
+/// use raep_core::{DeliveryError, ReplayWindow};
 ///
 /// let mut window = ReplayWindow::new(8).unwrap();
 /// window.register_consumer("c1").unwrap();
+/// window.register_consumer("c2").unwrap();
 /// window.append(1, "hello").unwrap();
-/// assert_eq!(window.replay_for("c1", 0).unwrap(), vec![(1, "hello")]);
 /// window.acknowledge("c1", 1).unwrap();
+/// assert_eq!(window.replay_for("c2", 0).unwrap(), vec![(1, "hello")]);
+/// assert_eq!(window.consumer_position("c2"), Some(0)); // read only
+/// window.acknowledge("c2", 1).unwrap();
+/// assert!(matches!(window.replay_after(0), Err(DeliveryError::ReplayTruncated { .. })));
+/// assert!(window.replay_after(1).unwrap().is_empty());
 /// ```
 #[derive(Clone, Debug)]
 pub struct ReplayWindow<T> {
@@ -159,14 +165,15 @@ impl<T> ReplayWindow<T> {
 
     /// Appends the next item of the stream.
     ///
-    /// The sequence must continue the stream: the first item may start
-    /// anywhere, every later item must be exactly the previous one plus one.
+    /// Start at 1 in a new window or at the high-water mark plus one after
+    /// [resuming](Self::resume_at). Each append advances by exactly one.
     ///
     /// # Errors
     ///
     /// Returns [`DeliveryError::SequenceExhausted`] when the stream already
     /// reached [`u64::MAX`] and no sequence is left, and
     /// [`DeliveryError::NonContiguous`] for a skipped or repeated sequence.
+    /// [`DeliveryError::ItemTooLarge`] means the item exceeds the byte bound.
     pub fn append(&mut self, sequence: u64, item: T) -> Result<(), DeliveryError> {
         let expected = self
             .newest

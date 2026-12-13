@@ -4,6 +4,12 @@ description = "Public wire types for the Remote Agent Execution Protocol."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme.workspace = true
+# This generator writes the repository-level RFC artifacts.
+exclude = ["/examples/reference.rs"]
 rust-version.workspace = true
 
 [dependencies]

@@ -4,7 +4,7 @@
 
 ## Context
 
-Multiple permanent branches risked divergent architecture.
+Multiple permanent branches can evolve conflicting public contracts.
 
 ## Decision
 

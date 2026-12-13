@@ -9,9 +9,9 @@ impl<T> ReplayWindow<T> {
     /// # Errors
     ///
     /// - [`DeliveryError::ReplayTruncated`] when the cursor is older than the
-    ///   retained window: the caller must resynchronize from a snapshot.
+    ///   retained window: a contiguous suffix is no longer available.
     /// - [`DeliveryError::CursorInFuture`] when the cursor is ahead of the
-    ///   newest retained item.
+    ///   stream high-water mark.
     pub fn replay_after(&self, last_seen: u64) -> Result<Vec<(u64, T)>, DeliveryError>
     where
         T: Clone,
@@ -57,8 +57,10 @@ impl<T> ReplayWindow<T> {
         self.collect_batch(last_seen, max_items, max_bytes, &size)
     }
 
-    /// Returns at most a bounded batch of items after a registered consumer's
-    /// acknowledged position.
+    /// Returns a bounded batch after `last_seen` for a registered consumer.
+    ///
+    /// Registration is required, but the stored acknowledgement neither
+    /// selects the starting cursor nor advances when reading a batch.
     ///
     /// # Errors
     ///
@@ -80,7 +82,10 @@ impl<T> ReplayWindow<T> {
         self.replay_batch_after(last_seen, max_items, max_bytes, size)
     }
 
-    /// Returns items after a registered consumer's acknowledged position.
+    /// Returns items after `last_seen` for a registered consumer.
+    ///
+    /// This does not advance the acknowledgement. To resume at the stored
+    /// position, pass the cursor from [`Self::consumer_position`].
     ///
     /// # Errors
     ///

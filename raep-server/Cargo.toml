@@ -3,6 +3,10 @@ name = "raep-server"
 description = "Runtime-independent RAEP protocol dispatcher and session composition."
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
@@ -12,9 +16,9 @@ jsonschema.workspace = true
 schemars.workspace = true
 # Required by jsonschema::SchemaResolver to deny external resolution.
 url = "2"
-raep-core = { path = "../raep-core" }
-raep-ports = { path = "../raep-ports" }
-raep-types = { path = "../raep-types" }
+raep-core.workspace = true
+raep-ports.workspace = true
+raep-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -22,7 +26,7 @@ sha2.workspace = true
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
-raep-memory = { path = "../raep-memory" }
+raep-memory.workspace = true
 
 [lints]
 workspace = true

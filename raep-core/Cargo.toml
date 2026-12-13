@@ -3,12 +3,16 @@ name = "raep-core"
 description = "Transport-independent RAEP delivery and idempotency primitives."
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
 serde.workspace = true
-raep-types = { path = "../raep-types" }
+raep-types.workspace = true
 thiserror.workspace = true
 
 [lints]

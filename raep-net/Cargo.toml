@@ -3,13 +3,17 @@ name = "raep-net"
 description = "Tokio network carriers for the portable RAEP client"
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
 rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-raep-client = { path = "../raep-client" }
-raep-transport = { path = "../raep-transport" }
-raep-types = { path = "../raep-types" }
+raep-client.workspace = true
+raep-transport.workspace = true
+raep-types.workspace = true
 bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
@@ -19,10 +23,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-raep-server = { path = "../raep-server" }
-raep-conformance = { path = "../raep-conformance" }
-raep-http = { path = "../raep-http" }
-raep-ports = { path = "../raep-ports" }
+raep-server.workspace = true
+raep-conformance.workspace = true
+raep-http.workspace = true
+raep-ports.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["macros", "rt", "net", "time", "sync"] }
 

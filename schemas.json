@@ -22,7 +22,7 @@
   ],
   "$defs": {
     "Ack": {
-      "description": "Cumulative acknowledgement of a delivered position, not an effect.",
+      "description": "Cumulative processing declaration, not proof of effects or persistence.",
       "type": "object",
       "properties": {
         "attachment": {
@@ -30,7 +30,7 @@
           "$ref": "#/$defs/AttachmentId"
         },
         "position": {
-          "description": "Highest contiguous position received on this attachment.",
+          "description": "Highest contiguous position the receiver declares processed on this attachment.",
           "$ref": "#/$defs/StreamPosition"
         }
       },
@@ -4435,7 +4435,7 @@
           "$ref": "#/$defs/CapabilitySet"
         },
         "connection": {
-          "description": "Physical transport identity assigned by the server.",
+          "description": "Server-issued negotiated context, shared across requests on HTTP.",
           "$ref": "#/$defs/ConnectionId"
         }
       },

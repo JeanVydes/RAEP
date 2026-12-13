@@ -1,5 +1,7 @@
 # ADR-0028: typed agent interaction, open host behavior
 
+**Status:** accepted
+
 **Context.** Generic RPC loses message, tool, interaction and execution
 semantics. Standardizing each host feature instead requires clients to model
 the internals of unrelated agents. Even an optional profile imposes meanings
@@ -19,7 +21,10 @@ parallel registries in the RFC, validator and dispatcher can guarantee payload
 agreement. The public wire enum owns its payload. Its declarations produce the
 schema and reference. The RFC owns semantics that cannot be derived.
 
-**Consequences.** Incompatible envelope baseline, no legacy dispatch path.
+**Compatibility impact.** The 2.0 envelope is an incompatible baseline.
+Reject incompatible input rather than guessing its semantics.
+
+**Consequences.**
 A known observation does not need a negotiation flag. A negotiated mechanism
 requires complete behavior. Configuration cannot create missing support.
 Replaying the public stream is not access to the host's private history.

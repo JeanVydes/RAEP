@@ -17,15 +17,13 @@ impl State {
                 .interactions
                 .get(session)
                 .is_some_and(|i| i.unresolved_count() > max_operations)
-            || self
-                .pending_executions
-                .get(session)
-                .is_some_and(|i| i.len() > max_operations)
         {
             return Err(DurableStorageError::RecoveryLimit {
                 max: max_operations,
             });
         }
+        // Snapshot by session and key before changing any operation state.
+        let pending = self.pending_work(session, max_operations)?;
         let high_water = self.high_water.get(session).copied().unwrap_or(0);
         let mut entries = Vec::new();
         let mut bytes = 0usize;
@@ -64,60 +62,42 @@ impl State {
                 record.state = OperationState::Indeterminate;
             }
         }
-        let pending_executions = self
-            .pending_executions
-            .get(session)
-            .into_iter()
-            .flat_map(|items| items.values())
-            .take(max_operations)
-            .cloned()
-            .collect();
-        let pending_submissions = self
-            .pending_submissions
-            .values()
-            .filter(|item| {
-                self.operations
-                    .get(&item.key)
-                    .is_some_and(|r| r.session.as_str() == session)
-            })
-            .take(max_operations)
-            .cloned()
-            .collect();
         Ok(JournalRecovery {
             stream,
             high_water,
             entries,
-            pending_executions,
-            pending_submissions,
+            pending_executions: pending.executions,
+            pending_submissions: pending.submissions,
         })
     }
+
     pub(super) fn pending_work(
         &self,
         session: &str,
         max_operations: usize,
     ) -> Result<raep_ports::PendingWork, DurableStorageError> {
-        let executions = self
-            .pending_executions
-            .get(session)
-            .into_iter()
-            .flat_map(|items| items.values())
-            .cloned()
-            .collect::<Vec<_>>();
-        let submissions = self
-            .pending_submissions
-            .values()
-            .filter(|item| {
-                self.operations
-                    .get(&item.key)
-                    .is_some_and(|r| r.session.as_str() == session)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        if executions.len() > max_operations || submissions.len() > max_operations {
+        let executions = self.pending_executions.get(session);
+        if executions.is_some_and(|items| items.len() > max_operations) {
             return Err(DurableStorageError::RecoveryLimit {
                 max: max_operations,
             });
         }
+        let mut pending = self.pending_submissions.values().filter(|item| {
+            self.operations
+                .get(&item.key)
+                .is_some_and(|r| r.session.as_str() == session)
+        });
+        let submissions = pending.by_ref().take(max_operations).cloned().collect();
+        if pending.next().is_some() {
+            return Err(DurableStorageError::RecoveryLimit {
+                max: max_operations,
+            });
+        }
+        let executions = executions
+            .into_iter()
+            .flat_map(|items| items.values())
+            .cloned()
+            .collect();
         Ok(raep_ports::PendingWork {
             executions,
             submissions,

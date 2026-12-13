@@ -4,11 +4,15 @@
 
 ## Context
 
-`ReplayWindow` returned an empty vector for an empty window and one truncation error for every failure, so a client could not distinguish a future cursor from truncation, and a non-consecutive sequence was accepted.
+An empty replay can mean a caught-up reader. An unavailable prefix means
+the reader cannot reconstruct the intervening state. Conflating them hides
+data loss.
 
 ## Decision
 
-Explicit outcomes: empty, truncated, future cursor, non-contiguous, replaced stream, unavailable backend.
+Distinguish a successful empty suffix from truncation, a future cursor, a
+wrong stream, a broken sequence or incomplete recovery. Treat backend
+failure separately; it does not prove that data fell outside retention.
 
 ## Alternatives considered
 
@@ -17,12 +21,14 @@ Explicit outcomes: empty, truncated, future cursor, non-contiguous, replaced str
 
 ## Consequences
 
-Clients resynchronize from a snapshot exactly when needed.
+Resume only after a trusted applied position. If the suffix is lost, use
+an authorized host projection with a known boundary or start a new stream.
+An advertised high-water mark is not that boundary.
 
 ## Compatibility impact
 
-No wire change. Rust: `DeliveryError` variants.
+Internal `DeliveryError` variants are not wire discriminators. See the [RFC](../../rfc.md).
 
 ## Verification
 
-`raep-core/tests/delivery.rs`.
+Check [delivery primitives](../../raep-core/tests/delivery.rs) and [network recovery](../../raep-net/tests/network/recovery.rs).

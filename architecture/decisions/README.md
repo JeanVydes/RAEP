@@ -1,8 +1,29 @@
 # Architecture decisions
 
-Start with [typed agent interaction](0028-typed-agent-contract.md) and
-[atomic durable recovery](0027-integrated-durable-recovery.md). The latter
-defines the boundary between the runtime's external effects and the journal.
-See the [ownership map](../ownership.md) for crate responsibilities. The
-remaining decisions cover specific authority, transport and verification
-questions, not additional wire vocabularies.
+Start with [typed agent interaction and open host behavior](0028-typed-agent-contract.md).
+The [RFC](../../rfc.md) owns wire obligations and the
+[ownership map](../ownership.md) assigns implementation responsibilities.
+Decision numbers are stable identifiers, not a reading sequence.
+
+## Exposing and controlling work
+
+- [0005 · Canonical admission](0005-canonical-admission.md)
+- [0009 · Attachment authority and controller replacement](0009-attachment-authority.md)
+- [0010 · Execution lifecycle versus activity](0010-lifecycle-activity-separation.md)
+- [0014 · Discoverable operations](0014-discoverable-operations.md)
+- [0015 · Semantic presentation](0015-semantic-presentation.md)
+
+## Delivering and recovering observations
+
+- [0007 · Independent delivery authority](0007-independent-delivery-authority.md)
+- [0008 · Explicit replay recovery](0008-explicit-replay-recovery.md)
+- [0017 · Carrier independence](0017-carrier-independence.md)
+- [0018 · Portable client and native I/O](0018-reusable-client.md)
+- [0027 · Durable recovery and runtime reconciliation](0027-integrated-durable-recovery.md)
+
+## Verification and integration
+
+- [0020 · Reference runtime isolation](0020-reference-runtime-isolation.md)
+- [0022 · Independent conformance](0022-independent-conformance.md)
+- [0023 · Permanent integration branch](0023-main-only-integration.md)
+- [0024 · Executable architecture constraints](0024-architecture-as-constraints.md)

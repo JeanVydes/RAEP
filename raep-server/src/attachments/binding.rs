@@ -124,9 +124,9 @@ impl AttachmentSet {
 
     /// Returns the attachment holding control for a principal, if any.
     ///
-    /// A stateless carrier (an HTTP command) has no connection-scoped
-    /// attachment of its own, so authority is resolved from the controller the
-    /// principal actually holds on this session.
+    /// This lookup does not authorize a request. Even over HTTP, dispatch
+    /// checks the connection's binding, attachment generation and current
+    /// mode rather than granting control by principal alone.
     pub fn controller_for(&self, principal: &Principal) -> Option<&AttachmentId> {
         self.controller.as_ref().filter(|id| {
             self.attachments

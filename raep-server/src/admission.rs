@@ -49,8 +49,9 @@ pub enum Decision {
         /// Recorded outcome.
         outcome: Box<Response>,
     },
-    /// The operation was admitted earlier and its outcome is indeterminate:
-    /// its reservation was abandoned or dropped. Never execute it again.
+    /// The earlier operation may have taken effect. Do not execute on this
+    /// decision. Reconcile with the effect owner before considering an
+    /// explicit [`AdmissionPipeline::retry_indeterminate`].
     Indeterminate {
         /// Receipt of the original operation.
         receipt: OperationReceipt,
@@ -78,10 +79,8 @@ impl AdmissionPipeline {
 
     /// Admits an operation whose identity and scope have already been verified.
     pub fn admit(&mut self, receipt: OperationReceipt) -> Result<Decision, ServerError> {
-        Self::decision(
-            receipt.clone(),
-            self.registry.admit(&receipt.key, &receipt.fingerprint)?,
-        )
+        let admission = self.registry.admit(&receipt.key, &receipt.fingerprint)?;
+        Self::decision(receipt, admission)
     }
 
     pub(crate) fn inspect(&self, receipt: OperationReceipt) -> Result<Decision, ServerError> {
@@ -112,25 +111,19 @@ impl AdmissionPipeline {
         }
     }
 
-    /// Reopens an indeterminate operation only when its runtime effect is
-    /// protected by the same stable key and fingerprint.
+    /// Explicitly requests a new reservation for an indeterminate operation.
+    ///
+    /// The caller must first establish that the effect owner guarantees an
+    /// idempotent retry under the same stable key and fingerprint. The
+    /// registry cannot establish this guarantee on the runtime's behalf.
     pub fn retry_indeterminate(
         &mut self,
         receipt: OperationReceipt,
     ) -> Result<Decision, ServerError> {
-        match self
+        let admission = self
             .registry
-            .retry_indeterminate(&receipt.key, &receipt.fingerprint)?
-        {
-            Admission::Reserved(reservation) => Ok(Decision::Execute(receipt, reservation)),
-            Admission::InFlight => Ok(Decision::Duplicate),
-            Admission::Conflict => Err(ServerError::IdempotencyConflict),
-            Admission::Recorded { outcome, .. } => Ok(Decision::Replay {
-                receipt,
-                outcome: Box::new(outcome.clone()),
-            }),
-            Admission::Indeterminate => Ok(Decision::Indeterminate { receipt }),
-        }
+            .retry_indeterminate(&receipt.key, &receipt.fingerprint)?;
+        Self::decision(receipt, admission)
     }
 
     /// Records the settled outcome of an admitted operation.

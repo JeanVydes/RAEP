@@ -76,7 +76,9 @@ async fn decide(
 ) -> Result<FrameId> {
     let (ui, decision) = tokio::sync::oneshot::channel();
     if std::env::var_os("RAEP_DEMO_INTERACTIVE").is_some() {
+        use std::io::Write;
         println!("Convert café to uppercase? Type {expected} for this walkthrough.");
+        std::io::stdout().flush()?;
         std::thread::Builder::new().spawn(move || {
             use std::io::{BufRead, Read};
             let mut line = String::new();

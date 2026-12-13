@@ -1,27 +1,30 @@
 //! Registration, acknowledgements and their retention floor.
 use super::{DeliveryError, ReplayWindow};
 impl<T> ReplayWindow<T> {
-    /// Registers a consumer that starts behind the first retained item.
+    /// Registers a consumer at cursor zero without skipping evicted items.
     ///
-    /// Re-registering an existing consumer keeps its acknowledged position.
+    /// Like [`Self::register_consumer_at`], this validates the cursor even for
+    /// an existing consumer and preserves its position on success.
     ///
     /// # Errors
     ///
-    /// Returns [`DeliveryError::ConsumerLimit`] once the bound is reached.
+    /// Returns [`DeliveryError::ReplayTruncated`] if the stream can no longer
+    /// be replayed from zero, or [`DeliveryError::ConsumerLimit`] at capacity
+    /// for a new consumer.
     pub fn register_consumer(&mut self, consumer: &str) -> Result<(), DeliveryError> {
         self.register_consumer_at(consumer, 0)
     }
 
     /// Registers a consumer at an already-established contiguous cursor.
     ///
-    /// The cursor is checked against the stream high-water mark before the
-    /// consumer is created, so a future acknowledgement cannot be smuggled in
-    /// through registration.
+    /// The cursor must be resumable. Re-registering an existing consumer
+    /// validates the supplied cursor but does not change its position.
     ///
     /// # Errors
     ///
-    /// Returns [`DeliveryError::CursorInFuture`] for a cursor beyond the
-    /// stream or [`DeliveryError::ConsumerLimit`] when the bound is reached.
+    /// Returns [`DeliveryError::CursorInFuture`] beyond the stream high-water
+    /// mark, [`DeliveryError::ReplayTruncated`] for a gap in retention, or
+    /// [`DeliveryError::ConsumerLimit`] at capacity for a new consumer.
     pub fn register_consumer_at(
         &mut self,
         consumer: &str,
@@ -66,7 +69,7 @@ impl<T> ReplayWindow<T> {
         self.evict_acknowledged();
     }
 
-    /// Returns the acknowledged position of a consumer, or a typed error.
+    /// Checks registration without reading or moving the consumer's cursor.
     pub(super) fn require_consumer(
         &self,
         consumer: &str,
@@ -84,12 +87,13 @@ impl<T> ReplayWindow<T> {
 
     /// Records a consumer's delivery progress.
     ///
-    /// The acknowledgement is monotonic: an older value is ignored, and a
-    /// value beyond the newest retained item is rejected.
+    /// Progress is monotonic: older values are ignored. This window checks
+    /// the stream high-water mark, not whether the item is still retained
+    /// or emitted to this consumer. The caller enforces the emission bound.
     ///
     /// # Errors
     ///
-    /// Returns [`DeliveryError::CursorInFuture`] for an unretained sequence
+    /// Returns [`DeliveryError::CursorInFuture`] above the stream high-water mark
     /// and [`DeliveryError::NonContiguous`] for an unknown consumer.
     pub fn acknowledge(&mut self, consumer: &str, sequence: u64) -> Result<(), DeliveryError> {
         let newest = self.newest;

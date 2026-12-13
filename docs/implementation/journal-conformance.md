@@ -58,7 +58,9 @@ A failed or interrupted run can leave records behind. On failure inspect
 RAEP owns authorization checks, operation identity and fingerprinting,
 admission classification, sequencing, replay and reconciliation through the
 ports. It calls the host for a reserved effect, not for a replayed receipt.
-ACK is evidence of delivery progress, not evidence that an effect committed.
+An ACK declares that the consumer has processed a contiguous prefix and
+no longer relies on replay of that prefix. It proves neither persistence
+by the consumer nor commitment of a host effect.
 
 The **backend** must serialize competing mutations per session, check the
 current fence in the same transaction, durably commit all related rows before
