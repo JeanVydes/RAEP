@@ -8,12 +8,12 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-raep-types = { path = "../../raep-types" }
-raep-ports = { path = "../../raep-ports" }
-raep-server = { path = "../../raep-server" }
-raep-http = { path = "../../raep-http" }
-raep-client = { path = "../../raep-client" }
-raep-net = { path = "../../raep-net" }
+raep-types.workspace = true
+raep-ports.workspace = true
+raep-server.workspace = true
+raep-http.workspace = true
+raep-client.workspace = true
+raep-net.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["macros", "rt", "net", "time", "sync"] }
 serde_json.workspace = true

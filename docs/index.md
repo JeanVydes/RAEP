@@ -1,14 +1,32 @@
-# Remote Agent Execution Protocol
+# Remote Agent Execution Protocol 2.0
 
-RAEP lets clients discover agents and host-defined operations, observe work,
-respond to requests and recover stream continuity. The protocol is specific
-to agents, not to a particular harness or inference provider.
+A client can discover an agent, submit work, answer an interaction and
+recover a disconnected stream. The host keeps its own execution strategy,
+credentials, policy and private history.
 
-Read the [wire reference](frame-index.md) alongside the
-[normative specification](https://github.com/JeanVydes/RAEP/blob/main/rfc.md).
-Use the schema and vectors **from the same revision as the peer**.
-The [integration guide](implementation-guide.md) explains what the host
-must provide. The [consumer migration guide](implementation/consumer-migration.md)
-shows how to replace a harness-specific client. The [journal conformance guide](implementation/journal-conformance.md)
-explains how to verify an external backend. [RAEP 2.0 benchmarks](implementation/benchmarks.md) distinguish the
-current protocol from pre-2.0 measurements.
+## Implement a peer
+
+Read the [normative RFC](https://github.com/JeanVydes/RAEP/blob/main/rfc.md)
+for behavior and the [generated wire reference](frame-index.md) for the
+vocabulary. Validate frame shape with the
+[JSON Schema](https://github.com/JeanVydes/RAEP/blob/main/schemas.json)
+and check both accepted and rejected [vectors](https://github.com/JeanVydes/RAEP/blob/main/vectors.json).
+The repository links track `main`. Pin all artifacts to the same revision
+when testing a specific peer.
+
+## Connect an application
+
+- [Run the editor and client](https://github.com/JeanVydes/RAEP/blob/main/example/project/README.md)
+  as separate processes over WebSocket and HTTP/SSE.
+- [Integrate a host](implementation-guide.md) or [replace a harness client](implementation/consumer-migration.md)
+  without duplicating protocol state.
+- [Change operation availability](operation-availability.md) without
+  changing the meaning of a contract.
+- [Test a journal](implementation/journal-conformance.md) and distinguish
+  stream replay from runtime effect recovery.
+
+## Evaluate the implementation
+
+[Architecture and boundaries](https://github.com/JeanVydes/RAEP/blob/main/ARCHITECTURE.md) ·
+[RAEP 2.0 measurements](implementation/benchmarks.md) ·
+[Release procedure](https://github.com/JeanVydes/RAEP/blob/main/docs/release.md)

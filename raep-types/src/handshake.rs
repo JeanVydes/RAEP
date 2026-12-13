@@ -37,19 +37,19 @@ pub struct Negotiate {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Welcome {
-    /// Physical transport identity assigned by the server.
+    /// Server-issued negotiated context, shared across requests on HTTP.
     pub connection: ConnectionId,
     /// Final support intersection for this connection.
     pub capabilities: CapabilitySet,
 }
 
-/// Cumulative acknowledgement of a delivered position, not an effect.
+/// Cumulative processing declaration, not proof of effects or persistence.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Ack {
     /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
-    /// Highest contiguous position received on this attachment.
+    /// Highest contiguous position the receiver declares processed on this attachment.
     pub position: StreamPosition,
 }
 

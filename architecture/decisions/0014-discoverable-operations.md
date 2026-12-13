@@ -4,11 +4,14 @@
 
 ## Context
 
-Runtime-defined operations were only possible as vendor extension frames with ad-hoc payloads.
+A client must discover an unfamiliar operation and determine what to send,
+what to expect and how to handle an interrupted effect.
 
 ## Decision
 
-An operation descriptor (identity, namespace, version, schemas, resources, required capabilities, side effects, mode, idempotency) describes runtime operations. Descriptors are metadata, not authority; invocation goes through admission.
+Bind an exact contract identity to input and output schemas, supported
+resources, required mechanisms, effects, mode and idempotency. Descriptors
+are metadata, not authority; invocation goes through admission.
 
 ## Alternatives considered
 
@@ -25,4 +28,5 @@ Discover and invoke the exact contract version, not an inferred latest version.
 
 ## Verification
 
-Check schema and output failures against the registration and invocation boundary.
+Check the [sample host](../../raep-conformance/examples/host.rs) for output validation
+and [operation availability](../../docs/operation-availability.md) for replacement and replay.

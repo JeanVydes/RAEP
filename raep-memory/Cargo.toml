@@ -3,13 +3,17 @@ name = "raep-memory"
 description = "In-memory RAEP adapters for tests and local development."
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-raep-core = { path = "../raep-core" }
-raep-ports = { path = "../raep-ports" }
-raep-types = { path = "../raep-types" }
+raep-core.workspace = true
+raep-ports.workspace = true
+raep-types.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 

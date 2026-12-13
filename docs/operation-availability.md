@@ -72,7 +72,7 @@ a live migration coordinator.
 ## Executable example
 
 Run `cargo test --locked -p raep-conformance --test operation_availability`.
-The [test host](../raep-conformance/tests/operation_availability.rs) uses one
+The [test host](https://github.com/JeanVydes/RAEP/blob/main/raep-conformance/tests/operation_availability.rs) uses one
 authenticated account and the real server dispatcher. It changes grants and
 providers on one connection, checks agent versus session visibility and
 withdrawal before invocation, then pauses an active call during replacement.

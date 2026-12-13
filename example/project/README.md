@@ -11,7 +11,10 @@ cargo test --locked -p raep-example --test walkthrough
 ```
 
 That target is part of the workspace tests in CI. It launches a fresh server
-and an independent client for each network binding. The listener announces
+and an independent client for each network binding in two modes: scripted
+decisions and real stdin sent only after each corresponding prompt. It checks
+the two operation results, the approved edit and replay of exactly the
+unconfirmed cancellation. The listener announces
 its ephemeral loopback address only after binding. A failed assertion or
 deadline reaps the children. No fixed ports or startup sleeps are needed.
 
@@ -23,6 +26,7 @@ one owner, one session and at most eight drafts for the life of the process.
 
 ```sh
 cargo build --locked -p raep-example --bins
+unset RAEP_DEMO_INTERACTIVE
 export RAEP_DEMO_TOKEN="$(openssl rand -hex 24)"
 cargo run --locked -p raep-example --bin agent &
 agent_pid=$!

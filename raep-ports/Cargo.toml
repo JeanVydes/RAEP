@@ -3,12 +3,16 @@ name = "raep-ports"
 description = "Hexagonal ports for RAEP application services and adapters."
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-raep-core = { path = "../raep-core" }
-raep-types = { path = "../raep-types" }
+raep-core.workspace = true
+raep-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

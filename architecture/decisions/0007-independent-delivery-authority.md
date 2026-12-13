@@ -4,7 +4,8 @@
 
 ## Context
 
-Sequencing lived inside the connection-scoped `ProtocolServer` next to attachments and idempotency, with one lifetime for three concepts.
+A socket can disappear while a session continues. Switching controllers must
+not restart sequence allocation or invalidate another reader's replay.
 
 ## Decision
 
@@ -21,8 +22,9 @@ Each session progresses independently; persistence, visibility and replay relate
 
 ## Compatibility impact
 
-No wire change. Rust: `raep-server::delivery`.
+Positions belong to the stream. A connection ID cannot serve as a cursor.
 
 ## Verification
 
-Exercise independent sessions and a stalled receiver through the server.
+Check independent consumer progress in the [delivery tests](../../raep-core/tests/delivery.rs)
+and [multi-reader scenarios](../../raep-conformance/tests/scenarios.rs).

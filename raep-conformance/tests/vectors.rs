@@ -1,5 +1,7 @@
 #![cfg(test)]
 //! Compare the independent JSON corpus with the actual transport boundary.
+mod data;
+
 use raep_conformance::load_frame_vectors;
 use raep_types::{Frame, StandardFrameKind};
 use std::collections::BTreeSet;
@@ -8,7 +10,7 @@ use std::collections::BTreeSet;
 fn malformed_frames_are_not_normalized_and_valid_frames_round_trip() {
     let mut ids = BTreeSet::new();
     let mut families = BTreeSet::new();
-    for case in load_frame_vectors(include_str!("../../vectors.json")).unwrap() {
+    for case in load_frame_vectors(&data::fixture("vectors.json")).unwrap() {
         assert!(ids.insert(case.id.clone()) && !case.id.is_empty());
         let parsed = serde_json::from_value::<Frame>(case.frame.clone());
         assert_eq!(parsed.is_ok(), case.valid, "{}: {parsed:?}", case.id);

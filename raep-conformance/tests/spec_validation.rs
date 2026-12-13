@@ -1,5 +1,7 @@
 #![cfg(test)]
 //! Check all schema references, including paths not reached by valid vectors.
+mod data;
+
 use jsonschema::{Draft, JSONSchema};
 use raep_conformance::load_frame_vectors;
 use serde_json::Value;
@@ -25,13 +27,13 @@ fn check_local(root: &Value, node: &Value) {
 
 #[test]
 fn generated_schema_resolves_offline_and_agrees_with_both_vector_polarities() {
-    let schema: Value = serde_json::from_str(include_str!("../../schemas.json")).unwrap();
+    let schema: Value = serde_json::from_str(&data::fixture("schemas.json")).unwrap();
     check_local(&schema, &schema);
     let validator = JSONSchema::options()
         .with_draft(Draft::Draft202012)
         .compile(&schema)
         .unwrap();
-    let cases = load_frame_vectors(include_str!("../../vectors.json")).unwrap();
+    let cases = load_frame_vectors(&data::fixture("vectors.json")).unwrap();
     assert!(cases.iter().any(|v| v.valid));
     assert!(cases.iter().any(|v| !v.valid));
     for vector in cases {

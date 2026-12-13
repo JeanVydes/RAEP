@@ -2,7 +2,8 @@
 members = [
     "raep-types",
     "raep-ports",
-    "raep-memory", "raep-core",
+    "raep-memory",
+    "raep-core",
     "raep-conformance",
     "raep-transport",
     "raep-server",
@@ -20,9 +21,24 @@ license = "MIT OR Apache-2.0"
 # Minimum verified toolchain, set by the locked dependencies (uuid 1.29
 # requires 1.89), not by a language feature we chose.
 rust-version = "1.89"
-version = "0.1.0"
+version = "0.2.0"
+repository = "https://github.com/JeanVydes/RAEP"
+readme = "README.md"
+keywords = ["raep", "agents", "protocol", "interoperability"]
+categories = ["network-programming"]
 
 [workspace.dependencies]
+raep-client = { version = "0.2.0", path = "raep-client" }
+raep-conformance = { version = "0.2.0", path = "raep-conformance" }
+raep-core = { version = "0.2.0", path = "raep-core" }
+raep-http = { version = "0.2.0", path = "raep-http" }
+raep-memory = { version = "0.2.0", path = "raep-memory" }
+raep-net = { version = "0.2.0", path = "raep-net" }
+raep-ports = { version = "0.2.0", path = "raep-ports" }
+raep-server = { version = "0.2.0", path = "raep-server" }
+raep-transport = { version = "0.2.0", path = "raep-transport" }
+raep-types = { version = "0.2.0", path = "raep-types" }
+
 schemars = "1.2.3"
 jsonschema = {version = "0.18", default-features = false, features = ["draft202012"]}
 serde = { version = "1", features = ["derive"] }

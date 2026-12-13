@@ -4,7 +4,7 @@
 
 ## Context
 
-Ownership rules were prose only and were violated silently.
+Ownership rules need a repeatable check when the dependency graph changes.
 
 ## Decision
 

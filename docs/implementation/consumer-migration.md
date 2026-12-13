@@ -1,7 +1,7 @@
 # Replace a harness-owned RAEP client
 
 Use [the wire reference](../frame-index.md), [the host integration guide](../implementation-guide.md)
-and the [public API walkthrough](../../example/project/README.md) together.
+and the [public API walkthrough](https://github.com/JeanVydes/RAEP/blob/main/example/project/README.md) together.
 The walkthrough is an independent RAEP client and host, not a reusable harness.
 
 ## Responsibilities
@@ -12,9 +12,12 @@ The walkthrough is an independent RAEP client and host, not a reusable harness.
 | A second frame model, response correlator or stream decoder | Use `raep_types` envelopes and `raep_client::Client`. Responses and observations are independent: either can arrive before the other. |
 | Application reassembly of text and structured message fragments | Use `raep_client::MessageAssembler` and retain completed messages in the application's model. Do not treat an execution receipt or ACK as a completed message. |
 | Independent sequence, ACK and replay trackers | Confirm each processed event after applying it, then send the confirmed cursor with `acknowledge_confirmed`. Save any persisted position only after successful application processing, not when the carrier first reads it. |
-| Legacy session/turn/attachment wire translation | Bind through `Request::Attach`, create or select a session through its typed target, then use `Request::Submit`, `Request::Cancel`, and the typed interaction and resource contracts. Keep host-specific IDs distinct from RAEP IDs. |
+| A parallel session and attachment protocol | Bind through `Request::Attach`, create or select a session through its typed target, then use `Request::Submit`, `Request::Cancel`, and the typed interaction and resource contracts. Keep host-specific IDs distinct from RAEP IDs. |
 
-Use one `Client` for each independently controlled attachment. Reopen a
+Use one `Client` for each independently controlled attachment. For concurrent
+attachments to the same session stream use separate sockets: event metadata
+does not distinguish their attachment IDs. Never infer an ACK target from
+the latest request. Reopen a
 carrier and pass it to `Client::reconnect`; use the client's confirmed cursor
 for recovery. Treat a typed replay gap as an interruption, not a replacement
 cursor. Handle the required application choice (e.g. restore a host snapshot
@@ -38,7 +41,7 @@ of application commands. If a command wins, send it from the same task and
 select again. A dropped **pending read** in this API preserves the
 connection, attachment, partial transport input and all protocol cursors.
 It does not give the application another reader or a second request table.
-See the [interactive client example](../../example/project/src/bin/client/conversation.rs).
+See the [interactive client example](https://github.com/JeanVydes/RAEP/blob/main/example/project/src/bin/client/conversation.rs).
 
 Check the resulting correlation when receiving the command's response.
 Apply observations in order before confirming them, including interaction
@@ -54,25 +57,19 @@ error or a dropped **write** still needs the normal reconnection and
 uncertainty handling. Do not put sends in a selection branch that can
 cancel them unless that ambiguity is intended.
 
-## Norte Code migration boundary
+## Keep product behavior in the host
 
-The current Norte Code adapter is not just a carrier: its public surface also
-describes history, catalog, configuration, job control, import/export,
-MCP, secrets, skill and plugin features. Do **not** recreate those features as
-standard RAEP requests. Keep them as host-domain operations (discovered with
-their exact contract versions, and invoked through RAEP) or as non-RAEP
-management APIs when that is already the boundary.
+The [native network carrier](https://github.com/JeanVydes/RAEP/blob/main/raep-net/README.md) replaces transport
+code, not the application's command names, prompts or rendering. Keep
+canonical history, tool supervision, scheduling, private checkpoints,
+accounting and credentials with their existing owners. Expose only the
+authorized projections that clients need. Use [host-defined operations](../operation-availability.md)
+for product actions with public contracts; private administration can
+remain outside RAEP.
 
-The CLI/TUI should consume [RAEP's network carrier](../../raep-net/README.md),
-typed client, assembler
-and transport-neutral errors directly. Only domain mapping belongs in the
-existing CLI/TUI application: UI prompts, local validation, command names,
-host operation choices and view rendering. Do not move the old frame
-decoder, SSE buffer, correlation or replay logic to another Norte Code crate.
-A browser adapter, if needed, only implements transport I/O; it must not
-replace `raep_client::Client` or its semantics.
-
-The walkthrough demonstrates the wire-side replacement without a harness
-client crate. It does not modify or migrate Norte Code, and does not claim
-legacy host endpoints understand RAEP 2.0 unchanged. A host must implement
-the product-specific contracts it intends its existing CLI or TUI to use.
+Test the replacement with a real client before removing the old adapter.
+Exercise interrupted effects, replay gaps and controller replacement. Use
+one admission path and one sequence owner throughout the transition.
+Stored receipts from an incompatible protocol are not proof of authority
+or effect on a new stream. For recovery after process loss, verify the
+[host journal](journal-conformance.md) and runtime reconciliation together.

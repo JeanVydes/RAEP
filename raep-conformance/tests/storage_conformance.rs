@@ -18,8 +18,7 @@ mod support;
 
 #[test]
 fn file_fixture_satisfies_the_same_journal_contract_across_snapshot_reopens() {
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../target")
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("journal-conformance-{}", std::process::id()));
     std::fs::create_dir_all(directory.parent().unwrap()).unwrap();
     std::fs::create_dir(&directory).unwrap();

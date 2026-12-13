@@ -2,8 +2,9 @@
 
 Use `cargo bench --locked -p raep-benches`. Report the exact revision,
 toolchain, profile, machine, configuration, workload, warm-up, sample count
-and raw results. Keep the [historical measurements](../docs/implementation/benchmarks-pre-2.md)
-separate from the current candidate.
+and raw results. The [RAEP 2.0 report](../docs/implementation/benchmarks.md)
+records each workload at its measured revision. Do not attribute those
+samples to an unmeasured candidate.
 
 Measure encoding and decoding, validation, reservation, dispatch, journal
 append, sequencing, publication, fanout, replay, client processing and native

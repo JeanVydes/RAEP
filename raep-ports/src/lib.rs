@@ -1,7 +1,7 @@
 //! Hexagonal ports used by RAEP application services.
 //!
-//! Each submodule owns one integration boundary. The crate reexports the
-//! contracts so consumers can use either a flat or namespaced import style.
+//! Each private module owns one integration boundary. Import the contracts
+//! from the crate root, for example `raep_ports::DurableSessionJournal`.
 
 #![warn(missing_docs)]
 

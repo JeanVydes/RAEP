@@ -4,7 +4,7 @@
 
 ## Context
 
-The reference execution model was reachable from the production server.
+A deterministic test runtime is useful evidence, not a required agent strategy.
 
 ## Decision
 
@@ -16,11 +16,11 @@ The deterministic reference runtime lives in `raep-conformance` and is never a d
 
 ## Consequences
 
-Production deployments cannot accidentally depend on it.
+Using a server binding does not pull in the reference runtime.
 
 ## Compatibility impact
 
-Additive.
+An independent host supplies runtime ports without importing a test runtime.
 
 ## Verification
 

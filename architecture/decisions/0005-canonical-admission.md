@@ -4,11 +4,16 @@
 
 ## Context
 
-Each carrier (WebSocket handler, SSE route, HTTP command route) implemented its own version check, session check and dispatch.
+The same operation can arrive through either binding. A transport-specific
+permission check cannot cover in-process calls or extension handlers.
 
 ## Decision
 
-All carriers and extensions converge on one admission pipeline: decode, version, principal, resource, supported operation, authorization, preconditions, idempotency, capacity, deadline, receipt.
+Use the same server admission rules for both bindings and for typed and
+schema-backed extensions. Check agreement, authority, target and relevant
+preconditions. Bound work before dispatch. For effectful invocations, compare
+the stable key and fingerprint and reserve before calling the host. A read
+must not create an effect receipt. A retained result still requires access.
 
 ## Alternatives considered
 
@@ -25,4 +30,5 @@ Internal admission decisions must be identical across bindings.
 
 ## Verification
 
-Exercise duplicate admission with identical content, then conflicting content, through the server boundary.
+Exercise identical and conflicting retries in the [independent exchange](../../raep-conformance/tests/independent_interop.rs)
+and revoked permissions in the [availability test](../../raep-conformance/tests/operation_availability.rs).

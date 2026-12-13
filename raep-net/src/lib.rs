@@ -1,26 +1,4 @@
-//! Network carriers for [`raep_client::Client`] on Tokio.
-//!
-//! Endpoints are explicit, credential-bound origins. Recreate the carrier
-//! on reconnect; only the portable client owns negotiation, correlation,
-//! replay cursors and acknowledgement. No automatic effect retries.
-//!
-//! WS supports pipelining. HTTP serializes each POST through its bounded
-//! response before returning from send. Read the reply before issuing more
-//! commands. SSE is pulled on demand and never competes for a second reader.
-//! On SSE EOF reconnect at the confirmed cursor, not the last received id.
-//!
-//! SSE requires an attachment and a session id other than "." or "..".
-//! Failed GETs return [`NetworkError::Rejected`] for typed server errors
-//! (including replay gaps), not a fabricated WS interruption. POST control
-//! success has no reply. A rejected Replay (including a racing previous
-//! reader) queues its correlated rejection and blocks SSE until successful
-//! Replay or reattachment. Never skip unconfirmed observations.
-//!
-//! Always await shutdown before dropping an HTTP client: dropping sockets
-//! locally cannot reliably release a logical connection at the remote host.
-//! A failed or cancelled shutdown consumes the socket once; remote release
-//! is uncertain. A subsequent reconnect can proceed with fresh credentials
-//! rather than indefinitely retrying DELETE against a stale connection.
+#![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 
 mod endpoint;

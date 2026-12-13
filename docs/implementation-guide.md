@@ -31,13 +31,14 @@
    Exercise each advertised optional mechanism with a consumer that supports
    it and another that does not.
 
-See the [wire reference](frame-index.md) for message semantics. A view or
+See the [RFC](https://github.com/JeanVydes/RAEP/blob/main/rfc.md) for behavior and the
+[wire reference](frame-index.md) for vocabulary. A view or
 discovery result never authorizes a subsequent effect.
 
 ## A private host with two operations
 
 Run `cargo run --locked -p raep-conformance --example host` from the
-workspace root. In [host.rs](../raep-conformance/examples/host.rs), one
+workspace root. In [host.rs](https://github.com/JeanVydes/RAEP/blob/main/raep-conformance/examples/host.rs), one
 in-memory agent supplies six independent ports. The host registers a typed
 text operation and a dynamic schema-backed list operation. It rejects an
 invalid output before starting the server.
@@ -59,7 +60,7 @@ To adapt that composition:
 2. Construct `ProtocolServer::with_runtime(config, binding)?`. To survive a
    process exit, install `server.with_durable_journal(journal)` with an
    `Arc<dyn DurableSessionJournal>` backed by the application's storage.
-   Verify it against the same [journal suite](../raep-conformance/tests/storage_conformance.rs)
+   Verify it against the same [journal suite](https://github.com/JeanVydes/RAEP/blob/main/raep-conformance/tests/storage_conformance.rs)
    and separately test recovery of actual host effects.
 3. For network access pass the server to
    `raep_http::shared_state(server, authorizer, authenticator, batch_limit)`
@@ -67,31 +68,47 @@ To adapt that composition:
    the principal from a verified credential and supply the current time.
    Do not copy the local identity shortcut or test credentials into a listener.
 
+## Releasing an HTTP connection
+
+Authenticate each request. A connection ID is not a secret credential.
+Send an authenticated DELETE to `/raep/v2/connection` on shutdown. Closing
+an SSE response stops that reader, not the logical HTTP connection. Losing
+the client before DELETE must not consume capacity indefinitely.
+
+In `raep-http`, an unused HTTP negotiation expires 30 seconds after issue
+or at the original credential expiry, whichever comes first. Present the
+ID with the same authenticated principal before then. The next valid
+negotiation reclaims expired slots before checking capacity; there is no
+background timer. This is an implementation policy, **not a protocol
+timeout** or a lease on active sessions. After first use, provide finite
+credential lifetimes or a host release policy for abandoned connections.
+WebSocket lifetime follows the socket instead.
+
 ## Executable integration paths
 
 Use `cargo test --locked -p raep-conformance --test NAME`, substituting
 the target below. Loopback tests need Python 3 and local sockets, not a
 provider account.
 
-- `independent_interop`: follow the [independent Python caller](../raep-conformance/tests/independent_agent.py)
+- `independent_interop`: follow the [independent Python caller](https://github.com/JeanVydes/RAEP/blob/main/raep-conformance/tests/independent_agent.py)
   from discovery and session creation through concurrent executions, tool
   observations, approval, output, cancellation and reconnect. Its
-  [WebSocket peer](../raep-conformance/tests/independent_websocket.py) shows
+  [WebSocket peer](https://github.com/JeanVydes/RAEP/blob/main/raep-conformance/tests/independent_websocket.py) shows
   framing, correlation, ACK and reattachment to an existing session. Compare
-  [the Rust client](../raep-conformance/tests/independent_interop.rs).
+  [the Rust client](https://github.com/JeanVydes/RAEP/blob/main/raep-conformance/tests/independent_interop.rs).
 - The same target invokes an immediate conversion and a prolonged character
-  count. Compare the [host registration](../raep-conformance/src/reference_runtime/operations.rs)
+  count. Compare the [host registration](https://github.com/JeanVydes/RAEP/blob/main/raep-conformance/src/reference_runtime/operations.rs)
   with the caller's `extensions` function. The latter waits for both the
   matching operation output and terminal outcome before retrying the same
   invocation and checking a conflicting reuse.
-- `scenarios`: [controller and observer clients](../raep-conformance/tests/scenarios.rs)
+- `scenarios`: [controller and observer clients](https://github.com/JeanVydes/RAEP/blob/main/raep-conformance/tests/scenarios.rs)
   demonstrate a failed takeover on a replay gap and a client-tool challenge.
   Answer the challenge with the matching call identity, never an observation.
-- `durable_process_restart`: [separate processes](../raep-conformance/tests/durable_process_restart.rs)
-  reopen [external test storage](../raep-conformance/tests/support/persistence.rs)
+- `durable_process_restart`: [separate processes](https://github.com/JeanVydes/RAEP/blob/main/raep-conformance/tests/durable_process_restart.rs)
+  reopen [external test storage](https://github.com/JeanVydes/RAEP/blob/main/raep-conformance/tests/support/persistence.rs)
   and reconcile a host effect across an interruption. This fixture is not
   a production database.
-- `presentation`: [a semantic view](../raep-conformance/tests/presentation.rs)
+- `presentation`: [a semantic view](https://github.com/JeanVydes/RAEP/blob/main/raep-conformance/tests/presentation.rs)
   points at a registered operation. Authorization of the action remains a
   separate check from viewing it.
 
@@ -101,10 +118,11 @@ Keep one `raep_client::MessageAssembler` per authorized session stream.
 Construct it with the attachment, the sequence from your last applied cursor
 (or `None` at origin), a limit on retained message IDs and a byte budget.
 The returned high-water mark is not an applied cursor. See
-`through_settlement` in the [client scenarios](../raep-conformance/tests/scenarios.rs).
+`through_settlement` in the [client scenarios](https://github.com/JeanVydes/RAEP/blob/main/raep-conformance/tests/scenarios.rs).
 
-Pass each `Processed` frame to `apply` in order, including observations that
-are not message parts. A close yields an `Observed<Message>` with typed parts;
+Pass the `Processed` value for each new `Delivery::Deliver` to `apply` in
+order, including non-message observations and withheld positions.
+A message close yields an `Observed<Message>` with typed parts;
 an execution outcome is not a substitute for close. Apply the result before
 `confirm_processed`, then use `acknowledge_confirmed` for the cumulative ACK.
 The client suppresses duplicates and the assembler checks the next position,
@@ -112,6 +130,16 @@ part index, execution and UTF-8 byte offset. On an error do not confirm the
 frame. Recover missing positions before continuing. Preserve partial messages
 across a reconnect at the same applied cursor, or rebuild from a trusted
 boundary; a suffix starting midway through a message is not enough.
+
+`confirm_processed` advances the local cursor only. If a restart must
+recover the application's state, persist that state and cursor together
+before confirming. `acknowledge_confirmed` sends the newly confirmed
+prefix; it does not wait for a positive protocol response. Neither call
+settles an invocation. Replay is bounded even without ACKs, and an ACK
+can let the server release positions. Resume from the recoverable applied
+position, never the latest read, last attempted send or stream high-water
+mark. A gap may require a host-specific snapshot; RAEP does not provide
+an automatic reconstruction of the application's view.
 
 For WebSocket, inspect `Client::delivery_interrupted()` after receiving an
 unsolicited interruption. `Delivery::Interrupted` stops the active reader;

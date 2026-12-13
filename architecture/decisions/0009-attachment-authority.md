@@ -4,7 +4,9 @@
 
 ## Context
 
-Attachments, replay, sequence state and idempotency shared one host map; a takeover could revoke the previous controller before the new one was granted.
+A takeover may fail authorization, replay or capacity checks. Removing the
+current controller before those checks succeed would leave a valid session
+without its controller.
 
 ## Decision
 
@@ -21,8 +23,9 @@ Coherent control through failed takeovers.
 
 ## Compatibility impact
 
-No wire change. Rust: `raep-server::attachments`.
+The displaced generation cannot act even if its client identity is reused.
 
 ## Verification
 
-Exercise failed and successful replacements and retry with the displaced attachment.
+Exercise [attachment replacement](../../raep-server/tests/attachments.rs) and a
+[failed takeover on truncated replay](../../raep-conformance/tests/scenarios.rs).

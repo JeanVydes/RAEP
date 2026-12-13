@@ -4,11 +4,13 @@
 
 ## Context
 
-A reference server and an application sharing the same server library were being counted as two implementations.
+Two applications built on one library can share the same protocol mistake.
 
 ## Decision
 
-Shared libraries do not constitute independent implementations. Stability requires independent ones that actually exist and pass.
+Use peers that independently implement the relevant wire behavior. Report
+which direction, mechanism and binding each test exercises. Do not count a
+second deployment or the two Rust example processes as independent implementations.
 
 ## Alternatives considered
 
@@ -20,7 +22,7 @@ An independent peer must encode and interpret the exchange without calling the i
 
 ## Compatibility impact
 
-None.
+Conformance evidence covers only exercised behavior, not every optional mechanism.
 
 ## Verification
 
