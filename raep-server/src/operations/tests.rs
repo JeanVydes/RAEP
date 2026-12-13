@@ -231,3 +231,36 @@ fn long_invocations_reuse_execution_identity_and_validate_final_value() {
         Err(OperationError::Output)
     ));
 }
+
+#[test]
+fn registration_checks_reference_targets_before_the_first_effect() {
+    let install = |schema: Value| {
+        let mut registry = OperationRegistry::new(1, 4096, 256);
+        let mut contract = descriptor("1");
+        contract.input_schema = schema;
+        registry.register_dynamic(Bridge {
+            contract,
+            calls: Arc::default(),
+            outcome: InvocationOutcome::Returned(json!(1)),
+        })?;
+        Ok::<_, OperationError>(registry)
+    };
+    for schema in [
+        json!({"$ref":"#/$defs/missing"}),
+        json!({"$ref":"#"}),
+        json!({"$defs":{"a":{"$ref":"#/$defs/b"},"b":{"$ref":"#/$defs/a"}},"$ref":"#/$defs/a"}),
+        json!({"$schema":"http://json-schema.org/draft-07/schema#","type":"integer"}),
+    ] {
+        assert!(matches!(
+            install(schema),
+            Err(OperationError::InvalidSchema)
+        ));
+    }
+    let registry =
+        install(json!({"$defs":{"n":{"type":"integer","minimum":5}},"$ref":"#/$defs/n"})).unwrap();
+    assert!(matches!(
+        call(&registry, "1", json!(4), &CapabilitySet::new()),
+        Err(OperationError::Input)
+    ));
+    assert!(call(&registry, "1", json!(5), &CapabilitySet::new()).is_ok());
+}

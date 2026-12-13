@@ -114,6 +114,8 @@ pub enum DescriptorError {
     },
     /// A schema nests deeper than [`MAX_SCHEMA_DEPTH`].
     SchemaTooDeep,
+    /// A local pointer could not be resolved or the bounded expansion was exhausted.
+    InvalidReference,
     /// A schema references something other than a local definition.
     ExternalReference {
         /// The rejected reference.
@@ -130,7 +132,8 @@ pub enum DescriptorError {
 /// and size conformance only: it is not a JSON Schema validator and says nothing
 /// about whether the schema is itself well formed.
 fn validate_schema(schema: &Value, max_bytes: usize, depth: usize) -> Result<(), DescriptorError> {
-    validate_schema_references(schema, depth)?;
+    let mut expansion_budget = MAX_SCHEMA_BYTES;
+    validate_schema_references(schema, schema, depth, &mut expansion_budget)?;
     let mut used = 0;
     measure(schema, max_bytes, &mut used)
 }
@@ -207,30 +210,61 @@ fn add_constant(used: &mut usize, amount: usize, max_bytes: usize) -> Result<(),
     Ok(())
 }
 
-/// Only same-document fragment references are allowed. Reject nested base
-/// changes too: resolving "#..." relative to another document is not local.
-fn validate_schema_references(schema: &Value, depth: usize) -> Result<(), DescriptorError> {
+/// Bounded, acyclic local JSON pointers only. The validator resolves references
+/// lazily, so reject missing targets and bound the expanded work here rather
+/// than discovering them after a handler runs. This is a reference policy,
+/// not a second implementation of JSON Schema. No base changes, indirect
+/// local anchors, dynamic references or dialect changes are permitted.
+fn validate_schema_references(
+    root: &Value,
+    schema: &Value,
+    depth: usize,
+    remaining: &mut usize,
+) -> Result<(), DescriptorError> {
     if depth > MAX_SCHEMA_DEPTH {
         return Err(DescriptorError::SchemaTooDeep);
     }
+    *remaining = remaining
+        .checked_sub(1)
+        .ok_or(DescriptorError::InvalidReference)?;
     let child_depth = depth.checked_add(1).ok_or(DescriptorError::SchemaTooDeep)?;
     match schema {
         Value::Object(map) => {
-            for (k, v) in map {
-                if matches!(k.as_str(), "$ref" | "$dynamicRef" | "$recursiveRef" | "$id") {
-                    let s = v.as_str().ok_or(DescriptorError::InvalidSchema)?;
-                    if !s.starts_with('#') {
-                        return Err(DescriptorError::ExternalReference {
-                            reference: s.to_owned(),
-                        });
+            for (key, value) in map {
+                match key.as_str() {
+                    "$schema"
+                        if value.as_str()
+                            != Some("https://json-schema.org/draft/2020-12/schema") =>
+                    {
+                        return Err(DescriptorError::InvalidSchema)
                     }
+                    "$ref" | "$dynamicRef" | "$recursiveRef" | "$id" => {
+                        let reference = value.as_str().ok_or(DescriptorError::InvalidSchema)?;
+                        let Some(pointer) = reference.strip_prefix('#') else {
+                            return Err(DescriptorError::ExternalReference {
+                                reference: reference.to_owned(),
+                            });
+                        };
+                        if key != "$ref" || !pointer.starts_with('/') || pointer.contains('%') {
+                            return Err(DescriptorError::InvalidReference);
+                        }
+                        *remaining = remaining
+                            .checked_sub(pointer.len())
+                            .ok_or(DescriptorError::InvalidReference)?;
+                        let target = root
+                            .pointer(pointer)
+                            .filter(|s| s.is_object() || s.is_boolean())
+                            .ok_or(DescriptorError::InvalidReference)?;
+                        validate_schema_references(root, target, child_depth, remaining)?;
+                    }
+                    _ => {}
                 }
-                validate_schema_references(v, child_depth)?;
+                validate_schema_references(root, value, child_depth, remaining)?;
             }
         }
-        Value::Array(a) => {
-            for v in a {
-                validate_schema_references(v, child_depth)?;
+        Value::Array(items) => {
+            for item in items {
+                validate_schema_references(root, item, child_depth, remaining)?;
             }
         }
         _ => {}
