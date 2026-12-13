@@ -8,8 +8,10 @@ version.workspace = true
 
 [dependencies]
 raep-types = { path = "../raep-types" }
-serde_json.workspace = true
 thiserror.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
