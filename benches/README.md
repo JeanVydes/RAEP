@@ -14,7 +14,7 @@ Use the second for the full suite or the last for a filtered run. Add
 Record the exact commit, dirty state, lockfile hash, Rust version, CPU, OS,
 power policy, load, features, Cargo profile and command alongside the Criterion
 output. Run timing jobs alone. Criterion stores its estimates under the Cargo
-target directory. No timings are embedded here.
+target directory. See the [published RAEP 2.0 baseline](../docs/implementation/benchmarks.md).
 
 The default profile uses ten samples, 250 ms warmup and a two-second measurement
 target per case. Criterion may extend short runs. Tokio uses four worker threads
