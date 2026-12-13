@@ -17,84 +17,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-fn now() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis(),
-    )
-    .unwrap()
-}
-struct Peer {
-    server: ProtocolServer,
-    connection: ConnectionContext,
-    grants: MemoryAuthorizer,
-}
-impl Peer {
-    async fn send(&self, request: Request) -> Response {
-        let id = FrameId::generate();
-        let frame = Envelope::new(id.clone(), now(), (), request);
-        let response = self
-            .server
-            .dispatch(&self.connection, frame, &self.grants, now())
-            .await;
-        assert_eq!(response.header.metadata.request, id);
-        response.message
-    }
-    fn grant(&mut self, scope: StandardScope, resource: ResourceRef) {
-        self.grants.grant(
-            self.connection.principal().clone(),
-            ScopeCheck {
-                scope: Scope::Standard(scope),
-                resource,
-                operation: None,
-            },
-        );
-    }
-    async fn attach(host: &ReferenceRuntime, registry: OperationRegistry) -> (Self, Attachment) {
-        let mut config = ServerConfig::default();
-        config.admission.observation_tasks = std::num::NonZeroUsize::MIN;
-        config.admission.effect_tasks = std::num::NonZeroUsize::MIN;
-        let server = ProtocolServer::with_runtime(config, host.bind_operations(registry)).unwrap();
-        let principal = Principal {
-            subject: SubjectId::new("alice").unwrap(),
-            tenant: None,
-        };
-        let (connection, _) = server
-            .negotiate(
-                Authentication {
-                    principal,
-                    expires_at_millis: None,
-                },
-                Negotiate {
-                    client: ClientId::generate(),
-                    capabilities: vec![],
-                },
-                now(),
-            )
-            .unwrap();
-        let mut peer = Self {
-            server,
-            connection,
-            grants: MemoryAuthorizer::default(),
-        };
-        let agent = AgentId::new("demo").unwrap();
-        peer.grant(StandardScope::Control, ResourceRef::Agent(agent.clone()));
-        let response = peer
-            .send(Request::Attach(AttachRequest {
-                target: SessionTarget::Create(agent),
-                access: AttachAccess::AcquireController,
-                after: None,
-                invocation: InvocationId::generate(),
-            }))
-            .await;
-        let Response::Attached(binding) = response else {
-            panic!("attachment rejected: {response:?}")
-        };
-        (peer, binding)
-    }
-}
+#[path = "runtime_receipts/peer.rs"]
+mod peer;
+use peer::{now, Peer};
 
 // A deliberately non-idempotent host. One request rejects with no effect;
 // a second returns a contradictory output after the effect. Neither duplicates.

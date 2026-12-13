@@ -1,5 +1,5 @@
 //! Exact contract registration and the only dynamic handler boundary.
-use jsonschema::{Draft, JSONSchema, SchemaResolver, SchemaResolverError};
+use jsonschema::JSONSchema;
 use raep_ports::{BoxFuture, InvocationContext, OperationHandler, RuntimeError};
 use raep_types::{
     CapabilitySet, InvocationMode, InvocationOutcome, InvokeRequest, OperationContractId,
@@ -8,7 +8,7 @@ use raep_types::{
 use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 /// Registration and dispatch errors classified by the point of possible effect.
@@ -44,24 +44,8 @@ pub enum OperationError {
     Runtime(#[from] RuntimeError),
 }
 
-// Cargo feature unification can re-enable default resolvers. Refuse all
-// external loads even when another consumer enables HTTP or file resolution.
-struct NoExternalReferences;
-impl SchemaResolver for NoExternalReferences {
-    fn resolve(&self, _: &Value, _: &url::Url, _: &str) -> Result<Arc<Value>, SchemaResolverError> {
-        Err(SchemaResolverError::msg(
-            "external references are forbidden",
-        ))
-    }
-}
-
-fn compile(schema: &Value) -> Result<JSONSchema, OperationError> {
-    JSONSchema::options()
-        .with_draft(Draft::Draft202012)
-        .with_resolver(NoExternalReferences)
-        .compile(schema)
-        .map_err(|_| OperationError::InvalidSchema)
-}
+mod validation;
+use validation::{bounded, compile};
 
 type DispatchResult = Result<InvocationOutcome<Value>, OperationError>;
 trait Erased: Send + Sync {
@@ -283,22 +267,6 @@ impl OperationRegistry {
         }
         Ok(outcome)
     }
-}
-
-// Count encoded bytes without allocating a duplicate payload. Refuse nesting
-// beyond the deserializer's own safe depth, including host-generated outputs.
-fn bounded(value: &Value, limit: usize) -> bool {
-    fn shallow(value: &Value, remaining: u8) -> bool {
-        let Some(child_depth) = remaining.checked_sub(1) else {
-            return false;
-        };
-        match value {
-            Value::Array(items) => items.iter().all(|v| shallow(v, child_depth)),
-            Value::Object(items) => items.values().all(|v| shallow(v, child_depth)),
-            _ => true,
-        }
-    }
-    shallow(value, 128) && crate::encoded_size(value, limit).is_some()
 }
 
 #[cfg(test)]

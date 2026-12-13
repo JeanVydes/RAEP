@@ -8,6 +8,7 @@ use raep_types::{
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 fn descriptor(version: &str) -> OperationDescriptor {
     OperationDescriptor {
