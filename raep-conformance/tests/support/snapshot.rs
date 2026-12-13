@@ -1,5 +1,7 @@
 //! Single-transaction snapshot mutations. A rejected change is never persisted.
 use super::*;
+mod recovery;
+const MAX_OPERATIONS: usize = 4096;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Snapshot {
@@ -23,6 +25,7 @@ impl Snapshot {
 pub(super) struct Session {
     stream: StreamId,
     entries: Vec<JournalEntry>,
+    interactions: raep_ports::InteractionLedger,
     operations: Vec<Operation>,
     executions: BTreeMap<ExecutionId, PendingExecution>,
 }
@@ -31,6 +34,7 @@ impl Default for Session {
         Self {
             stream: StreamId::generate(),
             entries: vec![],
+            interactions: raep_ports::InteractionLedger::default(),
             operations: vec![],
             executions: BTreeMap::new(),
         }
@@ -43,6 +47,7 @@ struct Operation {
     state: Status,
     input: Option<(raep_types::Message, raep_types::CapabilitySet)>,
     contract: Option<raep_types::OperationContractId>,
+    interaction: Option<raep_types::InteractionId>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 enum Status {
@@ -95,6 +100,8 @@ impl Session {
                 return Err(integrity("execution not pending"));
             }
         }
+        self.interactions
+            .observe(&entry.envelope.message, MAX_OPERATIONS)?;
         self.entries.push(entry);
         Ok(())
     }
@@ -116,7 +123,9 @@ impl Session {
             }
             return Ok(match &record.state {
                 Status::InFlight => DurableAdmission::InFlight,
-                Status::Indeterminate if r.retry_with_stable_key => {
+                Status::Indeterminate
+                    if r.retry_with_stable_key && record.interaction.is_none() =>
+                {
                     record.state = Status::InFlight;
                     DurableAdmission::Reserved
                 }
@@ -126,15 +135,31 @@ impl Session {
                 },
             });
         }
-        if self.operations.len() >= 4096 {
-            return Err(DurableStorageError::Capacity { max: 4096 });
+        if self.operations.len() >= MAX_OPERATIONS {
+            return Err(DurableStorageError::Capacity {
+                max: MAX_OPERATIONS,
+            });
         }
-        let (input, contract) = match &r.intent {
-            OperationIntent::Submission { input, negotiated } => {
-                (Some((input.as_ref().clone(), negotiated.clone())), None)
+        let (input, contract, interaction) = match &r.intent {
+            OperationIntent::RespondInteraction {
+                interaction,
+                answer,
+            } => {
+                if let Err(reason) =
+                    self.interactions
+                        .claim(&r.key, interaction, answer, r.now_millis)
+                {
+                    return Ok(DurableAdmission::InteractionDenied(reason));
+                }
+                (None, None, Some(interaction.clone()))
             }
-            OperationIntent::Command => (None, None),
-            OperationIntent::Invocation { contract } => (None, Some(contract.clone())),
+            OperationIntent::Submission { input, negotiated } => (
+                Some((input.as_ref().clone(), negotiated.clone())),
+                None,
+                None,
+            ),
+            OperationIntent::Command => (None, None, None),
+            OperationIntent::Invocation { contract } => (None, Some(contract.clone()), None),
         };
         self.operations.push(Operation {
             key: r.key.clone(),
@@ -142,6 +167,7 @@ impl Session {
             state: Status::InFlight,
             input,
             contract,
+            interaction,
         });
         Ok(DurableAdmission::Reserved)
     }
@@ -175,6 +201,13 @@ impl Session {
         outcome: &Response,
         recorded_at: i64,
     ) -> Result<(), DurableStorageError> {
+        match self.operation(key, fingerprint)?.interaction.clone() {
+            Some(id) => self.interactions.settle(key, &id, outcome)?,
+            None if matches!(outcome, Response::InteractionReceived(_)) => {
+                return Err(integrity("no matching interaction claim"))
+            }
+            None => {}
+        }
         let operation = self.operation(key, fingerprint)?;
         if matches!(outcome, Response::Accepted(_)) && operation.input.is_none() {
             return Err(integrity("no submitted input"));
@@ -216,70 +249,5 @@ impl Session {
             }
         }
         Ok(())
-    }
-    pub fn pending(&self, max: usize) -> Result<PendingWork, DurableStorageError> {
-        if self.executions.len() > max {
-            return Err(DurableStorageError::RecoveryLimit { max });
-        }
-        let mut submissions = vec![];
-        for op in &self.operations {
-            if let Some((input, negotiated)) = &op.input {
-                if submissions.len() >= max {
-                    return Err(DurableStorageError::RecoveryLimit { max });
-                }
-                submissions.push(PendingSubmission {
-                    key: op.key.clone(),
-                    fingerprint: op.fingerprint.clone(),
-                    input: input.clone(),
-                    negotiated: negotiated.clone(),
-                });
-            }
-        }
-        Ok(PendingWork {
-            executions: self.executions.values().cloned().collect(),
-            submissions,
-        })
-    }
-    pub fn recover(
-        &mut self,
-        max_entries: usize,
-        max_bytes: usize,
-        max_operations: usize,
-    ) -> Result<JournalRecovery, DurableStorageError> {
-        if [max_entries, max_bytes, max_operations].contains(&0) {
-            return Err(DurableStorageError::RecoveryLimit { max: 0 });
-        }
-        if self.operations.len() > max_operations {
-            return Err(DurableStorageError::RecoveryLimit {
-                max: max_operations,
-            });
-        }
-        let pending = self.pending(max_operations)?;
-        let mut entries = vec![];
-        let mut remaining = max_bytes;
-        for entry in self.entries.iter().rev().take(max_entries) {
-            let size = serde_json::to_vec(&entry.envelope).map_err(backend)?.len();
-            let Some(left) = remaining.checked_sub(size) else {
-                if entries.is_empty() {
-                    return Err(DurableStorageError::RecoveryLimit { max: max_bytes });
-                }
-                break;
-            };
-            remaining = left;
-            entries.push(entry.clone());
-        }
-        entries.reverse();
-        for op in &mut self.operations {
-            if matches!(op.state, Status::InFlight) {
-                op.state = Status::Indeterminate
-            }
-        }
-        Ok(JournalRecovery {
-            stream: self.stream.clone(),
-            high_water: self.high_water(),
-            entries,
-            pending_executions: pending.executions,
-            pending_submissions: pending.submissions,
-        })
     }
 }
