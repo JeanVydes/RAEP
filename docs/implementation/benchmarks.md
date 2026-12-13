@@ -86,5 +86,42 @@ from the same timed work unit and estimate.
 - Fanout and the bounded slow-reader correctness test are different: CI also
   exercises a slow reader receiving 5,000 ordered observations without loss.
   These 37 measurements do not quantify stalled-reader tail latency or peak
-  memory. See the separate supplemental measurements when comparing those
-  boundaries.
+  memory. The six supplemental measurements below isolate framing, assembly
+  and confirmation pressure; they do not establish a socket tail-latency SLA.
+
+## Closing supplement: assembly, framing and confirmation pressure
+
+Six new workloads only, measured on [`626895d`](https://github.com/JeanVydes/RAEP/commit/626895d85fd07a35c16c856500e3ec820f7a773a)
+with the same toolchain and Criterion settings. See the
+[raw samples and estimates](benchmarks-supplement-626895d.json).
+
+```sh
+cargo bench --locked -p raep-benches --bench delivery -- 'v2/supplement' --test
+cargo bench --locked -p raep-benches --bench delivery -- 'v2/supplement' --noplot --save-baseline raep-product-supplement-626895d
+```
+
+Command start/end loads (1/5/15 min): [63.26, 81.55, 59.17] /
+[28.32, 67.81, 55.95]. Treat these as measurements under
+load, not a comparison baseline. The 37 earlier cases were not rerun.
+
+| Workload | Estimate | 95% CI | Sample median | Sample p95 | Throughput |
+| --- | ---: | --- | ---: | ---: | ---: |
+| `assembly/utf8_1024_deltas` | 57.970 µs | 50.215 µs – 66.896 µs | 54.256 µs | 74.701 µs | 269.57 MiB/s |
+| `assembly/utf8_16_deltas` | 1.809 µs | 1.703 µs – 1.896 µs | 1.723 µs | 1.916 µs | 8,638.69 MiB/s |
+| `backpressure/window_1` | 473.411 µs | 416.821 µs – 536.829 µs | 473.659 µs | 718.421 µs | 2,163,024 work units/s |
+| `backpressure/window_64` | 465.963 µs | 451.111 µs – 485.783 µs | 469.353 µs | 503.190 µs | 2,197,601 work units/s |
+| `framing/sse_record_roundtrip` | 3.824 µs | 3.472 µs – 4.080 µs | 3.689 µs | 4.220 µs | 261,483 work units/s |
+| `framing/ws_text_roundtrip` | 4.268 µs | 3.890 µs – 4.751 µs | 4.056 µs | 4.800 µs | 234,279 work units/s |
+
+- Assembly applies the public `MessageAssembler` to prepared `Processed`
+  events. Both cases assemble 16,386 UTF-8 bytes; only the number of deltas
+  changes. Socket I/O, correlation, application rendering and ACK are not
+  timed here.
+- Confirmation pressure fills a window of 1 or 64 entries with 1,024 events
+  per iteration. The workload verifies refusal at capacity, one confirmation,
+  and successful retry at the same sequence. It measures bounded local
+  consumer bookkeeping, not time a network reader waits or network bandwidth.
+- Framing is one equal-payload WS text or SSE record codec round trip,
+  excluding WebSocket binary headers, HTTP chunking, sockets, TLS and the host.
+  The executable carrier tests cover slow readers, reconnect, explicit replay
+  rejection, the bounded HTTP response slot and no repeated effect.
