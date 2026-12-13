@@ -175,14 +175,10 @@ fn apply_observation(state: &mut State, entry: &JournalEntry) -> Result<(), Dura
             "observation changed its invocation".into(),
         ));
     }
-    if let Some(cursor) = &entry.cursor {
-        if pending.cursor.as_ref() == Some(cursor) {
-            return Err(DurableStorageError::Integrity(
-                "repeated host cursor".into(),
-            ));
-        }
-        pending.cursor = Some(cursor.clone());
-    }
+    let cursor = entry.cursor.as_ref().ok_or_else(|| {
+        DurableStorageError::Integrity("host observation lacks a checkpoint".into())
+    })?;
+    pending.advance(&entry.envelope.message, cursor)?;
     if entry.envelope.message.is_terminal() {
         if let Some(index) = state.pending_executions.get_mut(session) {
             index.remove(execution);
@@ -241,8 +237,19 @@ fn settle(
     };
     let contract = record.contract.clone();
     if let Some(execution) = accepted {
+        let mut pending = PendingExecution {
+            execution_id: execution.clone(),
+            key: key.clone(),
+            contract,
+            cursor: None,
+            output_cursor: None,
+        };
         if let Some(event) = entry {
             event.validate_submission(key, outcome)?;
+            let cursor = event.cursor.as_ref().ok_or_else(|| {
+                DurableStorageError::Integrity("missing initial host checkpoint".into())
+            })?;
+            pending.advance(&event.envelope.message, cursor)?;
         }
         let index = state
             .pending_executions
@@ -254,15 +261,7 @@ fn settle(
             ));
         }
         if !entry.is_some_and(|event| event.envelope.message.is_terminal()) {
-            index.insert(
-                execution.clone(),
-                PendingExecution {
-                    execution_id: execution.clone(),
-                    key: key.clone(),
-                    contract,
-                    cursor: entry.and_then(|event| event.cursor.clone()),
-                },
-            );
+            index.insert(execution.clone(), pending);
         }
     } else if let Some(event) = entry {
         apply_observation(state, event)?;

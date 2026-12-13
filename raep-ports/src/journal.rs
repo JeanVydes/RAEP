@@ -43,7 +43,7 @@ impl JournalEntry {
     }
     /// A host checkpoint belongs to an execution observation, not a receipt.
     pub fn validate(&self) -> Result<(), DurableStorageError> {
-        if self.cursor.is_some() && self.envelope.message.execution().is_none() {
+        if self.cursor.is_some() != self.envelope.message.execution().is_some() {
             return Err(DurableStorageError::Integrity(
                 "unbound execution journal entry".into(),
             ));
@@ -97,6 +97,58 @@ pub struct PendingExecution {
     pub key: OperationKey,
     /// Exact host position to resume after; absent before the first observation.
     pub cursor: Option<ObservationCursor>,
+    /// Checkpoint of the one validated operation output. Kept even after
+    /// later observations advance the cursor or evict the result from replay.
+    pub output_cursor: Option<ObservationCursor>,
+}
+impl PendingExecution {
+    /// Advances the host checkpoint and eventual-result evidence together.
+    /// Validate the output payload against the registered schema before
+    /// calling this method. The journal stores the resulting projection in the
+    /// same transaction as the event, or removes it on a terminal event.
+    /// A volatile dispatcher uses a staged copy until publication succeeds.
+    ///
+    /// # Errors
+    /// Returns integrity errors without mutation on wrong execution, duplicate
+    /// cursor, mismatched or repeated result, or success lacking a result.
+    pub fn advance(
+        &mut self,
+        event: &Event,
+        cursor: &ObservationCursor,
+    ) -> Result<(), DurableStorageError> {
+        use raep_types::{ExecutionObservation, ExecutionOutcome};
+        let invalid = |reason: &str| DurableStorageError::Integrity(reason.to_owned());
+        if event.execution() != Some(&self.execution_id) {
+            return Err(invalid("observation changed execution"));
+        }
+        if self.cursor.as_ref() == Some(cursor) || self.output_cursor.as_ref() == Some(cursor) {
+            return Err(invalid("repeated host checkpoint"));
+        }
+        if self.output_cursor.is_some() && (self.contract.is_none() || self.cursor.is_none()) {
+            return Err(invalid("unbound output checkpoint"));
+        }
+        if let Event::OperationResult(result) = event {
+            if self.contract.as_ref() != Some(&result.value.contract)
+                || self.output_cursor.is_some()
+            {
+                return Err(invalid("unexpected operation result"));
+            }
+            self.output_cursor = Some(cursor.clone());
+        } else if let Event::Execution(phase) = event {
+            if let ExecutionObservation::Lifecycle(lifecycle) = &phase.observation {
+                if matches!(
+                    lifecycle.outcome(),
+                    Some(ExecutionOutcome::Completed { .. })
+                ) && self.contract.is_some()
+                    && self.output_cursor.is_none()
+                {
+                    return Err(invalid("operation completed without its result"));
+                }
+            }
+        }
+        self.cursor = Some(cursor.clone());
+        Ok(())
+    }
 }
 
 /// A prepared input whose runtime result needs reconciliation.
