@@ -8,132 +8,107 @@
 //! schema or process-wide synchronization strategy.
 
 use crate::BoxFuture;
+use crate::ObservationCursor;
 use raep_core::{Fingerprint, OperationKey};
-use raep_types::UserInput;
-use serde_json::Value;
+use raep_types::{
+    Envelope, Event, ExecutionId, InvocationOutcome, Message, OperationContractId, Response,
+    SessionId, StreamId,
+};
 use thiserror::Error;
 
-/// One sequenced event in its complete client-visible wire form.
-#[derive(Clone, Debug, PartialEq)]
+/// One retained event. Index the position from the envelope, never from an independent counter.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct JournalEntry {
-    /// Session the event belongs to.
-    pub session: String,
-    /// Session-local sequence.
-    pub sequence: u64,
-    /// Complete envelope that replay returns to clients.
-    pub envelope: Value,
-    /// Authenticated principal associated with accepted work, kept outside the
-    /// public event envelope for authorization during recovery.
-    pub operation_principal: Option<String>,
+    /// Complete event returned verbatim on replay.
+    pub envelope: Envelope<Event>,
+    /// Stable invocation, not a retransmission identity.
+    pub operation: Option<OperationKey>,
+    /// Exact host position consumed atomically with this event. Never sent as sequence.
+    pub cursor: Option<ObservationCursor>,
 }
 
 impl JournalEntry {
-    /// Validates the sequence and session identity carried by the event.
-    /// Every backend calls this before a journal mutation so an envelope can
-    /// never be stored under a different resource or sequence.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DurableStorageError::Integrity`] when the envelope disagrees
-    /// with the journal index fields.
+    /// Session whose fence protects this append.
+    pub fn session(&self) -> &SessionId {
+        &self.envelope.header.metadata.session
+    }
+    /// Persistent stream identity.
+    pub fn stream(&self) -> &StreamId {
+        &self.envelope.header.metadata.position.stream
+    }
+    /// Nonzero stream position.
+    pub fn sequence(&self) -> u64 {
+        self.envelope.header.metadata.position.sequence.get()
+    }
+    /// A host checkpoint belongs to an execution observation, not a receipt.
     pub fn validate(&self) -> Result<(), DurableStorageError> {
-        let envelope_session = self
-            .envelope
-            .get("session_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| DurableStorageError::Integrity("event has no session_id".to_owned()))?;
-        if envelope_session != self.session {
+        if self.cursor.is_some() && self.envelope.message.execution().is_none() {
             return Err(DurableStorageError::Integrity(
-                "event session_id differs from its journal resource".to_owned(),
-            ));
-        }
-        let envelope_sequence = self
-            .envelope
-            .get("seq")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| DurableStorageError::Integrity("event has no sequence".to_owned()))?;
-        if envelope_sequence != self.sequence {
-            return Err(DurableStorageError::Integrity(
-                "event seq differs from its journal sequence".to_owned(),
+                "unbound execution journal entry".into(),
             ));
         }
         Ok(())
     }
-
-    /// Validates correlation and principal binding for an operation event.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DurableStorageError::Integrity`] when the event does not
-    /// belong to the operation reservation.
+    /// The session fence must also match the reservation's session.
     pub fn validate_operation(&self, key: &OperationKey) -> Result<(), DurableStorageError> {
         self.validate()?;
-        let reference = self.envelope.get("ref").and_then(Value::as_str);
-        if self.session != key.resource()
-            || reference != Some(key.operation())
-            || self.operation_principal.as_deref() != Some(key.principal())
-        {
+        if self.operation.as_ref() != Some(key) {
             return Err(DurableStorageError::Integrity(
-                "operation event identity differs from its reservation".to_owned(),
+                "operation reservation mismatch".into(),
             ));
         }
         Ok(())
     }
-
-    /// Validates a runtime-accepted input against its prepared turn.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DurableStorageError::Integrity`] when the acceptance event
-    /// does not identify the reserved turn and an execution.
+    /// Only for an optional combined event + receipt transaction. A separate
+    /// receipt settlement does not require or synthesize an event.
     pub fn validate_submission(
         &self,
         key: &OperationKey,
-        turn_id: &str,
+        outcome: &Response,
     ) -> Result<(), DurableStorageError> {
         self.validate_operation(key)?;
-        let kind = self.envelope.get("type").and_then(Value::as_str);
-        let payload = self.envelope.get("payload");
-        let event_turn = payload
-            .and_then(|value| value.get("turn_id"))
-            .and_then(Value::as_str);
-        let execution = payload
-            .and_then(|value| value.get("execution_id"))
-            .and_then(Value::as_str);
-        if kind != Some("USER_INPUT_ACCEPTED")
-            || event_turn != Some(turn_id)
-            || execution.is_none_or(str::is_empty)
+        let execution = match outcome {
+            Response::Accepted(accepted) => Some(&accepted.execution),
+            Response::Invoked(InvocationOutcome::Started(execution)) => Some(execution),
+            _ => None,
+        };
+        if execution.is_none()
+            || self.cursor.is_none()
+            || self.envelope.message.execution() != execution
         {
             return Err(DurableStorageError::Integrity(
-                "accepted event differs from its prepared submission".to_owned(),
+                "accepted execution differs from receipt".into(),
             ));
         }
         Ok(())
     }
 }
 
-/// One accepted execution that has not reached a terminal observation.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+/// One accepted execution without a terminal observation.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PendingExecution {
-    /// Runtime execution identity.
-    pub execution_id: String,
-    /// Client turn identity.
-    pub turn_id: String,
-    /// Authenticated principal that submitted the turn.
-    pub principal: String,
+    /// Exact contract for a started operation; absent for a regular submission.
+    pub contract: Option<OperationContractId>,
+    /// Runtime-issued execution identity.
+    pub execution_id: ExecutionId,
+    /// Submission authority and stable invocation.
+    pub key: OperationKey,
+    /// Exact host position to resume after; absent before the first observation.
+    pub cursor: Option<ObservationCursor>,
 }
 
 /// A prepared input whose runtime result needs reconciliation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PendingSubmission {
     /// Stable identity of the admitted operation.
     pub key: OperationKey,
     /// Canonical fingerprint bound to the identity.
     pub fingerprint: Fingerprint,
-    /// Client turn correlated with the execution.
-    pub turn_id: String,
     /// Exact input stored before the runtime call.
-    pub input: UserInput,
+    pub input: Message,
 }
 
 /// One consistent view of outstanding session work.
@@ -148,6 +123,8 @@ pub struct PendingWork {
 /// Runtime-independent intent atomically admitted before execution.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OperationReservation {
+    /// Authorized owning session; not part of the semantic invocation key.
+    pub session: SessionId,
     /// Stable operation identity.
     pub key: OperationKey,
     /// Canonical request fingerprint.
@@ -170,21 +147,26 @@ pub struct OperationReservation {
 /// Typed recovery information associated with an admitted operation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OperationIntent {
+    /// Retain the exact contract for validation of long-running outputs.
+    Invocation {
+        /// Versioned registered operation identity.
+        contract: OperationContractId,
+    },
     /// The operation has no runtime input that RAEP must reconcile.
     Command,
     /// A user input that must be retried against the runtime using the same
     /// stable key after an ambiguous process failure.
     Submission {
-        /// Client turn correlated with the operation.
-        turn_id: String,
         /// Bounded input that the runtime will receive.
-        input: Box<UserInput>,
+        input: Box<Message>,
     },
 }
 
 /// A bounded snapshot used to restore one session before serving a client.
 #[derive(Clone, Debug, PartialEq)]
 pub struct JournalRecovery {
+    /// Allocated once under the fence, preserved through retention and restart.
+    pub stream: StreamId,
     /// Durable sequence high-water mark, including evicted events.
     pub high_water: u64,
     /// Retained events, oldest first, within the caller's item and byte bounds.
@@ -205,7 +187,7 @@ pub enum DurableAdmission {
     /// A terminal outcome is available for replay.
     Replayed {
         /// Original operation outcome.
-        outcome: Value,
+        outcome: Response,
     },
     /// The operation may have taken effect and requires reconciliation.
     Indeterminate,
@@ -214,7 +196,8 @@ pub enum DurableAdmission {
 }
 
 /// Fenced ownership of one session's durable writes.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OwnershipLease {
     /// Resource held.
     pub resource: String,
@@ -275,15 +258,16 @@ pub enum DurableStorageError {
 ///
 /// Atomicity requirements:
 ///
-/// - `reserve_submission` stores the operation identity and full bounded input
+/// - `reserve_operation` stores the operation identity and full bounded input
 ///   in the same durable mutation, before any runtime side effect.
 /// - `append` advances the high-water mark and updates the pending-execution
 ///   index atomically with each event.
 /// - `append_and_settle_operation` appends one sequenced event, updates the
 ///   pending-execution index, removes a prepared submission when one exists,
-///   and settles the correlated operation outcome atomically. For
-///   `USER_INPUT_ACCEPTED`, the event's execution identity becomes pending in
-///   that same mutation.
+///   and settles the correlated outcome atomically. A host event can be
+///   combined with acceptance only when it has an exact observation cursor.
+/// - A standalone accepted or started receipt creates pending work without
+///   publishing anything. Observation append never creates a new execution.
 /// - Terminal operation outcomes remain replayable for the caller-supplied
 ///   retention interval measured from `recorded_at_millis`; admission may
 ///   forget them only after expiry. In-flight and indeterminate operations
@@ -346,14 +330,14 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
     ) -> BoxFuture<'a, Result<(), DurableStorageError>>;
 
     /// Atomically appends an operation-correlated event and settles its
-    /// retained outcome. `USER_INPUT_ACCEPTED` also adds the execution to the
-    /// pending index; terminal execution observations remove it.
+    /// retained outcome when both are actually available together. Pending
+    /// work and the observation cursor are updated in the same transaction.
     fn append_and_settle_operation<'a>(
         &'a self,
         entry: JournalEntry,
         key: &'a OperationKey,
         fingerprint: &'a Fingerprint,
-        outcome: &'a Value,
+        outcome: &'a Response,
         recorded_at_millis: i64,
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>>;
@@ -367,12 +351,17 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<DurableAdmission, DurableStorageError>>;
 
-    /// Persists a successful or rejected operation outcome.
+    /// Persists a successful or rejected operation outcome. An Accepted
+    /// response moves the prepared input to pending execution in this same
+    /// transaction, without manufacturing a host observation. A later append
+    /// advances the opaque host cursor or removes the pending execution.
+    /// Never overwrite a terminal receipt or change its owning session.
     fn settle_operation<'a>(
         &'a self,
+        session: &'a SessionId,
         key: &'a OperationKey,
         fingerprint: &'a Fingerprint,
-        outcome: &'a Value,
+        outcome: &'a Response,
         recorded_at_millis: i64,
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>>;
@@ -380,6 +369,7 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
     /// Marks an admitted operation indeterminate without making it retryable.
     fn mark_operation_indeterminate<'a>(
         &'a self,
+        session: &'a SessionId,
         key: &'a OperationKey,
         fingerprint: &'a Fingerprint,
         fencing_token: u64,

@@ -9,8 +9,9 @@
 //! transition that runs without a registry reference.
 
 use crate::DeliveryError;
+use raep_types::{InvocationId, Principal, ResourceRef};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use std::fmt;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -21,100 +22,47 @@ use std::sync::Arc;
 /// and the caller-supplied operation identifier. Two principals can never
 /// share an entry, and the same identifier on another resource is a different
 /// operation.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OperationKey {
-    principal: String,
-    resource: String,
-    operation: String,
+    principal: Principal,
+    resource: ResourceRef,
+    invocation: InvocationId,
 }
-
 impl OperationKey {
-    /// Creates a bounded operation identity.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DeliveryError::InvalidCapacity`] when a component is empty
-    /// or longer than 128 characters.
-    pub fn new(
-        principal: impl Into<String>,
-        resource: impl Into<String>,
-        operation: impl Into<String>,
-    ) -> Result<Self, DeliveryError> {
-        let bounded = |value: String| (1..=128).contains(&value.chars().count());
-        let principal = principal.into();
-        let resource = resource.into();
-        let operation = operation.into();
-        if !bounded(principal.clone()) || !bounded(resource.clone()) || !bounded(operation.clone())
-        {
-            return Err(DeliveryError::InvalidCapacity);
-        }
-        Ok(Self {
+    /// Binds an invocation to an authenticated principal and authorized resource.
+    pub fn new(principal: Principal, resource: ResourceRef, invocation: InvocationId) -> Self {
+        Self {
             principal,
             resource,
-            operation,
-        })
+            invocation,
+        }
     }
-
-    /// Returns the authenticated principal.
-    pub fn principal(&self) -> &str {
+    /// Structural subject and tenant; never flattened to delimited text.
+    pub fn principal(&self) -> &Principal {
         &self.principal
     }
-
-    /// Returns the target resource.
-    pub fn resource(&self) -> &str {
+    /// Resource on which the invocation acts.
+    pub fn resource(&self) -> &ResourceRef {
         &self.resource
     }
-
-    /// Returns the caller-supplied operation identifier.
-    pub fn operation(&self) -> &str {
-        &self.operation
+    /// Stable invocation reused across request retries.
+    pub fn invocation(&self) -> &InvocationId {
+        &self.invocation
     }
 }
 
-impl fmt::Display for OperationKey {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{}/{}#{}",
-            self.principal, self.resource, self.operation
-        )
-    }
-}
-
-/// A bounded canonical fingerprint of a request's semantic content.
-///
-/// The fingerprint is computed by the layer that owns the request's canonical
-/// form. RAEP defines its *scope*: everything that changes the effect of the
-/// operation, and nothing that legitimately varies on retry (transport
-/// timestamp, envelope id, extension metadata that no operation reads).
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct Fingerprint(String);
-
+/// Fixed-width digest of canonical protocol semantics, not a transport identifier.
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Fingerprint([u8; 32]);
 impl Fingerprint {
-    /// Largest accepted fingerprint, in characters.
-    pub const MAX_LEN: usize = 128;
-
-    /// Validates a caller-computed fingerprint.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DeliveryError::InvalidCapacity`] when it is empty, too long,
-    /// or contains a character outside `[A-Za-z0-9._:-]`.
-    pub fn new(value: impl Into<String>) -> Result<Self, DeliveryError> {
-        let value = value.into();
-        if value.is_empty()
-            || value.chars().count() > Self::MAX_LEN
-            || !value
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
-        {
-            return Err(DeliveryError::InvalidCapacity);
-        }
-        Ok(Self(value))
+    /// Preserves a canonical SHA-256 digest without text recoding.
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
     }
-
-    /// Returns the fingerprint text.
-    pub fn as_str(&self) -> &str {
+    /// Exact digest bytes for durable storage.
+    pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
@@ -301,8 +249,11 @@ impl<V> Entry<V> {
 /// ```
 /// use raep_core::{Admission, Fingerprint, IdempotencyRegistry, OperationKey};
 ///
-/// let key = OperationKey::new("user:1", "session:7", "op-1").unwrap();
-/// let fingerprint = Fingerprint::new("turn-9").unwrap();
+/// use raep_types::{Principal,ResourceRef,SessionId,InvocationId,SubjectId};
+/// let principal = Principal {subject: SubjectId::new("alice").unwrap(),tenant:None};
+/// let session = ResourceRef::Session(SessionId::new("s1").unwrap());
+/// let key = OperationKey::new(principal,session,InvocationId::new("op-1").unwrap());
+/// let fingerprint = Fingerprint::new([9;32]);
 /// let mut registry = IdempotencyRegistry::<u32>::new(8).unwrap();
 /// let Admission::Reserved(reservation) = registry.admit(&key, &fingerprint).unwrap() else {
 ///     panic!("first admission is a reservation");

@@ -8,7 +8,9 @@ use raep_ports::{
     JournalRecovery, OperationIntent, OperationReservation, OwnershipLease, PendingExecution,
     PendingSubmission,
 };
-use serde_json::Value;
+use raep_types::{
+    ExecutionId, InvocationOutcome, OperationContractId, Response, SessionId, StreamId,
+};
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
@@ -22,6 +24,8 @@ pub enum Durability {
 
 #[derive(Clone, Debug)]
 struct OperationRecord {
+    session: SessionId,
+    contract: Option<OperationContractId>,
     fingerprint: Fingerprint,
     state: OperationState,
     recorded_at_millis: Option<i64>,
@@ -31,14 +35,15 @@ struct OperationRecord {
 enum OperationState {
     InFlight,
     Indeterminate,
-    Terminal(Value),
+    Terminal(Box<Response>),
 }
 
 #[derive(Debug, Default)]
 struct State {
     entries: BTreeMap<String, Vec<JournalEntry>>,
     high_water: BTreeMap<String, u64>,
-    pending_executions: BTreeMap<String, BTreeMap<(String, String, String), PendingExecution>>,
+    streams: BTreeMap<String, StreamId>,
+    pending_executions: BTreeMap<String, BTreeMap<ExecutionId, PendingExecution>>,
     pending_submissions: BTreeMap<OperationKey, PendingSubmission>,
     operations: BTreeMap<OperationKey, OperationRecord>,
     leases: BTreeMap<String, OwnershipLease>,
@@ -108,56 +113,166 @@ fn ensure_fence(state: &State, resource: &str, token: u64) -> Result<(), Durable
     }
 }
 
-fn update_pending(state: &mut State, entry: &JournalEntry) {
-    let kind = entry.envelope.get("type").and_then(Value::as_str);
-    let execution = entry.envelope["payload"]["execution_id"]
-        .as_str()
-        .map(str::to_owned);
-    let turn = entry.envelope["payload"]["turn_id"]
-        .as_str()
-        .map(str::to_owned);
-    let (Some(kind), Some(execution), Some(turn)) = (kind, execution, turn) else {
-        return;
-    };
-    let principal = entry.operation_principal.clone().unwrap_or_default();
-    let index = state
-        .pending_executions
-        .entry(entry.session.clone())
-        .or_default();
-    match kind {
-        "USER_INPUT_ACCEPTED" => {
-            let pending = PendingExecution {
-                execution_id: execution.clone(),
-                turn_id: turn.clone(),
-                principal: principal.clone(),
-            };
-            index.insert((execution, turn, principal), pending);
-        }
-        "EXECUTION_OBSERVATION" if terminal_observation(&entry.envelope) => {
-            index.retain(|(exec, turn_id, _), _| exec != &execution || turn_id != &turn);
-        }
-        _ => {}
+fn check_append(
+    state: &State,
+    entry: &JournalEntry,
+    token: u64,
+) -> Result<(), DurableStorageError> {
+    entry.validate()?;
+    let session = entry.session().as_str();
+    ensure_fence(state, session, token)?;
+    if state
+        .streams
+        .get(session)
+        .is_some_and(|s| s != entry.stream())
+    {
+        return Err(DurableStorageError::Integrity("stream changed".into()));
     }
-    if index.is_empty() {
-        state.pending_executions.remove(&entry.session);
+    let expected = expected_sequence(state, session)?;
+    if entry.sequence() != expected {
+        return Err(DurableStorageError::NonContiguous {
+            sequence: entry.sequence(),
+            expected,
+        });
     }
-}
-
-fn terminal_observation(envelope: &Value) -> bool {
-    let observation = &envelope["payload"]["observation"];
-    observation["kind"].as_str() == Some("settled")
-        || (observation["kind"].as_str() == Some("lifecycle")
-            && observation["phase"].as_str() == Some("settled"))
+    Ok(())
 }
 
 fn append_validated(state: &mut State, entry: JournalEntry, max_entries: usize) {
-    update_pending(state, &entry);
-    let log = state.entries.entry(entry.session.clone()).or_default();
-    log.push(entry.clone());
-    if log.len() > max_entries {
-        log.drain(..log.len() - max_entries);
+    let session = entry.session().as_str().to_owned();
+    state
+        .streams
+        .entry(session.clone())
+        .or_insert_with(|| entry.stream().clone());
+    state.high_water.insert(session.clone(), entry.sequence());
+    let log = state.entries.entry(session).or_default();
+    log.push(entry);
+    if let Some(excess) = log.len().checked_sub(max_entries) {
+        log.drain(..excess);
     }
-    state.high_water.insert(entry.session, entry.sequence);
+}
+
+fn apply_observation(state: &mut State, entry: &JournalEntry) -> Result<(), DurableStorageError> {
+    let Some(execution) = entry.envelope.message.execution() else {
+        return Ok(());
+    };
+    let session = entry.session().as_str();
+    let Some(pending) = state
+        .pending_executions
+        .get_mut(session)
+        .and_then(|items| items.get_mut(execution))
+    else {
+        return Err(DurableStorageError::Integrity(
+            "execution has no pending receipt".into(),
+        ));
+    };
+    if entry
+        .operation
+        .as_ref()
+        .is_some_and(|key| key != &pending.key)
+    {
+        return Err(DurableStorageError::Integrity(
+            "observation changed its invocation".into(),
+        ));
+    }
+    if let Some(cursor) = &entry.cursor {
+        if pending.cursor.as_ref() == Some(cursor) {
+            return Err(DurableStorageError::Integrity(
+                "repeated host cursor".into(),
+            ));
+        }
+        pending.cursor = Some(cursor.clone());
+    }
+    if entry.envelope.message.is_terminal() {
+        if let Some(index) = state.pending_executions.get_mut(session) {
+            index.remove(execution);
+        }
+    }
+    Ok(())
+}
+
+fn validate_record<'a>(
+    state: &'a State,
+    session: &SessionId,
+    key: &OperationKey,
+    fingerprint: &Fingerprint,
+) -> Result<&'a OperationRecord, DurableStorageError> {
+    state
+        .operations
+        .get(key)
+        .filter(|record| {
+            &record.session == session
+                && &record.fingerprint == fingerprint
+                && !matches!(record.state, OperationState::Terminal(_))
+        })
+        .ok_or_else(|| {
+            DurableStorageError::Integrity("missing, settled or mismatched reservation".into())
+        })
+}
+
+fn settle(
+    state: &mut State,
+    session: &SessionId,
+    key: &OperationKey,
+    fingerprint: &Fingerprint,
+    outcome: &Response,
+    at: i64,
+    entry: Option<&JournalEntry>,
+) -> Result<(), DurableStorageError> {
+    let record = validate_record(state, session, key, fingerprint)?;
+    let prepared = state.pending_submissions.contains_key(key);
+    let accepted = match outcome {
+        Response::Accepted(accepted) if prepared => Some(&accepted.execution),
+        Response::Invoked(InvocationOutcome::Started(execution)) if record.contract.is_some() => {
+            Some(execution)
+        }
+        Response::Accepted(_) | Response::Invoked(InvocationOutcome::Started(_)) => {
+            return Err(DurableStorageError::Integrity(
+                "receipt has no matching intent".into(),
+            ))
+        }
+        Response::Rejected(_) => None,
+        _ if prepared => {
+            return Err(DurableStorageError::Integrity(
+                "submission requires execution or rejection".into(),
+            ))
+        }
+        _ => None,
+    };
+    let contract = record.contract.clone();
+    if let Some(execution) = accepted {
+        if let Some(event) = entry {
+            event.validate_submission(key, outcome)?;
+        }
+        let index = state
+            .pending_executions
+            .entry(session.as_str().to_owned())
+            .or_default();
+        if index.contains_key(execution) {
+            return Err(DurableStorageError::Integrity(
+                "execution identity reused".into(),
+            ));
+        }
+        if !entry.is_some_and(|event| event.envelope.message.is_terminal()) {
+            index.insert(
+                execution.clone(),
+                PendingExecution {
+                    execution_id: execution.clone(),
+                    key: key.clone(),
+                    contract,
+                    cursor: entry.and_then(|event| event.cursor.clone()),
+                },
+            );
+        }
+    } else if let Some(event) = entry {
+        apply_observation(state, event)?;
+    }
+    state.pending_submissions.remove(key);
+    if let Some(record) = state.operations.get_mut(key) {
+        record.state = OperationState::Terminal(Box::new(outcome.clone()));
+        record.recorded_at_millis = Some(at);
+    }
+    Ok(())
 }
 
 fn expected_sequence(state: &State, resource: &str) -> Result<u64, DurableStorageError> {
@@ -173,7 +288,7 @@ fn expected_sequence(state: &State, resource: &str) -> Result<u64, DurableStorag
 fn admission(record: &OperationRecord) -> DurableAdmission {
     if let OperationState::Terminal(outcome) = &record.state {
         DurableAdmission::Replayed {
-            outcome: outcome.clone(),
+            outcome: outcome.as_ref().clone(),
         }
     } else if matches!(record.state, OperationState::InFlight) {
         DurableAdmission::InFlight
@@ -197,8 +312,8 @@ fn expire_terminal_operations(
     let expired: Vec<_> = state
         .operations
         .iter()
-        .filter(|(key, record)| {
-            key.resource() == resource
+        .filter(|(_, record)| {
+            record.session.as_str() == resource
                 && matches!(record.state, OperationState::Terminal(_))
                 && record.recorded_at_millis.is_some_and(|time| time < cutoff)
         })
@@ -292,22 +407,17 @@ impl DurableSessionJournal for MemoryJournal {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             ensure_fence(&state, session, fencing_token)?;
-            for (key, record) in state
-                .operations
-                .iter_mut()
-                .filter(|(key, _)| key.resource() == session)
-            {
-                if matches!(record.state, OperationState::InFlight) {
-                    record.state = OperationState::Indeterminate;
-                }
-                let _ = key;
-            }
             let operation_count = state
                 .operations
-                .keys()
-                .filter(|key| key.resource() == session)
+                .values()
+                .filter(|r| r.session.as_str() == session)
                 .count();
-            if operation_count > max_operations {
+            if operation_count > max_operations
+                || state
+                    .pending_executions
+                    .get(session)
+                    .is_some_and(|i| i.len() > max_operations)
+            {
                 return Err(DurableStorageError::RecoveryLimit {
                     max: max_operations,
                 });
@@ -315,22 +425,40 @@ impl DurableSessionJournal for MemoryJournal {
             let high_water = state.high_water.get(session).copied().unwrap_or(0);
             let mut entries = Vec::new();
             let mut bytes = 0usize;
-            let mut selected = state.entries.get(session).map_or_else(Vec::new, |entries| {
+            let selected = state.entries.get(session).map_or_else(Vec::new, |entries| {
                 entries.iter().rev().take(max_entries).collect::<Vec<_>>()
             });
-            selected.reverse();
+
             for entry in selected {
                 let size = serde_json::to_vec(&entry.envelope)
                     .map_err(|error| DurableStorageError::Integrity(error.to_string()))?
                     .len();
-                if bytes.saturating_add(size) > max_bytes {
+                let total = bytes
+                    .checked_add(size)
+                    .ok_or(DurableStorageError::RecoveryLimit { max: max_bytes })?;
+                if total > max_bytes {
                     if entries.is_empty() {
                         return Err(DurableStorageError::RecoveryLimit { max: max_bytes });
                     }
                     break;
                 }
-                bytes += size;
+                bytes = total;
                 entries.push(entry.clone());
+            }
+            entries.reverse();
+            let stream = state
+                .streams
+                .entry(session.to_owned())
+                .or_insert_with(StreamId::generate)
+                .clone();
+            for record in state
+                .operations
+                .values_mut()
+                .filter(|r| r.session.as_str() == session)
+            {
+                if matches!(record.state, OperationState::InFlight) {
+                    record.state = OperationState::Indeterminate;
+                }
             }
             let pending_executions = state
                 .pending_executions
@@ -343,11 +471,17 @@ impl DurableSessionJournal for MemoryJournal {
             let pending_submissions = state
                 .pending_submissions
                 .values()
-                .filter(|item| item.key.resource() == session)
+                .filter(|item| {
+                    state
+                        .operations
+                        .get(&item.key)
+                        .is_some_and(|r| r.session.as_str() == session)
+                })
                 .take(max_operations)
                 .cloned()
                 .collect();
             Ok(JournalRecovery {
+                stream,
                 high_water,
                 entries,
                 pending_executions,
@@ -378,7 +512,12 @@ impl DurableSessionJournal for MemoryJournal {
             let submissions = state
                 .pending_submissions
                 .values()
-                .filter(|item| item.key.resource() == session)
+                .filter(|item| {
+                    state
+                        .operations
+                        .get(&item.key)
+                        .is_some_and(|r| r.session.as_str() == session)
+                })
                 .cloned()
                 .collect::<Vec<_>>();
             if executions.len() > max_operations || submissions.len() > max_operations {
@@ -399,19 +538,12 @@ impl DurableSessionJournal for MemoryJournal {
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
         Box::pin(async move {
-            entry.validate()?;
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            ensure_fence(&state, &entry.session, fencing_token)?;
-            let expected = expected_sequence(&state, &entry.session)?;
-            if entry.sequence != expected {
-                return Err(DurableStorageError::NonContiguous {
-                    sequence: entry.sequence,
-                    expected,
-                });
-            }
+            check_append(&state, &entry, fencing_token)?;
+            apply_observation(&mut state, &entry)?;
             append_validated(&mut state, entry, self.max_entries.get());
             Ok(())
         })
@@ -422,7 +554,7 @@ impl DurableSessionJournal for MemoryJournal {
         entry: JournalEntry,
         key: &'a OperationKey,
         fingerprint: &'a Fingerprint,
-        outcome: &'a Value,
+        outcome: &'a Response,
         recorded_at_millis: i64,
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
@@ -432,44 +564,16 @@ impl DurableSessionJournal for MemoryJournal {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            ensure_fence(&state, key.resource(), fencing_token)?;
-            let expected = expected_sequence(&state, &entry.session)?;
-            if entry.sequence != expected {
-                return Err(DurableStorageError::NonContiguous {
-                    sequence: entry.sequence,
-                    expected,
-                });
-            }
-            let record = state.operations.get(key).ok_or_else(|| {
-                DurableStorageError::Integrity("operation was not reserved".to_owned())
-            })?;
-            if &record.fingerprint != fingerprint {
-                return Err(DurableStorageError::Integrity(
-                    "operation fingerprint changed".to_owned(),
-                ));
-            }
-            if entry.envelope.get("type").and_then(Value::as_str) == Some("USER_INPUT_ACCEPTED") {
-                let pending = state.pending_submissions.get(key).ok_or_else(|| {
-                    DurableStorageError::Integrity(
-                        "accepted event has no prepared submission".to_owned(),
-                    )
-                })?;
-                if &pending.fingerprint != fingerprint {
-                    return Err(DurableStorageError::Integrity(
-                        "prepared submission fingerprint changed".to_owned(),
-                    ));
-                }
-                entry.validate_submission(key, &pending.turn_id)?;
-            }
-            state.pending_submissions.remove(key);
-            state.operations.insert(
-                key.clone(),
-                OperationRecord {
-                    fingerprint: fingerprint.clone(),
-                    state: OperationState::Terminal(outcome.clone()),
-                    recorded_at_millis: Some(recorded_at_millis),
-                },
-            );
+            check_append(&state, &entry, fencing_token)?;
+            settle(
+                &mut state,
+                entry.session(),
+                key,
+                fingerprint,
+                outcome,
+                recorded_at_millis,
+                Some(&entry),
+            )?;
             append_validated(&mut state, entry, self.max_entries.get());
             Ok(())
         })
@@ -487,15 +591,15 @@ impl DurableSessionJournal for MemoryJournal {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            ensure_fence(&state, key.resource(), fencing_token)?;
+            ensure_fence(&state, reservation.session.as_str(), fencing_token)?;
             expire_terminal_operations(
                 &mut state,
-                key.resource(),
+                reservation.session.as_str(),
                 reservation.now_millis,
                 reservation.retention_millis,
             )?;
             if let Some(record) = state.operations.get_mut(key) {
-                if &record.fingerprint != fingerprint {
+                if record.session != reservation.session || &record.fingerprint != fingerprint {
                     return Ok(DurableAdmission::Conflict);
                 }
                 if reservation.retry_with_stable_key
@@ -509,8 +613,8 @@ impl DurableSessionJournal for MemoryJournal {
             }
             let count = state
                 .operations
-                .keys()
-                .filter(|candidate| candidate.resource() == key.resource())
+                .values()
+                .filter(|record| record.session == reservation.session)
                 .count();
             if count >= self.max_operations.get() {
                 return Err(DurableStorageError::Capacity {
@@ -520,18 +624,22 @@ impl DurableSessionJournal for MemoryJournal {
             state.operations.insert(
                 key.clone(),
                 OperationRecord {
+                    session: reservation.session.clone(),
+                    contract: match &reservation.intent {
+                        OperationIntent::Invocation { contract } => Some(contract.clone()),
+                        OperationIntent::Command | OperationIntent::Submission { .. } => None,
+                    },
                     fingerprint: fingerprint.clone(),
                     state: OperationState::InFlight,
                     recorded_at_millis: None,
                 },
             );
-            if let OperationIntent::Submission { turn_id, input } = &reservation.intent {
+            if let OperationIntent::Submission { input } = &reservation.intent {
                 state.pending_submissions.insert(
                     key.clone(),
                     PendingSubmission {
                         key: key.clone(),
                         fingerprint: fingerprint.clone(),
-                        turn_id: turn_id.clone(),
                         input: input.as_ref().clone(),
                     },
                 );
@@ -542,9 +650,10 @@ impl DurableSessionJournal for MemoryJournal {
 
     fn settle_operation<'a>(
         &'a self,
+        session: &'a SessionId,
         key: &'a OperationKey,
         fingerprint: &'a Fingerprint,
-        outcome: &'a Value,
+        outcome: &'a Response,
         recorded_at_millis: i64,
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
@@ -553,30 +662,23 @@ impl DurableSessionJournal for MemoryJournal {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            ensure_fence(&state, key.resource(), fencing_token)?;
-            let record = state.operations.get(key).ok_or_else(|| {
-                DurableStorageError::Integrity("operation was not reserved".to_owned())
-            })?;
-            if &record.fingerprint != fingerprint {
-                return Err(DurableStorageError::Integrity(
-                    "operation fingerprint changed".to_owned(),
-                ));
-            }
-            state.operations.insert(
-                key.clone(),
-                OperationRecord {
-                    fingerprint: fingerprint.clone(),
-                    state: OperationState::Terminal(outcome.clone()),
-                    recorded_at_millis: Some(recorded_at_millis),
-                },
-            );
-            state.pending_submissions.remove(key);
+            ensure_fence(&state, session.as_str(), fencing_token)?;
+            settle(
+                &mut state,
+                session,
+                key,
+                fingerprint,
+                outcome,
+                recorded_at_millis,
+                None,
+            )?;
             Ok(())
         })
     }
 
     fn mark_operation_indeterminate<'a>(
         &'a self,
+        session: &'a SessionId,
         key: &'a OperationKey,
         fingerprint: &'a Fingerprint,
         fencing_token: u64,
@@ -586,23 +688,12 @@ impl DurableSessionJournal for MemoryJournal {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            ensure_fence(&state, key.resource(), fencing_token)?;
-            let record = state.operations.get(key).ok_or_else(|| {
-                DurableStorageError::Integrity("operation was not reserved".to_owned())
-            })?;
-            if &record.fingerprint != fingerprint {
-                return Err(DurableStorageError::Integrity(
-                    "operation fingerprint changed".to_owned(),
-                ));
+            ensure_fence(&state, session.as_str(), fencing_token)?;
+            validate_record(&state, session, key, fingerprint)?;
+            if let Some(record) = state.operations.get_mut(key) {
+                record.state = OperationState::Indeterminate;
+                record.recorded_at_millis = None;
             }
-            state.operations.insert(
-                key.clone(),
-                OperationRecord {
-                    fingerprint: fingerprint.clone(),
-                    state: OperationState::Indeterminate,
-                    recorded_at_millis: None,
-                },
-            );
             Ok(())
         })
     }
@@ -621,10 +712,16 @@ impl DurableSessionJournal for MemoryJournal {
             state.entries.remove(session);
             state.high_water.remove(session);
             state.pending_executions.remove(session);
+            state.streams.remove(session);
             state
-                .pending_submissions
-                .retain(|key, _| key.resource() != session);
-            state.operations.retain(|key, _| key.resource() != session);
+                .operations
+                .retain(|_, record| record.session.as_str() != session);
+            let State {
+                operations,
+                pending_submissions,
+                ..
+            } = &mut *state;
+            pending_submissions.retain(|key, _| operations.contains_key(key));
             Ok(())
         })
     }

@@ -32,6 +32,9 @@ pub struct ReplayWindow<T> {
     capacity: usize,
     max_consumers: usize,
     items: VecDeque<(u64, T)>,
+    retained_bytes: usize,
+    max_bytes: usize,
+    encoded_size: fn(&T) -> usize,
     newest: u64,
     consumers: BTreeMap<String, u64>,
 }
@@ -66,6 +69,9 @@ impl<T> ReplayWindow<T> {
             max_consumers: max_consumers.max(1),
             items: VecDeque::with_capacity(capacity.min(1024)),
             newest: 0,
+            retained_bytes: 0,
+            max_bytes: usize::MAX,
+            encoded_size: |_| 0,
             consumers: BTreeMap::new(),
         })
     }
@@ -102,6 +108,53 @@ impl<T> ReplayWindow<T> {
         Ok(window)
     }
 
+    /// Enables byte retention before any item is installed. Size must be
+    /// deterministic and stable for a retained item.
+    pub fn with_retention_bytes(
+        mut self,
+        max: usize,
+        size: fn(&T) -> usize,
+    ) -> Result<Self, DeliveryError> {
+        if max == 0 || !self.items.is_empty() {
+            return Err(DeliveryError::InvalidCapacity);
+        }
+        self.max_bytes = max;
+        self.encoded_size = size;
+        Ok(self)
+    }
+
+    fn evict_front(&mut self) {
+        if let Some((_, item)) = self.items.pop_front() {
+            self.retained_bytes = self
+                .retained_bytes
+                .checked_sub((self.encoded_size)(&item))
+                .unwrap_or_default();
+        }
+    }
+
+    fn store(&mut self, sequence: u64, item: T) -> Result<(), DeliveryError> {
+        let bytes = (self.encoded_size)(&item);
+        let limit = self.max_bytes;
+        let room = limit
+            .checked_sub(bytes)
+            .ok_or(DeliveryError::ItemTooLarge {
+                sequence,
+                bytes,
+                limit,
+            })?;
+        while !self.items.is_empty()
+            && (self.items.len() >= self.capacity || self.retained_bytes > room)
+        {
+            self.evict_front();
+        }
+        self.retained_bytes = self
+            .retained_bytes
+            .checked_add(bytes)
+            .ok_or(DeliveryError::InvalidCapacity)?;
+        self.items.push_back((sequence, item));
+        Ok(())
+    }
+
     /// Registers a consumer that starts behind the first retained item.
     ///
     /// Re-registering an existing consumer keeps its acknowledged position.
@@ -128,17 +181,32 @@ impl<T> ReplayWindow<T> {
         consumer: &str,
         cursor: u64,
     ) -> Result<(), DeliveryError> {
-        self.validate_cursor(cursor)?;
-        if self.consumers.contains_key(consumer) {
-            return Ok(());
+        let existing = self.consumers.contains_key(consumer);
+        let commit = self.prepare_consumer_at(consumer, cursor)?;
+        if !existing {
+            commit();
         }
-        if self.consumers.len() >= self.max_consumers {
+        Ok(())
+    }
+
+    /// Validates a new generation's resume cursor and reserves exclusive access
+    /// to its retention slot. Calling the returned closure installs the cursor;
+    /// dropping it preserves the previous generation's position. Neither path
+    /// evicts events. A reconnect may resume earlier if still retained.
+    pub fn prepare_consumer_at<'a>(
+        &'a mut self,
+        consumer: &'a str,
+        cursor: u64,
+    ) -> Result<impl FnOnce() + 'a, DeliveryError> {
+        self.validate_cursor(cursor)?;
+        if self.consumers.len() >= self.max_consumers && !self.consumers.contains_key(consumer) {
             return Err(DeliveryError::ConsumerLimit {
                 max: self.max_consumers,
             });
         }
-        self.consumers.insert(consumer.to_owned(), cursor);
-        Ok(())
+        Ok(move || {
+            self.consumers.insert(consumer.to_owned(), cursor);
+        })
     }
 
     /// Removes a consumer that disconnected.
@@ -170,10 +238,7 @@ impl<T> ReplayWindow<T> {
         if sequence != expected {
             return Err(DeliveryError::NonContiguous { sequence, expected });
         }
-        if self.items.len() == self.capacity {
-            self.items.pop_front();
-        }
-        self.items.push_back((sequence, item));
+        self.store(sequence, item)?;
         self.newest = sequence;
         Ok(())
     }
@@ -210,10 +275,7 @@ impl<T> ReplayWindow<T> {
         if sequence != expected {
             return Err(DeliveryError::NonContiguous { sequence, expected });
         }
-        if self.items.len() == self.capacity {
-            self.items.pop_front();
-        }
-        self.items.push_back((sequence, item));
+        self.store(sequence, item)?;
         Ok(())
     }
 
@@ -311,7 +373,7 @@ impl<T> ReplayWindow<T> {
     }
 
     /// Validates a replay cursor against the retained window and the stream.
-    fn validate_cursor(&self, last_seen: u64) -> Result<(), DeliveryError> {
+    pub fn validate_cursor(&self, last_seen: u64) -> Result<(), DeliveryError> {
         if last_seen > self.newest {
             return Err(DeliveryError::CursorInFuture {
                 requested: last_seen,
@@ -458,7 +520,7 @@ impl<T> ReplayWindow<T> {
             .front()
             .is_some_and(|(sequence, _)| *sequence <= floor)
         {
-            self.items.pop_front();
+            self.evict_front();
         }
     }
 

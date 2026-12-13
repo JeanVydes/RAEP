@@ -8,12 +8,28 @@ use raep_core::{
     Admission, AdmissionState, DeliveryError, Fingerprint, IdempotencyRegistry, OperationKey,
 };
 
+use raep_types::{InvocationId, Principal, ResourceRef, SessionId, SubjectId};
+fn scoped(subject: &str, session: &str, operation: &str) -> OperationKey {
+    OperationKey::new(
+        Principal {
+            subject: SubjectId::new(subject).unwrap(),
+            tenant: None,
+        },
+        ResourceRef::Session(SessionId::new(session).unwrap()),
+        InvocationId::new(operation).unwrap(),
+    )
+}
+
 fn key(operation: &str) -> OperationKey {
-    OperationKey::new("principal-a", "session:1", operation).unwrap()
+    scoped("principal-a", "s1", operation)
 }
 
 fn fingerprint(value: &str) -> Fingerprint {
-    Fingerprint::new(value).unwrap()
+    let mut bytes = [0; 32];
+    for (to, from) in bytes.iter_mut().zip(value.bytes()) {
+        *to = from;
+    }
+    Fingerprint::new(bytes)
 }
 
 #[test]
@@ -228,23 +244,14 @@ fn principals_and_resources_are_part_of_the_operation_identity() {
     let mut registry = IdempotencyRegistry::<&str>::new(4).unwrap();
     let request = fingerprint("content");
     let _ = registry
-        .admit(
-            &OperationKey::new("principal-a", "session:1", "op-1").unwrap(),
-            &request,
-        )
+        .admit(&scoped("principal-a", "s1", "op-1"), &request)
         .unwrap();
     let other_principal = registry
-        .admit(
-            &OperationKey::new("principal-b", "session:1", "op-1").unwrap(),
-            &request,
-        )
+        .admit(&scoped("principal-b", "s1", "op-1"), &request)
         .unwrap();
     assert!(matches!(other_principal, Admission::Reserved(_)));
     let other_resource = registry
-        .admit(
-            &OperationKey::new("principal-a", "session:2", "op-1").unwrap(),
-            &request,
-        )
+        .admit(&scoped("principal-a", "s2", "op-1"), &request)
         .unwrap();
     assert!(matches!(other_resource, Admission::Reserved(_)));
 }
@@ -350,9 +357,7 @@ fn an_indeterminate_outcome_survives_retention_expiry() {
 }
 
 #[test]
-fn fingerprints_reject_unbounded_or_foreign_text() {
-    assert!(Fingerprint::new("").is_err());
-    assert!(Fingerprint::new("x".repeat(Fingerprint::MAX_LEN + 1)).is_err());
-    assert!(Fingerprint::new("has space").is_err());
-    assert!(Fingerprint::new("sha256:ab_cd.01").is_ok());
+fn fingerprints_preserve_every_digest_byte() {
+    let bytes = std::array::from_fn(|i| u8::try_from(i).unwrap());
+    assert_eq!(Fingerprint::new(bytes).as_bytes(), &bytes);
 }

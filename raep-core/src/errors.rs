@@ -9,6 +9,12 @@ use thiserror::Error;
 /// protocol must not collapse them into one.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum DeliveryError {
+    /// Event metadata does not belong to this session and stream.
+    #[error("position belongs to another stream")]
+    WrongStream,
+    /// A retained suffix failed to reach its header's high-water mark.
+    #[error("retained suffix is incomplete")]
+    IncompleteRecovery,
     /// A replay window cannot have zero capacity.
     #[error("replay capacity must be greater than zero")]
     InvalidCapacity,
