@@ -44,6 +44,11 @@ struct Challenge {
 pub struct InteractionLedger(BTreeMap<InteractionId, Challenge>);
 
 impl InteractionLedger {
+    /// Number of unresolved challenges, including consumed replies awaiting host closure.
+    pub fn unresolved_count(&self) -> usize {
+        self.0.len()
+    }
+
     /// Observe a validated host event atomically with append. A terminal
     /// observation retires all challenges belonging to that execution.
     pub fn observe(&mut self, event: &Event, limit: usize) -> Result<(), DurableStorageError> {
