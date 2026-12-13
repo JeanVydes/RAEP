@@ -267,3 +267,6 @@ async fn transfer_of_ownership_invalidates_an_already_pulled_delivery_before_han
         .record_emitted(&peer.connection, id, position)
         .is_err());
 }
+
+#[path = "continuity/retirement.rs"]
+mod retirement;
