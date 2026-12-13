@@ -11,9 +11,18 @@
 use crate::{ErrorCode, ExecutionId, ExtensionName};
 use serde::{Deserialize, Serialize};
 
+// Serde's internally tagged unit visitor discards all remaining fields.
+// An execution must never accept a contradictory outcome or confirmation.
+fn empty_body<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Empty {}
+    Empty::deserialize(d).map(|_| ())
+}
+
 /// Why a settled execution ended.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[serde(deny_unknown_fields, tag = "status", rename_all = "snake_case")]
 pub enum ExecutionOutcome {
     /// It finished normally.
     Completed {
@@ -31,14 +40,16 @@ pub enum ExecutionOutcome {
         retryable: bool,
     },
     /// It was cancelled and the runtime confirmed it.
+    #[serde(deserialize_with = "empty_body")]
     Cancelled,
 }
 
 /// The lifecycle of one execution.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "phase", rename_all = "snake_case")]
+#[serde(deny_unknown_fields, tag = "phase", rename_all = "snake_case")]
 pub enum ExecutionLifecycle {
     /// Admitted by the protocol, not yet started by the runtime.
+    #[serde(deserialize_with = "empty_body")]
     Admitted,
     /// Waiting for runtime capacity.
     Queued {
@@ -47,8 +58,10 @@ pub enum ExecutionLifecycle {
         position: Option<u32>,
     },
     /// The runtime is working on it.
+    #[serde(deserialize_with = "empty_body")]
     Active,
     /// Cancellation was requested but not acknowledged.
+    #[serde(deserialize_with = "empty_body")]
     Cancelling,
     /// Final.
     Settled {
@@ -144,7 +157,12 @@ impl ActivitySet {
 /// Lifecycle and activity remain separate dimensions. Unknown runtime states
 /// are preserved as opaque values and never settle the execution.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[serde(
+    deny_unknown_fields,
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case"
+)]
 pub enum ExecutionObservation {
     /// The authoritative lifecycle changed.
     Lifecycle(ExecutionLifecycle),

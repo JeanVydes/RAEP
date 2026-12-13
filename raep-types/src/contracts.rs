@@ -78,3 +78,26 @@ fn mandatory_correlation_and_direction() {
     let response = json!({"header":{"version":"2.0","timestamp":1,"id":"a","metadata":null},"message":{"type":"response.accepted","payload":{"execution":"e"}}});
     assert!(serde_json::from_value::<Frame>(response).is_err());
 }
+
+#[test]
+fn contradictory_settlement_or_cancellation_is_never_accepted() -> Result<(), serde_json::Error> {
+    for lifecycle in [
+        ExecutionLifecycle::Active,
+        ExecutionLifecycle::Admitted,
+        ExecutionLifecycle::Cancelling,
+        ExecutionLifecycle::Settled {
+            outcome: ExecutionOutcome::Cancelled,
+        },
+    ] {
+        let v = serde_json::to_value(&lifecycle)?;
+        assert_eq!(serde_json::from_value::<ExecutionLifecycle>(v)?, lifecycle);
+    }
+    for bad in [
+        json!({"phase":"active","outcome":{"status":"cancelled"}}),
+        json!({"phase":"settled","outcome":{"status":"cancelled","acknowledged":false}}),
+        json!({"phase":"settled","outcome":{"status":"completed","code":"conflict"}}),
+    ] {
+        assert!(serde_json::from_value::<ExecutionLifecycle>(bad).is_err());
+    }
+    Ok(())
+}
