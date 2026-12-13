@@ -28,6 +28,8 @@ use tokio::{
 
 const WRITE_DEADLINE: Duration = Duration::from_secs(5);
 mod admission;
+#[cfg(test)]
+mod projection_tests;
 mod upgrade;
 pub use upgrade::upgrade;
 const REQUEST_SLOTS: usize = 16;
@@ -66,6 +68,21 @@ struct Stream<A, U> {
     projection_mode: AttachMode,
     pull: Option<AbortHandle>,
     origin: FrameId,
+}
+
+// A changed role invalidates the complete unread suffix. The caller must
+// pull again, letting the server project from the last emitted position.
+fn current_projection(
+    prior: &mut AttachMode,
+    current: AttachMode,
+    candidate: Envelope<Event>,
+) -> Option<Envelope<Event>> {
+    if *prior == current {
+        Some(candidate)
+    } else {
+        *prior = current;
+        None
+    }
 }
 
 struct Completion {
@@ -219,12 +236,10 @@ where
                 return Ok(());
             };
             let stream = self.readers.get_mut(&id).ok_or(())?;
-            if stream.projection_mode != binding.mode {
-                // Request fresh server projections from the last emitted
-                // position. Do not reveal a suffix authorized before takeover.
-                stream.projection_mode = binding.mode;
+            let Some(event) = current_projection(&mut stream.projection_mode, binding.mode, event)
+            else {
                 break;
-            }
+            };
             let position = event.header.metadata.position.clone();
             send(&self.state, socket, &Frame::Event(event)).await?;
             self.state
