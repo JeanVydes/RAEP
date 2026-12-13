@@ -1057,6 +1057,7 @@ dependencies = [
  "raep-memory",
  "raep-ports",
  "raep-server",
+ "raep-transport",
  "raep-types",
  "serde_json",
  "tokio",
