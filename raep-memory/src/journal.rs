@@ -243,6 +243,7 @@ fn settle(
             contract,
             cursor: None,
             output_cursor: None,
+            last_lifecycle: None,
         };
         if let Some(event) = entry {
             event.validate_submission(key, outcome)?;
@@ -308,11 +309,19 @@ fn expire_terminal_operations(
         ));
     }
     let cutoff = now.saturating_sub(retention);
+    let pending: std::collections::BTreeSet<_> = state
+        .pending_executions
+        .get(resource)
+        .into_iter()
+        .flat_map(|runs| runs.values())
+        .map(|run| &run.key)
+        .collect();
     let expired: Vec<_> = state
         .operations
         .iter()
-        .filter(|(_, record)| {
+        .filter(|(key, record)| {
             record.session.as_str() == resource
+                && !pending.contains(*key)
                 && matches!(record.state, OperationState::Terminal(_))
                 && record.recorded_at_millis.is_some_and(|time| time < cutoff)
         })
@@ -633,13 +642,14 @@ impl DurableSessionJournal for MemoryJournal {
                     recorded_at_millis: None,
                 },
             );
-            if let OperationIntent::Submission { input } = &reservation.intent {
+            if let OperationIntent::Submission { input, negotiated } = &reservation.intent {
                 state.pending_submissions.insert(
                     key.clone(),
                     PendingSubmission {
                         key: key.clone(),
                         fingerprint: fingerprint.clone(),
                         input: input.as_ref().clone(),
+                        negotiated: negotiated.clone(),
                     },
                 );
             }

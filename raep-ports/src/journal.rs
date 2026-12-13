@@ -97,6 +97,9 @@ pub struct PendingExecution {
     pub key: OperationKey,
     /// Exact host position to resume after; absent before the first observation.
     pub cursor: Option<ObservationCursor>,
+    /// Most recent authoritative lifecycle, even if its event has been evicted.
+    /// Activities and opaque runtime observations never update it.
+    pub last_lifecycle: Option<raep_types::ExecutionLifecycle>,
     /// Checkpoint of the one validated operation output. Kept even after
     /// later observations advance the cursor or evict the result from replay.
     pub output_cursor: Option<ObservationCursor>,
@@ -118,6 +121,13 @@ impl PendingExecution {
     ) -> Result<(), DurableStorageError> {
         use raep_types::{ExecutionObservation, ExecutionOutcome};
         let invalid = |reason: &str| DurableStorageError::Integrity(reason.to_owned());
+        if self
+            .last_lifecycle
+            .as_ref()
+            .is_some_and(raep_types::ExecutionLifecycle::is_settled)
+        {
+            return Err(invalid("observation after settlement"));
+        }
         if event.execution() != Some(&self.execution_id) {
             return Err(invalid("observation changed execution"));
         }
@@ -136,6 +146,13 @@ impl PendingExecution {
             self.output_cursor = Some(cursor.clone());
         } else if let Event::Execution(phase) = event {
             if let ExecutionObservation::Lifecycle(lifecycle) = &phase.observation {
+                if self
+                    .last_lifecycle
+                    .as_ref()
+                    .is_some_and(|previous| !previous.can_transition_to(lifecycle))
+                {
+                    return Err(invalid("invalid execution lifecycle transition"));
+                }
                 if matches!(
                     lifecycle.outcome(),
                     Some(ExecutionOutcome::Completed { .. })
@@ -144,6 +161,7 @@ impl PendingExecution {
                 {
                     return Err(invalid("operation completed without its result"));
                 }
+                self.last_lifecycle = Some(lifecycle.clone());
             }
         }
         self.cursor = Some(cursor.clone());
@@ -159,6 +177,9 @@ pub struct PendingSubmission {
     pub key: OperationKey,
     /// Canonical fingerprint bound to the identity.
     pub fingerprint: Fingerprint,
+    /// Original negotiated mechanisms, not the recovering peer's offer.
+    /// This snapshot is never proof of permission.
+    pub negotiated: raep_types::CapabilitySet,
     /// Exact input stored before the runtime call.
     pub input: Message,
 }
@@ -209,6 +230,8 @@ pub enum OperationIntent {
     /// A user input that must be retried against the runtime using the same
     /// stable key after an ambiguous process failure.
     Submission {
+        /// Original negotiated mechanisms for host planning on retry.
+        negotiated: raep_types::CapabilitySet,
         /// Bounded input that the runtime will receive.
         input: Box<Message>,
     },
@@ -395,7 +418,8 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
     ) -> BoxFuture<'a, Result<(), DurableStorageError>>;
 
     /// Reserves or classifies an operation identity, expiring only terminal
-    /// outcomes older than the supplied retention interval. A submission
+    /// outcomes older than the supplied retention interval whose execution
+    /// is no longer pending. Live work must retain its admission key. A submission
     /// intent also stores its bounded input before any runtime side effect.
     fn reserve_operation<'a>(
         &'a self,
