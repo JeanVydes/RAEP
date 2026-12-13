@@ -1,213 +1,217 @@
-#![warn(missing_docs)]
+//! Shared adapters. All bindings retain authority in the protocol server.
+use axum::http::{HeaderMap, StatusCode};
+use raep_ports::{Authentication, Authenticator};
+use raep_server::{ConnectionContext, ProtocolServer};
+use raep_transport::{SseCodec, WebSocketCodec};
+use raep_types::{
+    ConnectionId, Control, Correlation, Envelope, ErrorCode, Frame, FrameId, ProtocolError,
+    Response, StandardErrorCode as Code,
+};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-//! Shared HTTP state.
-//!
-//! The protocol server is a bounded session directory: every carrier obtains a
-//! [`raep_server::SessionHandle`] and locks that one session, so two clients on
-//! different sessions never wait for each other, and a slow runtime operation
-//! on one session cannot block another session's attach, replay or
-//! acknowledgement.
-//!
-//! Authentication is composed here from a [`raep_ports::Authenticator`]: a
-//! carrier that has none configured has no anonymous fallback. Event delivery
-//! reads bounded batches directly from each session's replay log, so a slow
-//! consumer cannot occupy capacity belonging to an unrelated session.
-
-use crate::auth::{bearer_credential, AuthError, Identity};
-use raep_server::CarrierProtocolServer;
-use std::sync::{Arc, Mutex, PoisonError};
-
-/// Maximum serialized bytes in one replay batch delivered to a carrier.
-pub const MAX_REPLAY_BATCH_BYTES: usize = 4 * 1024 * 1024;
-
-/// A reference-counted protocol server.
+/// A clonable deployment handle without a global dispatcher lock.
 pub type Shared<A, U> = Arc<SharedState<A, U>>;
 
-/// The HTTP composition root shared by every carrier.
+/// Composition of authenticated transport adapters and one shared server.
 pub struct SharedState<A, U> {
-    server: Arc<dyn CarrierProtocolServer>,
-    authorizer: A,
+    pub(crate) server: ProtocolServer,
+    readers: std::sync::Mutex<std::collections::BTreeSet<raep_types::AttachmentId>>,
+    pub(crate) authorizer: A,
     authenticator: U,
-    event_batch_limit: usize,
-}
-
-impl<A, U> std::fmt::Debug for SharedState<A, U> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("SharedState")
-            .field("event_batch_limit", &self.event_batch_limit)
-            .finish_non_exhaustive()
-    }
+    pub(crate) codec: WebSocketCodec,
+    pub(crate) sse: SseCodec,
+    pub(crate) frame_bytes: usize,
+    pub(crate) event_batch_limit: usize,
 }
 
 impl<A, U> SharedState<A, U> {
-    /// Creates the shared state with bounded replay batches and a mandatory
-    /// authenticator.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the replay batch limit is zero.
-    pub fn new(
-        server: raep_server::ErasedProtocolServer,
+    /// Binds carrier limits to the exact configuration behind the Hello.
+    pub fn with_server(
+        server: ProtocolServer,
         authorizer: A,
         authenticator: U,
         event_batch_limit: usize,
     ) -> Result<Self, &'static str> {
-        Self::build(server, authorizer, authenticator, event_batch_limit)
-    }
-
-    fn build<S>(
-        server: S,
-        authorizer: A,
-        authenticator: U,
-        event_batch_limit: usize,
-    ) -> Result<Self, &'static str>
-    where
-        S: CarrierProtocolServer + 'static,
-    {
         if event_batch_limit == 0 {
-            return Err("event batch limit must be positive");
+            return Err("event batch size must be positive");
         }
+        let frame_bytes = usize::try_from(server.config().connection.frame_bytes.get())
+            .map_err(|_| "frame limit exceeds address space")?;
+        let event_batch_limit = event_batch_limit.min(server.config().replay.events.get());
         Ok(Self {
-            server: Arc::new(server),
+            server,
+            readers: Default::default(),
             authorizer,
             authenticator,
+            frame_bytes,
             event_batch_limit,
+            codec: WebSocketCodec::new(frame_bytes),
+            sse: SseCodec::with_limit(frame_bytes),
         })
     }
-
-    /// Creates shared carrier state from a server with installed runtime
-    /// capabilities. Runtime implementations are shared through their own
-    /// capability handles so concurrent handlers do not move capabilities in
-    /// and out of the server.
-    pub fn with_server(
-        server: impl CarrierProtocolServer + 'static,
-        authorizer: A,
-        authenticator: U,
-        event_batch_limit: usize,
-    ) -> Result<Self, &'static str> {
-        Self::build(server, authorizer, authenticator, event_batch_limit)
+    /// Shared protocol server, including the canonical authority registry.
+    pub fn server(&self) -> &ProtocolServer {
+        &self.server
     }
 
-    /// Locks the protocol server only for a bounded directory operation.
-    ///
-    /// Poisoning is recovered instead of panicking: a panic in another handler
-    /// must not take down every session.
-    pub fn server(&self) -> &dyn CarrierProtocolServer {
-        self.server.as_ref()
-    }
-
-    /// Returns the maximum number of events read in one replay batch.
-    pub fn event_batch_limit(&self) -> usize {
-        self.event_batch_limit
-    }
-
-    /// Returns the authorizer.
-    pub fn authorizer(&self) -> &A {
-        &self.authorizer
-    }
-
-    /// Verifies an `Authorization` header and returns its identity.
-    ///
-    /// The bearer scheme is parsed here, once, by the owner of the
-    /// authentication composition: a carrier never decides what a credential
-    /// is.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CredentialError::Missing`] or [`CredentialError::Malformed`]
-    /// for an absent or non-bearer header, and [`CredentialError::Adapter`]
-    /// when the authenticator rejects the credential or fails.
-    pub async fn authenticate_header(
+    pub(crate) fn negotiate(
         &self,
-        header: Option<&str>,
-    ) -> Result<Identity, CredentialError<U::Error>>
-    where
-        U: raep_ports::Authenticator,
-    {
-        let credential = bearer_credential(header).map_err(|error| match error {
-            AuthError::Missing => CredentialError::Missing,
-            _ => CredentialError::Malformed,
-        })?;
-        self.authenticator
-            .authenticate(credential)
-            .await
-            .map(Identity::from_authentication)
-            .map_err(CredentialError::Adapter)
+        identity: Authentication,
+        control: Envelope<Control>,
+    ) -> Result<(ConnectionContext, Frame), ProtocolError> {
+        let Control::Negotiate(offer) = control.message else {
+            return Err(failure(Code::ProtocolViolation, "expected negotiation"));
+        };
+        let (context, welcome) = self
+            .server
+            .negotiate(identity, offer, now())
+            .map_err(|e| connection_error(&e))?;
+        let frame = Envelope::new(FrameId::generate(), now(), (), Control::Welcome(welcome));
+        Ok((context, Frame::Control(frame)))
     }
 
-    /// Refreshes a bearer credential and returns its verified identity.
-    ///
-    /// The token is passed directly to the configured authenticator and is
-    /// never retained by shared carrier state.
-    pub async fn refresh_credential(
+    pub(crate) fn connection(
         &self,
-        credential: &str,
-    ) -> Result<Identity, CredentialError<U::Error>>
-    where
-        U: raep_ports::Authenticator,
-    {
-        self.authenticator
-            .refresh(credential)
-            .await
-            .map(Identity::from_authentication)
-            .map_err(CredentialError::Adapter)
+        identity: &Authentication,
+        headers: &HeaderMap,
+    ) -> Result<ConnectionContext, ProtocolError> {
+        let raw = header(headers, "x-raep-connection-id")?
+            .ok_or_else(|| failure(Code::Unauthorized, "connection required"))?;
+        let id = ConnectionId::new(raw)
+            .map_err(|_| failure(Code::MalformedRequest, "invalid connection"))?;
+        self.server
+            .connection(&id, identity, now())
+            .map_err(|e| connection_error(&e))
     }
 }
 
-/// Session-scoped synchronization handles.
-///
-/// Retained for deployments that need an extra per-session gate outside the
-/// protocol server. Entries are dropped when their last user goes away.
-#[derive(Debug, Default)]
-pub struct SessionLocks {
-    locks: Mutex<std::collections::BTreeMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-}
-
-impl SessionLocks {
-    /// Returns the lock for a session, creating it on first use.
-    ///
-    /// The map holds a weak reference, so an entry disappears when its last
-    /// user drops the handle instead of retaining every session forever.
-    pub fn for_session(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
-        locks.retain(|_, weak| weak.strong_count() > 0);
-        if let Some(existing) = locks.get(session_id).and_then(std::sync::Weak::upgrade) {
-            return existing;
+impl<A, U: Authenticator> SharedState<A, U> {
+    pub(crate) async fn authenticate(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<Authentication, ProtocolError> {
+        let denied = || failure(Code::Unauthorized, "authentication required");
+        let credential = crate::auth::bearer_credential(header(headers, "authorization")?)
+            .map_err(|_| denied())?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.authenticator.authenticate(credential),
+        )
+        .await
+        .map_err(|_| failure(Code::Timeout, "authentication timed out"))?
+        .map_err(|_| denied())?;
+        if result
+            .expires_at_millis
+            .is_some_and(|expiry| expiry <= now())
+        {
+            return Err(denied());
         }
-        let lock = Arc::new(tokio::sync::Mutex::new(()));
-        locks.insert(session_id.to_owned(), Arc::downgrade(&lock));
-        lock
+        Ok(result)
     }
+}
 
-    /// Returns the number of tracked sessions.
-    pub fn len(&self) -> usize {
-        self.locks
+pub(crate) fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(i64::MAX)
+}
+
+pub(crate) fn header<'a>(
+    headers: &'a HeaderMap,
+    name: &str,
+) -> Result<Option<&'a str>, ProtocolError> {
+    let mut values = headers.get_all(name).iter();
+    let field = values.next();
+    if values.next().is_some() {
+        return Err(failure(Code::MalformedRequest, "duplicate header"));
+    }
+    field
+        .map(|h| {
+            h.to_str()
+                .map_err(|_| failure(Code::MalformedRequest, "malformed header"))
+        })
+        .transpose()
+}
+
+pub(crate) fn failure(code: Code, message: &str) -> ProtocolError {
+    ProtocolError::new(ErrorCode::Standard(code), message)
+}
+pub(crate) fn reject(id: FrameId, error: ProtocolError) -> Frame {
+    Frame::Response(Envelope::new(
+        FrameId::generate(),
+        now(),
+        Correlation { request: id },
+        Response::Rejected(error),
+    ))
+}
+
+fn connection_error(err: &raep_server::ConnectionError) -> ProtocolError {
+    use raep_server::ConnectionError::*;
+    match err {
+        Capacity | OfferTooLarge => failure(Code::ResourceExhausted, "connection limit exceeded"),
+        IdentityConflict => failure(Code::Conflict, "connection identity conflict"),
+        Expired | PrincipalMismatch | Revoked | Unknown => {
+            failure(Code::Unauthorized, "invalid or expired connection")
+        }
+    }
+}
+
+pub(crate) fn status(error: &ProtocolError) -> StatusCode {
+    match &error.code {
+        ErrorCode::Extension(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorCode::Standard(code) => match code {
+            Code::MalformedRequest | Code::ProtocolViolation => StatusCode::BAD_REQUEST,
+            Code::Unauthorized => StatusCode::UNAUTHORIZED,
+            Code::Forbidden => StatusCode::FORBIDDEN,
+            Code::NotFound => StatusCode::NOT_FOUND,
+            Code::ResourceExhausted => StatusCode::TOO_MANY_REQUESTS,
+            Code::BackendFailure => StatusCode::BAD_GATEWAY,
+            Code::Timeout => StatusCode::GATEWAY_TIMEOUT,
+            Code::Conflict | Code::Indeterminate | Code::ReplayUnavailable | Code::Cancelled => {
+                StatusCode::CONFLICT
+            }
+            Code::InvalidPrecondition => StatusCode::PRECONDITION_FAILED,
+            Code::Unsupported | Code::CapabilityRequired => StatusCode::UNPROCESSABLE_ENTITY,
+        },
+    }
+}
+
+/// Exclusive physical consumer, never an authority record. Removing a stream
+/// does not detach the logical attachment, acknowledge events or cancel work.
+pub(crate) struct Reader<A, U> {
+    owner: Shared<A, U>,
+    pub(crate) id: raep_types::AttachmentId,
+}
+impl<A, U> Reader<A, U> {
+    pub(crate) fn claim(
+        owner: &Shared<A, U>,
+        id: raep_types::AttachmentId,
+    ) -> Result<Self, ProtocolError> {
+        if !owner
+            .readers
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
-    }
-
-    /// Returns whether no session is tracked.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.clone())
+        {
+            return Err(failure(Code::Conflict, "attachment already has a reader"));
+        }
+        Ok(Self {
+            owner: Arc::clone(owner),
+            id,
+        })
     }
 }
-
-/// What one handler knows about its caller.
-#[derive(Clone, Debug)]
-pub struct Caller {
-    /// Verified identity.
-    pub identity: Identity,
-}
-
-/// A credential that could not be turned into an identity.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CredentialError<E> {
-    /// No `Authorization` header was presented.
-    Missing,
-    /// The header is not a bearer credential.
-    Malformed,
-    /// The authenticator rejected the credential or failed.
-    Adapter(E),
+impl<A, U> Drop for Reader<A, U> {
+    fn drop(&mut self) {
+        self.owner
+            .readers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
+    }
 }

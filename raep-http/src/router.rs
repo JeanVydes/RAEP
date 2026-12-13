@@ -1,81 +1,46 @@
-#![warn(missing_docs)]
-
-//! Router composition.
-//!
-//! One router serves every carrier. Handlers own HTTP mechanics; protocol
-//! semantics stay in `raep-server`, and runtime work stays behind
-//! `raep-ports` capability contracts.
-
-use crate::auth::AllowAll;
-use crate::commands;
-use crate::sse;
-use crate::state::SharedState;
-use crate::websocket;
-use axum::{
-    extract::State,
-    routing::{get, post},
-    Json, Router,
+//! Versioned routes for two bindings of the same typed protocol.
+use crate::{
+    auth::AllowAll,
+    commands, sse,
+    state::{Shared, SharedState},
+    websocket,
 };
-use serde_json::Value;
+use axum::{
+    extract::DefaultBodyLimit,
+    routing::{get, post},
+    Router,
+};
+use raep_server::ProtocolServer;
 use std::sync::Arc;
 
-/// WebSocket subprotocol required by RAEP.
-pub const WEBSOCKET_PROTOCOL: &str = "raep.v1";
+/// WebSocket subprotocol required by this wire version.
+pub const WEBSOCKET_PROTOCOL: &str = "raep.v2";
 
-/// Builds the RFC transport routes.
-pub fn router<A, U>(state: Arc<SharedState<A, U>>) -> Router
+/// All operations, resource reads and controls share the same command endpoint.
+pub fn router<A, U>(state: Shared<A, U>) -> Router
 where
-    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
-    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
+    A: raep_ports::Authorizer + Send + Sync + 'static,
+    U: raep_ports::Authenticator + Send + Sync + 'static,
 {
     Router::new()
-        .route("/raep/v1/ws", get(websocket::upgrade::<A, U>))
-        .route("/raep/v1/info", get(info::<A, U>))
+        .route("/raep/v2/ws", get(websocket::upgrade::<A, U>))
+        .route("/raep/v2/info", get(commands::info::<A, U>))
+        .route("/raep/v2/commands", post(commands::commands::<A, U>))
         .route(
-            "/raep/v1/operations",
-            get(crate::resources::operations::<A, U>),
-        )
-        .route("/raep/v1/health/live", get(health_live))
-        .route(
-            "/raep/v1/sessions/{session_id}/events",
+            "/raep/v2/sessions/{session_id}/events",
             get(sse::events::<A, U>),
         )
-        .route(
-            "/raep/v1/sessions/{session_id}/commands",
-            post(commands::commands::<A, U>),
-        )
-        .route(
-            "/raep/v1/sessions/{session_id}/history",
-            get(crate::resources::history::<A, U>),
-        )
-        .route(
-            "/raep/v1/sessions/{session_id}/presentation",
-            get(crate::resources::presentation::<A, U>),
-        )
-        .route(
-            "/raep/v1/sessions/{session_id}/configuration",
-            get(crate::resources::configuration::<A, U>).post(crate::resources::configure::<A, U>),
-        )
+        .layer(DefaultBodyLimit::max(state.frame_bytes))
         .with_state(state)
 }
 
-/// Creates HTTP state from an already configured protocol server, an
-/// authorizer and a mandatory authenticator.
-///
-/// # Errors
-///
-/// Returns an error when the replay batch limit is zero.
-pub fn shared_state<A, U, S>(
-    server: S,
+/// Installs explicitly supplied authentication and authorization adapters.
+pub fn shared_state<A: raep_ports::Authorizer, U: raep_ports::Authenticator>(
+    server: ProtocolServer,
     authorizer: A,
     authenticator: U,
     event_batch_limit: usize,
-) -> Result<Arc<SharedState<A, U>>, &'static str>
-where
-    A: raep_ports::Authorizer,
-    U: raep_ports::Authenticator,
-    S: raep_server::CarrierProtocolServer + 'static,
-{
+) -> Result<Shared<A, U>, &'static str> {
     Ok(Arc::new(SharedState::with_server(
         server,
         authorizer,
@@ -84,32 +49,11 @@ where
     )?))
 }
 
-/// Creates HTTP state for a local reference deployment: an explicit
-/// authenticator with an allow-all authorizer.
-///
-/// # Errors
-///
-/// Returns an error when the replay batch limit is zero.
-pub fn reference_state<U, S>(
-    server: S,
+/// Explicit local test deployment. Never used as an authorization fallback.
+pub fn reference_state<U: raep_ports::Authenticator>(
+    server: ProtocolServer,
     authenticator: U,
     event_batch_limit: usize,
-) -> Result<Arc<SharedState<AllowAll, U>>, &'static str>
-where
-    U: raep_ports::Authenticator,
-    S: raep_server::CarrierProtocolServer + 'static,
-{
+) -> Result<Shared<AllowAll, U>, &'static str> {
     shared_state(server, AllowAll, authenticator, event_batch_limit)
-}
-
-async fn info<A, U>(State(state): State<Arc<SharedState<A, U>>>) -> Json<Value>
-where
-    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
-    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
-{
-    Json(state.server().info())
-}
-
-async fn health_live() -> axum::http::StatusCode {
-    axum::http::StatusCode::NO_CONTENT
 }

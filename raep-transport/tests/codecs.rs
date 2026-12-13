@@ -1,7 +1,7 @@
 //! SSE codec conformance: incremental decoding, bounds, and framing.
 
 use raep_transport::{SseCodec, SseDecoder, SseError, SseEvent, SseRecord};
-use raep_types::{Envelope, FrameType, StandardFrameType};
+use raep_types::*;
 
 fn event(id: u64, name: &str, data: &str) -> String {
     format!("id: {id}\nevent: {name}\ndata: {data}\n\n")
@@ -25,14 +25,23 @@ fn feed_split(text: &[u8], split: usize) -> Result<Vec<SseRecord>, SseError> {
     Ok(records)
 }
 
-fn envelope(kind: StandardFrameType, seq: Option<u64>) -> Envelope<serde_json::Value> {
-    let mut envelope = Envelope::new(
-        FrameType::Standard(kind),
-        serde_json::json!({"status": "ACTIVE"}),
+fn envelope(sequence: u64) -> Envelope<Event> {
+    Envelope::new(
+        FrameId::generate(),
         1,
-    );
-    envelope.seq = seq;
-    envelope
+        EventPosition {
+            session: SessionId::generate(),
+            position: StreamPosition {
+                stream: StreamId::generate(),
+                sequence: Sequence::new(sequence).unwrap(),
+            },
+            request: None,
+        },
+        Event::Execution(ExecutionObservationPayload {
+            execution_id: ExecutionId::generate(),
+            observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Active),
+        }),
+    )
 }
 
 #[test]
@@ -283,27 +292,26 @@ fn eof_after_a_complete_record_has_nothing_pending() {
 
 #[test]
 fn an_envelope_round_trips_through_the_codec() {
-    let envelope = envelope(StandardFrameType::SessionState, Some(3));
+    let envelope = envelope(3);
     let codec = SseCodec::default();
     let text = codec.encode(&envelope).unwrap();
-    assert!(text.starts_with("id: 3\nevent: SESSION_STATE\ndata: "));
+    assert!(text.starts_with("id: 3\nevent: event.execution\ndata: "));
     let mut decoder = SseDecoder::default();
     let records = decoder.feed(text.as_bytes()).unwrap();
     let SseRecord::Event(event) = &records[0] else {
         panic!("expected an event");
     };
     let decoded = codec.decode(event).unwrap();
-    assert_eq!(decoded.seq, Some(3));
-    assert_eq!(decoded.payload, serde_json::json!({"status": "ACTIVE"}));
+    assert_eq!(decoded, envelope);
 }
 
 #[test]
 fn an_id_that_disagrees_with_the_envelope_seq_is_a_mismatch() {
     let codec = SseCodec::default();
-    let envelope = envelope(StandardFrameType::SessionState, Some(7));
+    let envelope = envelope(7);
     let event = SseEvent {
         id: Some(8),
-        event: "SESSION_STATE".to_owned(),
+        event: "event.execution".to_owned(),
         data: serde_json::to_string(&envelope).unwrap(),
         retry: None,
     };
@@ -318,12 +326,12 @@ fn an_id_that_disagrees_with_the_envelope_seq_is_a_mismatch() {
 }
 
 #[test]
-fn an_id_without_an_envelope_seq_is_a_mismatch() {
+fn a_missing_sse_id_cannot_become_an_implicit_resume_cursor() {
     let codec = SseCodec::default();
-    let envelope = envelope(StandardFrameType::SessionState, None);
+    let envelope = envelope(1);
     let event = SseEvent {
-        id: Some(1),
-        event: "SESSION_STATE".to_owned(),
+        id: None,
+        event: "event.execution".to_owned(),
         data: serde_json::to_string(&envelope).unwrap(),
         retry: None,
     };
@@ -331,8 +339,8 @@ fn an_id_without_an_envelope_seq_is_a_mismatch() {
         codec.decode(&event),
         Err(SseError::EnvelopeMismatch {
             field: "id".to_owned(),
-            expected: "<none>".to_owned(),
-            actual: "1".to_owned(),
+            expected: "1".to_owned(),
+            actual: "<none>".to_owned(),
         })
     );
 }
@@ -340,9 +348,9 @@ fn an_id_without_an_envelope_seq_is_a_mismatch() {
 #[test]
 fn an_event_name_that_disagrees_with_the_envelope_type_is_a_mismatch() {
     let codec = SseCodec::default();
-    let envelope = envelope(StandardFrameType::SessionState, None);
+    let envelope = envelope(1);
     let event = SseEvent {
-        id: None,
+        id: Some(1),
         event: "TOKEN_DELTA".to_owned(),
         data: serde_json::to_string(&envelope).unwrap(),
         retry: None,
@@ -351,29 +359,23 @@ fn an_event_name_that_disagrees_with_the_envelope_type_is_a_mismatch() {
         codec.decode(&event),
         Err(SseError::EnvelopeMismatch {
             field: "event".to_owned(),
-            expected: "SESSION_STATE".to_owned(),
+            expected: "event.execution".to_owned(),
             actual: "TOKEN_DELTA".to_owned(),
         })
     );
 }
 
 #[test]
-fn an_extension_type_name_is_open_and_not_compared() {
-    let codec = SseCodec::default();
-    let mut envelope = Envelope::new(
-        FrameType::Extension("acme.custom".to_owned()),
-        serde_json::json!({}),
-        1,
-    );
-    envelope.seq = Some(4);
-    let text = codec.encode(&envelope).unwrap();
-    assert!(text.contains("event: acme.custom\n"));
-    let mut decoder = SseDecoder::default();
-    let records = decoder.feed(text.as_bytes()).unwrap();
-    let SseRecord::Event(event) = &records[0] else {
-        panic!("expected an event");
-    };
-    assert_eq!(codec.decode(event).unwrap().kind, envelope.kind);
+fn text_bindings_share_frame_shape_and_enforce_size_before_decode() {
+    let frame = Frame::Event(envelope(4));
+    let raw = serde_json::to_vec(&frame).unwrap();
+    let codec = raep_transport::WebSocketCodec::new(raw.len());
+    assert_eq!(codec.decode_text(&raw).unwrap(), frame);
+    let small = raep_transport::WebSocketCodec::new(raw.len() - 1);
+    assert!(matches!(
+        small.decode_text(&raw),
+        Err(raep_transport::WebSocketError::FrameTooLarge { .. })
+    ));
 }
 
 #[test]

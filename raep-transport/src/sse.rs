@@ -18,8 +18,7 @@
 //! SSE text is UTF-8. Invalid UTF-8 is an explicit [`SseError::InvalidUtf8`]
 //! error, never a lossy replacement.
 
-use raep_types::{Envelope, FrameType};
-use serde_json::Value;
+use raep_types::{Envelope, Event, WireMessage};
 use thiserror::Error;
 
 /// Default SSE retry hint from the RFC.
@@ -123,67 +122,61 @@ impl SseCodec {
         format!("retry: {DEFAULT_RETRY_MS}\n\n: keepalive\n\n")
     }
 
-    /// Encodes one envelope as one SSE event.
-    ///
-    /// The SSE `id` is the envelope `seq` and the SSE `event` name is the
-    /// envelope type; the `data` line is the whole envelope.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SseError::InvalidJson`] when the envelope cannot be
-    /// serialized.
-    pub fn encode(&self, envelope: &Envelope<Value>) -> Result<String, SseError> {
-        let data = serde_json::to_string(envelope)
-            .map_err(|error| SseError::InvalidJson(error.to_string()))?;
-        let event = wire_type_name(&envelope.kind)?;
-        let id = envelope
-            .seq
-            .map(|sequence| format!("id: {sequence}\n"))
-            .unwrap_or_default();
-        Ok(format!("{id}event: {event}\ndata: {data}\n\n"))
+    /// Encodes a retained event. Its SSE id is local to the authenticated
+    /// attachment stream; the complete stream position remains in the data.
+    pub fn encode(&self, envelope: &Envelope<Event>) -> Result<String, SseError> {
+        let event = self.event(envelope)?;
+        let id = envelope.header.metadata.position.sequence;
+        Ok(format!(
+            "id: {id}\nevent: {}\ndata: {}\n\n",
+            event.event, event.data
+        ))
     }
 
-    /// Decodes one complete SSE event into an envelope.
-    ///
-    /// When the framing carries an `id`, it must equal the envelope `seq`.
-    /// When the envelope is a known (standard) frame type, the `event` name
-    /// must equal its wire name; extension type names are open and are not
-    /// compared.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SseError::InvalidData`] when the data is not a RAEP envelope,
-    /// [`SseError::EnvelopeMismatch`] when the framing disagrees with it, and
-    /// [`SseError::InvalidJson`] when the frame type cannot be named.
-    pub fn decode(&self, event: &SseEvent) -> Result<Envelope<Value>, SseError> {
+    /// Encodes the bounded data and framing fields for a streaming writer.
+    pub fn event(&self, envelope: &Envelope<Event>) -> Result<SseEvent, SseError> {
+        let data =
+            serde_json::to_string(envelope).map_err(|e| SseError::InvalidJson(e.to_string()))?;
+        if data.len() > self.max_data_bytes {
+            return Err(SseError::RecordTooLarge {
+                limit: self.max_data_bytes,
+            });
+        }
+        Ok(SseEvent {
+            id: Some(envelope.header.metadata.position.sequence.get()),
+            event: envelope.message.frame_kind().as_str().into(),
+            data,
+            retry: None,
+        })
+    }
+
+    /// Decode a single event. A missing or mismatched sequence or discriminator
+    /// is never silently accepted as a different observation.
+    pub fn decode(&self, event: &SseEvent) -> Result<Envelope<Event>, SseError> {
         if event.data.len() > self.max_data_bytes {
             return Err(SseError::RecordTooLarge {
                 limit: self.max_data_bytes,
             });
         }
-        let envelope: Envelope<Value> = serde_json::from_str(&event.data)
-            .map_err(|error| SseError::InvalidData(error.to_string()))?;
-        if let Some(id) = event.id {
-            if envelope.seq != Some(id) {
-                return Err(SseError::EnvelopeMismatch {
-                    field: "id".to_owned(),
-                    expected: envelope
-                        .seq
-                        .map(|sequence| sequence.to_string())
-                        .unwrap_or_else(|| "<none>".to_owned()),
-                    actual: id.to_string(),
-                });
-            }
+        let envelope: Envelope<Event> =
+            serde_json::from_str(&event.data).map_err(|e| SseError::InvalidData(e.to_string()))?;
+        let sequence = envelope.header.metadata.position.sequence;
+        if event.id != Some(sequence.get()) {
+            return Err(SseError::EnvelopeMismatch {
+                field: "id".into(),
+                expected: sequence.to_string(),
+                actual: event
+                    .id
+                    .map_or_else(|| "<none>".into(), |id| id.to_string()),
+            });
         }
-        if matches!(&envelope.kind, FrameType::Standard(_)) {
-            let expected = wire_type_name(&envelope.kind)?;
-            if event.event != expected {
-                return Err(SseError::EnvelopeMismatch {
-                    field: "event".to_owned(),
-                    expected,
-                    actual: event.event.clone(),
-                });
-            }
+        let expected = envelope.message.frame_kind().as_str();
+        if event.event != expected {
+            return Err(SseError::EnvelopeMismatch {
+                field: "event".into(),
+                expected: expected.into(),
+                actual: event.event.clone(),
+            });
         }
         Ok(envelope)
     }
@@ -261,18 +254,6 @@ impl SseCodec {
             return Ok(SseRecord::Comment(comment));
         }
         Err(SseError::MissingData)
-    }
-}
-
-/// The wire name of a frame type: the SCREAMING_SNAKE_CASE name of a standard
-/// frame, or the namespaced extension name, as serialized by its owner.
-fn wire_type_name(kind: &FrameType) -> Result<String, SseError> {
-    match serde_json::to_value(kind) {
-        Ok(Value::String(name)) => Ok(name),
-        Ok(other) => Err(SseError::InvalidJson(format!(
-            "frame type {other} is not a string"
-        ))),
-        Err(error) => Err(SseError::InvalidJson(error.to_string())),
     }
 }
 
