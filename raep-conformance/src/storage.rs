@@ -110,7 +110,31 @@ impl Suite<'_> {
         )?;
         Ok(recovery)
     }
+    // A receiver-only marker must fail even without a host cursor: omitting
+    // the cursor isolates the projection invariant from cursor validation.
+    async fn reject_projection(&self) -> Check {
+        let entry = self.entry(1, Event::Withheld(Withheld {}))?;
+        expect(
+            matches!(entry.validate(), Err(DurableStorageError::Integrity(_))),
+            "authoritative observation",
+            "delivery-only projection passed journal validation",
+        )?;
+        let result = self.journal.append(entry, self.token()).await;
+        expect(
+            matches!(result, Err(DurableStorageError::Integrity(_))),
+            "projection exclusion",
+            "journal accepted a projection or reported the wrong failure",
+        )?;
+        let after = self.recover(1).await?;
+        expect(
+            after.high_water == 0 && after.entries.is_empty(),
+            "projection atomicity",
+            "rejected projection consumed a sequence or changed replay",
+        )
+    }
+
     async fn execute(&self) -> Check {
+        self.reject_projection().await?;
         let submission = self.admission().await?;
         self.stable_recovery().await?;
         let active = self.phase(2, ExecutionLifecycle::Active)?;

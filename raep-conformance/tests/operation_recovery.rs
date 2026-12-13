@@ -3,6 +3,8 @@
 //! private file fixture, not a new production backend.
 #[path = "operation_recovery/claims.rs"]
 mod claims;
+#[path = "operation_recovery/disclosure.rs"]
+mod disclosure;
 mod support;
 use futures_lite::future::block_on;
 use raep_core::{Fingerprint, OperationKey};
