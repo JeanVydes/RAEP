@@ -14,10 +14,15 @@ use std::sync::{
 #[path = "runtime_receipts/peer.rs"]
 mod peer;
 use peer::Peer;
+#[path = "runtime_composition/steering.rs"]
+mod steering;
+#[path = "runtime_composition/streams.rs"]
+mod streams;
 
 #[tokio::test]
 async fn core_session_create_binds_stable_key_to_target_and_content() {
     let runtime = ReferenceRuntime::new().binding();
+    assert!(runtime.steering().is_none());
     assert!(runtime.streaming_input().is_none());
     assert!(runtime.content_transfer().is_none());
     assert!(runtime.presentation().is_none());
@@ -53,48 +58,12 @@ async fn core_session_create_binds_stable_key_to_target_and_content() {
 
 #[derive(Default)]
 struct Providers {
+    streams: streams::Streams,
     inputs: AtomicUsize,
     transfers: AtomicUsize,
     views: AtomicUsize,
 }
 
-impl StreamingInput for Providers {
-    fn append<'a>(
-        &'a self,
-        ctx: &'a InvocationContext,
-        r: &'a StreamInputRequest,
-    ) -> RuntimeFuture<'a, MessageId> {
-        Box::pin(async move {
-            assert!(ctx
-                .negotiated()
-                .contains(StandardCapability::StreamingInput));
-            assert_eq!(ctx.invocation(), &r.invocation);
-            assert_eq!(r.chunk, InputChunk::Part(ContentPart::Text("café".into())));
-            self.inputs.fetch_add(1, Ordering::SeqCst);
-            Ok(r.message.clone())
-        })
-    }
-}
-impl ContentTransfer for Providers {
-    fn transfer<'a>(
-        &'a self,
-        ctx: &'a InvocationContext,
-        r: &'a TransferRequest,
-    ) -> RuntimeFuture<'a, ResourceId> {
-        Box::pin(async move {
-            assert!(ctx
-                .negotiated()
-                .contains(StandardCapability::ContentTransfer));
-            assert_eq!(ctx.invocation(), &r.invocation);
-            assert_eq!(
-                r.chunk,
-                TransferChunk::Data(BoundedBytes::new(vec![0, 1, 255]).unwrap())
-            );
-            self.transfers.fetch_add(1, Ordering::SeqCst);
-            Ok(ResourceId::new("blob").unwrap())
-        })
-    }
-}
 impl Presentation for Providers {
     fn view<'a>(
         &'a self,
