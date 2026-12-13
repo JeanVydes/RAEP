@@ -43,6 +43,7 @@ impl Drop for AdmissionBarrier {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct RequestClock {
     base_millis: i64,
     started: Instant,
@@ -109,6 +110,12 @@ impl ProtocolServer {
                 barrier,
             )
             .await;
+        // Never disclose a completed projection or receipt over a context
+        // that expired or was released while the runtime was working.
+        let result = result.and_then(|response| {
+            self.validate_connection(connection, clock.now()?)?;
+            Ok(response)
+        });
         let response = result.unwrap_or_else(|error| Response::Rejected(error.protocol_error()));
         let mut output = Envelope::new(
             FrameId::generate(),
@@ -193,19 +200,11 @@ impl ProtocolServer {
             }
             Request::Presentation(request) => {
                 release(&mut barrier);
-                self.present(authorizer, connection, request.resource).await
+                self.present(authorizer, connection, request).await
             }
             Request::Resource(request) => {
                 release(&mut barrier);
-                let resolved = self
-                    .runtime
-                    .resources()
-                    .resolve(connection.principal(), &request.resource)
-                    .await?;
-                if resolved.resource != request.resource {
-                    return Err(ServerError::ResourceUnavailable);
-                }
-                Ok(Response::Resource(resolved))
+                self.resolve(connection, request).await
             }
             request => {
                 let (session, generation) = binding.ok_or(ServerError::NotAuthorizedAttachment)?;

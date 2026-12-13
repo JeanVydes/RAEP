@@ -99,7 +99,8 @@ impl ConnectionContext {
         &self.negotiated
     }
 
-    /// Original credential expiry, never extended by reusing this context.
+    /// Effective expiry of this handle. A separate request may shorten this
+    /// deadline but cannot extend the lifetime negotiated at establishment.
     pub fn expires_at_millis(&self) -> Option<i64> {
         self.identity.expires_at_millis
     }
@@ -188,7 +189,7 @@ impl ConnectionRegistry {
         authentication: &Authentication,
         now_millis: i64,
     ) -> Result<ConnectionContext, ConnectionError> {
-        let candidate = self
+        let mut candidate = self
             .entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -196,6 +197,13 @@ impl ConnectionRegistry {
             .cloned()
             .ok_or(ConnectionError::Unknown)?;
         candidate.verify(authentication, now_millis)?;
+        // Only narrow the authenticated request handle. The registry keeps
+        // the original lifetime and every clone shares its revocation flag.
+        candidate.identity.expires_at_millis = candidate
+            .expires_at_millis()
+            .into_iter()
+            .chain(authentication.expires_at_millis)
+            .min();
         Ok(candidate)
     }
 

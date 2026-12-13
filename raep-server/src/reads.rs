@@ -1,6 +1,9 @@
 //! Authorized discovery and presentation for both immediate and streamed reads.
 use raep_ports::{Authorizer, ScopeCheck};
-use raep_types::{DiscoveryResult, PresentationLimits, ResourceRef, Response, ValidatedView, View};
+use raep_types::{
+    AttachMode, AttachmentId, DiscoveryResult, PresentationLimits, ResourceRef, ResourceRequest,
+    Response, ValidatedView, View,
+};
 
 use crate::{connection::ConnectionContext, server::ProtocolServer, ServerError};
 impl ProtocolServer {
@@ -35,12 +38,43 @@ impl ProtocolServer {
         Ok(Response::Discovery(DiscoveryResult { agents, operations }))
     }
 
+    fn read_role(
+        &self,
+        connection: &ConnectionContext,
+        attachment: &AttachmentId,
+    ) -> Result<AttachMode, ServerError> {
+        let (session, generation) = self.find_binding(connection, attachment)?;
+        let state = session.state();
+        state
+            .attachments
+            .mode_for_generation(attachment, connection.principal(), generation)
+            .ok_or(ServerError::NotAuthorizedAttachment)
+    }
+
+    pub(crate) async fn resolve(
+        &self,
+        connection: &ConnectionContext,
+        request: ResourceRequest,
+    ) -> Result<Response, ServerError> {
+        let resolved = self
+            .runtime
+            .resources()
+            .resolve(connection.principal(), &request.resource)
+            .await?;
+        if resolved.resource != request.resource {
+            return Err(ServerError::ResourceUnavailable);
+        }
+        self.read_role(connection, &request.attachment)?;
+        Ok(Response::Resource(resolved))
+    }
+
     pub(crate) async fn present<A: Authorizer + Sync>(
         &self,
         authorizer: &A,
         connection: &ConnectionContext,
-        target: ResourceRef,
+        request: ResourceRequest,
     ) -> Result<Response, ServerError> {
+        let target = request.resource;
         let raw = self
             .runtime
             .presentation()
@@ -50,9 +84,14 @@ impl ProtocolServer {
         if raw.resource != target {
             return Err(ServerError::ResourceUnavailable);
         }
+        let role = self.read_role(connection, &request.attachment)?;
         let view = self
-            .authorized_view(authorizer, connection, raw, true)
+            .authorized_view(authorizer, connection, raw, role == AttachMode::Controller)
             .await?;
+        // A takeover during action authorization invalidates the projection.
+        if self.read_role(connection, &request.attachment)? != role {
+            return Err(ServerError::NotAuthorizedAttachment);
+        }
         Ok(Response::Presentation(view.into_view()))
     }
 

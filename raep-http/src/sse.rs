@@ -24,7 +24,6 @@ struct Subscription<A, U> {
     state: Shared<A, U>,
     connection: ConnectionContext,
     reader: Reader<A, U>,
-    credential_expiry: Option<i64>,
 }
 
 impl<A: Authorizer + Sync, U> Subscription<A, U> {
@@ -36,7 +35,7 @@ impl<A: Authorizer + Sync, U> Subscription<A, U> {
         let pull = server.next_events(&self.connection, id, &self.state.authorizer, 1);
         // The request credential can be shorter lived than the negotiated
         // connection. An idle keepalive must not retain its exclusive reader.
-        let batch = if let Some(expiry) = self.credential_expiry {
+        let batch = if let Some(expiry) = self.connection.expires_at_millis() {
             let remaining = u64::try_from(expiry.checked_sub(now())?).ok()?;
             tokio::time::timeout(Duration::from_millis(remaining), pull)
                 .await
@@ -51,7 +50,8 @@ impl<A: Authorizer + Sync, U> Subscription<A, U> {
             .id(fields.id?.to_string())
             .data(fields.data);
         if self
-            .credential_expiry
+            .connection
+            .expires_at_millis()
             .is_some_and(|expires| expires <= now())
         {
             return None;
@@ -112,16 +112,10 @@ async fn subscribe<A: Authorizer + Sync, U: Authenticator>(
             .control(&connection, control, &state.authorizer, now())
             .await?;
     }
-    let credential_expiry = identity
-        .expires_at_millis
-        .into_iter()
-        .chain(connection.expires_at_millis())
-        .min();
     Ok(Subscription {
         state,
         connection,
         reader,
-        credential_expiry,
     })
 }
 

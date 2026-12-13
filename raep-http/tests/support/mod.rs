@@ -65,6 +65,8 @@ impl Authenticator for Token {
 #[derive(Default)]
 pub struct Host {
     pub count: AtomicUsize,
+    pub read_started: tokio::sync::Notify,
+    pub release_read: tokio::sync::Notify,
 }
 impl AgentDiscovery for Host {
     fn discover<'a>(&'a self, _: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
@@ -146,12 +148,23 @@ impl ResourceAccess for Host {
     fn resolve<'a>(
         &'a self,
         _: &'a Principal,
-        _: &'a ResourceRef,
+        resource: &'a ResourceRef,
     ) -> RuntimeFuture<'a, ResourceResult> {
-        Box::pin(async { Err(RuntimeError::NotFound) })
+        Box::pin(async move {
+            self.read_started.notify_one();
+            self.release_read.notified().await;
+            Ok(ResourceResult {
+                resource: resource.clone(),
+                content: Content::new(vec![ContentPart::Text("private result".into())]).unwrap(),
+            })
+        })
     }
 }
 pub fn deployment() -> (Router, Arc<Host>) {
+    deployment_with(AllowAll)
+}
+
+pub fn deployment_with<A: Authorizer + Send + Sync + 'static>(policy: A) -> (Router, Arc<Host>) {
     let host = Arc::new(Host::default());
     let runtime = RuntimeBinding::new(
         host.clone(),
@@ -164,7 +177,7 @@ pub fn deployment() -> (Router, Arc<Host>) {
     );
     let server = ProtocolServer::with_runtime(ServerConfig::default(), runtime).unwrap();
     (
-        router(shared_state(server, AllowAll, Token, 4).unwrap()),
+        router(shared_state(server, policy, Token, 4).unwrap()),
         host,
     )
 }

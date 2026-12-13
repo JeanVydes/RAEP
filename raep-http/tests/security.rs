@@ -104,3 +104,84 @@ async fn http_release_is_authenticated_scoped_and_revokes_the_old_attachment() {
     assert_ne!(current.attachment, binding.attachment);
     assert_eq!(host.count.load(Ordering::SeqCst), 0);
 }
+
+struct SlowInteraction;
+impl raep_ports::Authorizer for SlowInteraction {
+    type Error = std::convert::Infallible;
+
+    fn authorize<'a>(
+        &'a self,
+        _: &'a Principal,
+        check: &'a raep_ports::ScopeCheck,
+    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authorization, Self::Error>> {
+        Box::pin(async move {
+            if check.scope == Scope::Standard(StandardScope::Interact) {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+            Ok(raep_ports::Authorization::Allowed)
+        })
+    }
+}
+
+#[tokio::test]
+async fn post_deadline_applies_before_reserving_but_does_not_shorten_the_connection() {
+    let (app, host) = deployment_with(SlowInteraction);
+    let conn = negotiate(&app).await;
+    let binding = attach(&app, &conn, AttachAccess::AcquireController).await;
+    let frame = submit(&binding.attachment);
+    let (status, response) = post(&app, "short", Some(&conn), frame.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let Some(Frame::Response(answer)) = response else {
+        panic!("missing refusal")
+    };
+    assert_eq!(&answer.header.metadata.request, frame.id());
+    assert_eq!(host.count.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        post(&app, "renewed", Some(&conn), frame).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(host.count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn expired_post_or_detached_reader_cannot_receive_a_slow_projection() {
+    use std::time::Duration;
+    let (app, host) = deployment();
+    let conn = negotiate(&app).await;
+    let binding = attach(&app, &conn, AttachAccess::Observe).await;
+    let frame = request(Request::Resource(ResourceRequest {
+        attachment: binding.attachment.clone(),
+        resource: ResourceRef::Session(binding.session),
+    }));
+    for (token, expected) in [
+        ("short", StatusCode::UNAUTHORIZED),
+        ("alice", StatusCode::FORBIDDEN),
+    ] {
+        let client = app.clone();
+        let context = conn.clone();
+        let query = frame.clone();
+        let read = tokio::spawn(async move { post(&client, token, Some(&context), query).await });
+        tokio::time::timeout(Duration::from_secs(3), host.read_started.notified())
+            .await
+            .unwrap();
+        if token == "short" {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        } else {
+            let detach = request(Request::Detach(DetachRequest {
+                attachment: binding.attachment.clone(),
+            }));
+            assert_eq!(
+                post(&app, token, Some(&conn), detach).await.0,
+                StatusCode::OK
+            );
+        }
+        host.release_read.notify_one();
+        let (status, response) = read.await.unwrap();
+        assert_eq!(status, expected);
+        let Some(Frame::Response(answer)) = response else {
+            panic!("missing refusal")
+        };
+        assert_eq!(&answer.header.metadata.request, frame.id());
+        assert!(matches!(answer.message, Response::Rejected(_)));
+    }
+}
