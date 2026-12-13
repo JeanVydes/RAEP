@@ -102,7 +102,7 @@ impl std::error::Error for PresentationError {}
 /// whole view, so the view's `fallback` stays reachable exactly when it is
 /// needed. An unknown component renders nothing on its own and never carries
 /// authority.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Component {
     /// Plain text.
@@ -176,7 +176,7 @@ pub enum Component {
     /// A user-gesture button bound to a discoverable operation.
     Action {
         /// Operation identity the action invokes.
-        operation: String,
+        operation: crate::OperationContractId,
         /// Button label.
         label: String,
         /// Whether the client may invoke it.
@@ -185,7 +185,7 @@ pub enum Component {
     /// A form bound to one discoverable operation.
     Form {
         /// Operation identity the form submits.
-        operation: String,
+        operation: crate::OperationContractId,
         /// Submit label.
         submit_label: String,
         /// Fields, typed by a small schema.
@@ -194,7 +194,7 @@ pub enum Component {
     /// A reference to an artifact.
     Artifact {
         /// Opaque artifact reference.
-        artifact_id: String,
+        artifact_id: crate::ResourceId,
         /// MIME type when known.
         mime_type: Option<String>,
         /// Display name.
@@ -212,7 +212,7 @@ pub enum Component {
 }
 
 /// Status severity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StatusLevel {
     /// Ordinary information.
@@ -226,7 +226,7 @@ pub enum StatusLevel {
 }
 
 /// A typed form field.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FormField {
     /// Field name, passed to the operation.
     pub name: String,
@@ -241,7 +241,7 @@ pub struct FormField {
 }
 
 /// The value types a form field accepts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FieldKind {
     /// A string.
@@ -258,17 +258,13 @@ pub enum FieldKind {
 
 /// One semantic view of a resource.
 ///
-/// A view is decoded from the wire only through [`ValidatedView`], which needs
-/// the limits a deployment negotiated; this type has no `Deserialize` so no
-/// decode can silently fall back to [`PresentationLimits::default`]. Build it
-/// directly (for a server) or decode it with [`ValidatedView::from_json`] (for a
-/// client), then call [`View::validate`] before rendering.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// Raw wire projection; require [ValidatedView] before rendering under negotiated limits.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct View {
     /// View identity, stable across revisions.
-    pub id: String,
+    pub id: crate::ViewId,
     /// Resource the view presents.
-    pub resource: String,
+    pub resource: crate::ResourceRef,
     /// Revision; a client discards older revisions.
     pub revision: u64,
     /// Human-readable title.
@@ -297,6 +293,41 @@ pub struct View {
 pub struct ValidatedView(View);
 
 impl ValidatedView {
+    /// Exact contract references to check against the authorized catalog.
+    /// Includes forms and actions nested inside containers or the fallback;
+    /// all target this view's resource. Work is bounded by validation.
+    pub fn operations(&self) -> Vec<&crate::OperationContractId> {
+        let mut operations = Vec::new();
+        let mut pending = vec![&self.0.root];
+        pending.extend(self.0.fallback.as_deref());
+        while let Some(node) = pending.pop() {
+            match node {
+                Component::Action { operation, .. } | Component::Form { operation, .. } => {
+                    operations.push(operation);
+                }
+                Component::Group { children, .. }
+                | Component::List {
+                    items: children, ..
+                } => {
+                    pending.extend(children);
+                }
+                Component::Properties { entries } => {
+                    pending.extend(entries.iter().map(|(_, value)| value));
+                }
+                Component::Table { rows, .. } => pending.extend(rows.iter().flatten()),
+                Component::Text { .. }
+                | Component::Markdown { .. }
+                | Component::Progress { .. }
+                | Component::Status { .. }
+                | Component::Metric { .. }
+                | Component::Series { .. }
+                | Component::Artifact { .. }
+                | Component::Unknown => {}
+            }
+        }
+        operations
+    }
+
     /// Validates an already-constructed view under explicit limits.
     ///
     /// # Errors
@@ -338,11 +369,11 @@ impl ValidatedView {
                 bytes: document.len(),
             });
         }
-        let raw: RawView =
+        let raw: View =
             serde_json::from_slice(document).map_err(|error| PresentationError::Invalid {
                 reason: error.to_string(),
             })?;
-        Self::new(raw.into_view(), limits)
+        Self::new(raw, limits)
     }
 
     /// Returns the validated view.
@@ -401,40 +432,6 @@ impl ViewOutcome {
     }
 }
 
-/// The wire shape of a view, before any validation.
-///
-/// Private: it exists so the decode boundary can choose its limits.
-#[derive(Deserialize)]
-struct RawView {
-    id: String,
-    resource: String,
-    revision: u64,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    accessible_label: Option<String>,
-    root: Component,
-    #[serde(default)]
-    metadata: BTreeMap<String, Value>,
-    #[serde(default)]
-    fallback: Option<Box<Component>>,
-}
-
-impl RawView {
-    fn into_view(self) -> View {
-        View {
-            id: self.id,
-            resource: self.resource,
-            revision: self.revision,
-            title: self.title,
-            accessible_label: self.accessible_label,
-            root: self.root,
-            metadata: self.metadata,
-            fallback: self.fallback,
-        }
-    }
-}
-
 impl View {
     /// Validates the view against presentation limits.
     ///
@@ -446,8 +443,7 @@ impl View {
     ///
     /// Returns [`PresentationError`] describing the first violated bound.
     pub fn validate(&self, limits: &PresentationLimits) -> Result<(), PresentationError> {
-        validate_str(&self.id, limits)?;
-        validate_str(&self.resource, limits)?;
+        validate_str(self.id.as_str(), limits)?;
         for text in [self.title.as_deref(), self.accessible_label.as_deref()]
             .into_iter()
             .flatten()
@@ -514,7 +510,7 @@ fn validate_component(
         return Err(PresentationError::TooDeep);
     }
     take_node(budget)?;
-    let child_depth = depth + 1;
+    let child_depth = depth.checked_add(1).ok_or(PresentationError::TooDeep)?;
     match component {
         Component::Text { text } | Component::Markdown { text } => validate_str(text, limits)?,
         Component::Properties { entries } => {
@@ -567,7 +563,8 @@ fn validate_component(
         Component::Action {
             operation, label, ..
         } => {
-            validate_str(operation, limits)?;
+            validate_str(operation.name.as_str(), limits)?;
+            validate_str(operation.version.as_str(), limits)?;
             validate_str(label, limits)?;
         }
         Component::Form {
@@ -575,7 +572,8 @@ fn validate_component(
             submit_label,
             fields,
         } => {
-            validate_str(operation, limits)?;
+            validate_str(operation.name.as_str(), limits)?;
+            validate_str(operation.version.as_str(), limits)?;
             validate_str(submit_label, limits)?;
             check_len(fields.len(), limits)?;
             for field in fields {
@@ -589,7 +587,7 @@ fn validate_component(
             name,
             alt,
         } => {
-            validate_str(artifact_id, limits)?;
+            validate_str(artifact_id.as_str(), limits)?;
             for value in [mime_type, name, alt].into_iter().flatten() {
                 validate_str(value, limits)?;
             }

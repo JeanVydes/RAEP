@@ -8,11 +8,11 @@
 //! work is happening; several can coexist, and none of them is a terminal
 //! authority.
 
+use crate::{ErrorCode, ExecutionId, ExtensionName};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// Why a settled execution ended.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ExecutionOutcome {
     /// It finished normally.
@@ -24,27 +24,18 @@ pub enum ExecutionOutcome {
     /// It failed.
     Failed {
         /// Stable error code.
-        code: String,
+        code: ErrorCode,
         /// Safe diagnostic.
         message: String,
         /// Whether a retry may succeed.
         retryable: bool,
     },
     /// It was cancelled and the runtime confirmed it.
-    Cancelled {
-        /// Whether the runtime acknowledged the cancellation.
-        acknowledged: bool,
-    },
-    /// It ended in a state the protocol cannot classify, for example after a
-    /// crash. It is not proof that nothing happened.
-    Indeterminate {
-        /// Safe diagnostic.
-        reason: String,
-    },
+    Cancelled,
 }
 
 /// The lifecycle of one execution.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum ExecutionLifecycle {
     /// Admitted by the protocol, not yet started by the runtime.
@@ -97,33 +88,23 @@ impl ExecutionLifecycle {
 }
 
 /// One kind of observable work.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityKind {
-    /// Assembling context.
-    PreparingContext,
-    /// Calling a model provider.
-    CallingProvider,
-    /// Reasoning over content.
+    /// Generating content.
+    Generating,
+    /// Exposed reasoning.
     Reasoning,
-    /// Producing answer output.
-    ProducingOutput,
-    /// Running a tool.
-    ExecutingTool,
-    /// Waiting for human approval.
-    AwaitingApproval,
-    /// Retrying after a transient failure.
-    Retrying,
-    /// Compacting context.
-    Compacting,
-    /// Waiting for another execution.
-    WaitingOnExecution,
-    /// Runtime-defined activity.
-    Custom(String),
+    /// Executing a tool.
+    ToolExecution,
+    /// Waiting on a consumer response.
+    AwaitingInteraction,
+    /// Host-specific named activity.
+    Extension(ExtensionName),
 }
 
 /// One activity occurrence.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Activity {
     /// What is happening.
     pub kind: ActivityKind,
@@ -133,7 +114,7 @@ pub struct Activity {
 }
 
 /// The current set of activities for one execution.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ActivitySet {
     /// Activities in progress. Order is significant only for presentation.
     pub active: Vec<Activity>,
@@ -162,8 +143,8 @@ impl ActivitySet {
 ///
 /// Lifecycle and activity remain separate dimensions. Unknown runtime states
 /// are preserved as opaque values and never settle the execution.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum ExecutionObservation {
     /// The authoritative lifecycle changed.
     Lifecycle(ExecutionLifecycle),
@@ -174,78 +155,18 @@ pub enum ExecutionObservation {
     },
     /// The set of activities in progress changed.
     Activities(ActivitySet),
-    /// Incremental output on a known channel.
-    Delta {
-        /// Output channel.
-        channel: OutputChannel,
-        /// Output fragment.
-        delta: String,
-        /// Per-channel index.
-        index: u64,
-    },
-    /// Portable usage observation with explicit measurement provenance.
-    Usage(crate::UsageObservation),
-    /// A structured runtime notice forwarded opaquely.
-    Notice {
-        /// Standard or namespaced frame type.
-        frame_type: String,
-        /// Bounded protocol payload.
-        payload: Value,
-    },
-    /// The execution settled with a typed outcome.
-    Settled(ExecutionOutcome),
 }
-
 impl ExecutionObservation {
-    /// Returns whether this observation is terminal.
+    /// Only an authoritative lifecycle settlement is terminal.
     pub fn is_terminal(&self) -> bool {
-        match self {
-            Self::Lifecycle(lifecycle) => lifecycle.is_settled(),
-            Self::Settled(_) => true,
-            Self::UnknownState { .. }
-            | Self::Activities(_)
-            | Self::Delta { .. }
-            | Self::Usage(_)
-            | Self::Notice { .. } => false,
-        }
+        matches!(self, Self::Lifecycle(ExecutionLifecycle::Settled { .. }))
     }
 }
-
-/// A channel carrying incremental execution output.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "name", rename_all = "snake_case")]
-pub enum OutputChannel {
-    /// User-facing answer text.
-    Text,
-    /// Internal reasoning text.
-    Reasoning,
-    /// A runtime-defined channel.
-    Custom(String),
-}
-
-/// Wire payload for one sequenced `EXECUTION_OBSERVATION` event.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One runtime observation of the identified execution.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ExecutionObservationPayload {
-    /// Runtime execution identity.
-    pub execution_id: String,
-    /// Client turn identity, when the runtime operation used a turn.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<String>,
-    /// Typed runtime observation.
-    pub observation: ExecutionObservation,
-}
-
-/// A settled execution's stored record.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ExecutionRecord {
     /// Execution identity.
-    pub id: String,
-    /// Session it belongs to, when it has one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    /// Lifecycle at the time of the record.
-    pub lifecycle: ExecutionLifecycle,
-    /// Runtime-provided metadata.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<Value>,
+    pub execution_id: ExecutionId,
+    /// Lifecycle or activities.
+    pub observation: ExecutionObservation,
 }

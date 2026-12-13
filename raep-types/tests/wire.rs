@@ -1,125 +1,75 @@
-use raep_types::{
-    Ack, CancelJob, Envelope, FrameType, PayloadError, QueuePolicy, StandardFrameType,
-    ToolDescriptor, TurnState, TurnStateChanged, Usage, UserInput, WIRE_VERSION,
-};
+use raep_types::*;
 use serde_json::json;
 
 #[test]
-fn envelope_uses_wire_field_names() {
-    let envelope = Envelope::new(
-        FrameType::Standard(StandardFrameType::Hello),
-        json!({"server_version": "test"}),
-        42,
-    );
-    let value = serde_json::to_value(envelope).unwrap();
-    assert_eq!(value["version"], WIRE_VERSION);
-    assert_eq!(value["type"], "HELLO");
-    assert_eq!(value["payload"]["server_version"], "test");
+fn generated_ids_are_bounded() {
+    assert!(SessionId::generate().as_str().len() <= 128);
+    assert_ne!(FrameId::generate(), FrameId::generate());
 }
 
 #[test]
-fn generated_ids_are_bounded() {
-    let envelope = Envelope::new(FrameType::Standard(StandardFrameType::Ack), json!({}), 0);
-    assert!(!envelope.id.as_str().is_empty());
-    assert!(envelope.id.as_str().chars().count() <= 128);
+fn envelope_uses_wire_field_names() -> Result<(), serde_json::Error> {
+    let frame = Frame::from(Envelope::new(
+        FrameId::generate(),
+        17,
+        (),
+        Request::Discover(DiscoverRequest {}),
+    ));
+    let mut wire = serde_json::to_value(&frame)?;
+    assert_eq!(wire["message"]["type"], "request.discover");
+    assert_eq!(wire["header"]["version"], "2.0");
+    assert_eq!(serde_json::from_value::<Frame>(wire.clone())?, frame);
+    wire["message"]["type"] = json!("request.cancel");
+    assert!(serde_json::from_value::<Frame>(wire).is_err());
+    Ok(())
 }
 
 #[test]
 fn user_input_enforces_one_content_form() {
-    let prompt = UserInput::prompt("hello").unwrap();
-    assert!(prompt.validate().is_ok());
-
-    let invalid = UserInput {
-        prompt: Some("hello".to_owned()),
-        content: Some(Vec::new()),
-        ..UserInput::default()
-    };
-    assert_eq!(invalid.validate(), Err(PayloadError::MultipleInputs));
+    assert!(Content::new(vec![]).is_err());
+    assert!(serde_json::from_value::<Content>(json!([])).is_err());
+    assert!(serde_json::from_value::<Message>(
+        json!({"id":"m","content":[{"text":"x"}],"prompt":"y"})
+    )
+    .is_err());
+    assert!(serde_json::from_value::<ContentPart>(json!({"image":"png","text":"hello"})).is_err());
 }
 
 #[test]
-fn typed_payloads_serialize_to_schema_names() {
-    let ack = serde_json::to_value(Ack { last_seq: 4 }).unwrap();
-    assert_eq!(ack["last_seq"], 4);
-
-    let state = serde_json::to_value(TurnStateChanged {
-        state: TurnState::CallingProvider,
-        stop_reason: None,
-        usage: None,
-        error: None,
-    })
-    .unwrap();
-    assert_eq!(state["state"], "CALLING_PROVIDER");
-
-    // The provider's work is split by what it is producing, so a client can
-    // tell reasoning from the answer from a tool call being prepared.
-    for (state, wire) in [
-        (TurnState::Started, "STARTED"),
-        (TurnState::Reasoning, "REASONING"),
-        (TurnState::Responding, "RESPONDING"),
-        (TurnState::PreparingTool, "PREPARING_TOOL"),
-        (TurnState::Compacting, "COMPACTING"),
-        (TurnState::Retrying, "RETRYING"),
-    ] {
-        let value = serde_json::to_value(TurnStateChanged {
-            state: state.clone(),
-            stop_reason: None,
-            usage: None,
-            error: None,
-        })
-        .unwrap();
-        assert_eq!(value["state"], wire);
-        let decoded: TurnStateChanged = serde_json::from_value(value).unwrap();
-        assert_eq!(decoded.state, state);
+fn typed_payloads_serialize_to_schema_names() -> Result<(), serde_json::Error> {
+    for k in StandardFrameKind::ALL {
+        assert_eq!(serde_json::to_value(k)?, k.as_str());
+        assert!(k.payload_schema().as_object().is_some());
     }
+    Ok(())
 }
 
 #[test]
-fn usage_and_tool_descriptor_are_wire_compatible() {
-    let usage = serde_json::to_value(Usage {
-        input_tokens: Some(3),
-        output_tokens: Some(5),
-        ..Usage::default()
-    })
-    .unwrap();
-    assert_eq!(usage["input_tokens"], 3);
-    assert_eq!(usage["output_tokens"], 5);
-
-    let tool = serde_json::to_value(ToolDescriptor {
-        name: "read_file".to_owned(),
-        description: None,
-        input_schema: json!({"type": "object"}),
-        output_schema: None,
-        executor: None,
-        risk: None,
-        side_effects: None,
-        idempotent: None,
-        timeout_s: None,
-        scopes: Vec::new(),
-        detachable: None,
-    })
-    .unwrap();
-    assert_eq!(tool["name"], "read_file");
-    assert_eq!(tool["input_schema"]["type"], "object");
+fn usage_and_tool_outcomes_are_distinct() {
+    assert!(serde_json::from_value::<ToolResult>(json!({"approve":true})).is_err());
+    assert!(!InteractionRequest::Approval("allow?".into()).accepts(
+        &InteractionAnswer::ClientTool(ToolSettlement {
+            id: ToolCallId::generate(),
+            result: ToolResult::Success(
+                Content::new(vec![ContentPart::Text("done".into())]).unwrap()
+            )
+        })
+    ));
 }
 
 #[test]
-fn queue_policy_accepts_steer_and_round_trips() {
-    let steer: QueuePolicy = serde_json::from_str("\"steer\"").expect("steer decodes");
-    assert_eq!(steer, QueuePolicy::Steer);
+fn steering_is_a_negotiated_mechanism_not_queue_policy() {
     assert_eq!(
-        serde_json::to_string(&steer).expect("steer encodes"),
-        "\"steer\""
+        StandardFrameKind::RequestSteer.capability(),
+        Some(StandardCapability::Steering)
     );
+    assert_eq!(StandardFrameKind::RequestSubmit.capability(), None);
 }
 
 #[test]
-fn known_wire_payloads_ignore_additive_unknown_fields() {
-    let cancel: CancelJob = serde_json::from_value(json!({
-        "job_id": "job-1",
-        "reason": "stop",
-        "future_optional_field": true
-    }))
-    .expect("unknown additive payload fields are ignored");
-    assert_eq!(cancel.job_id, "job-1");
+fn unknown_observations_cannot_settle() {
+    assert!(!ExecutionObservation::UnknownState {
+        state: "settled".into()
+    }
+    .is_terminal());
 }

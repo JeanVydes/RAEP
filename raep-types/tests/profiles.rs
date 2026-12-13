@@ -1,92 +1,10 @@
-use raep_types::{
-    is_valid_namespace, Component, Cursor, DescriptorError, ExecutionLifecycle, ExecutionOutcome,
-    HistoryPageOutcome, OperationDescriptor, PageOrder, PresentationError, PresentationLimits,
-    SideEffect, StatusLevel, SteeringState, UsageObservation, UsageSource, ValidatedView, View,
-};
+use raep_types::*;
 use serde_json::json;
-
-#[test]
-fn cursors_are_bounded_and_opaque() {
-    assert!(Cursor::new("").is_err());
-    assert!(Cursor::new("x".repeat(Cursor::MAX_LEN + 1)).is_err());
-    let cursor = Cursor::new("eyJvZmZzZXQiOjEyfQ").unwrap();
-    assert_eq!(cursor.as_str(), "eyJvZmZzZXQiOjEyfQ");
-}
-
-#[test]
-fn oversized_cursor_from_the_wire_is_rejected() {
-    // Cursor::new enforces the invariant; decoding must not bypass it.
-    let empty = json!({"cursor": "", "limit": 10});
-    assert!(serde_json::from_value::<raep_types::HistoryPageRequest>(empty).is_err());
-
-    let oversized = json!({"cursor": "x".repeat(Cursor::MAX_LEN + 1), "limit": 10});
-    assert!(serde_json::from_value::<raep_types::HistoryPageRequest>(oversized).is_err());
-
-    let at_bound = json!({"cursor": "x".repeat(Cursor::MAX_LEN), "limit": 10});
-    let request: raep_types::HistoryPageRequest = serde_json::from_value(at_bound).unwrap();
-    assert_eq!(
-        request.cursor.map(|cursor| cursor.as_str().len()),
-        Some(Cursor::MAX_LEN)
-    );
-
-    // The same boundary applies to every field that carries a cursor, not only
-    // to the request.
-    let outcome = json!({"state": "page", "items": [], "next": "x".repeat(Cursor::MAX_LEN + 1)});
-    assert!(serde_json::from_value::<HistoryPageOutcome>(outcome).is_err());
-}
-
-#[test]
-fn every_pagination_outcome_is_distinct() {
-    assert!(HistoryPageOutcome::StaleCursor.is_terminal());
-    assert!(HistoryPageOutcome::ArchivedHistoryUnsupported.is_terminal());
-    assert!(!HistoryPageOutcome::Unavailable { retryable: true }.is_terminal());
-    assert!(HistoryPageOutcome::Page {
-        items: Vec::new(),
-        next: None,
-        revision: None
-    }
-    .is_terminal());
-    // A stale cursor never decodes as an empty final page.
-    let stale = serde_json::to_string(&HistoryPageOutcome::StaleCursor).unwrap();
-    let page = serde_json::to_string(&HistoryPageOutcome::Page {
-        items: Vec::new(),
-        next: None,
-        revision: None,
-    })
-    .unwrap();
-    assert_ne!(stale, page);
-}
-
-#[test]
-fn page_requests_are_validated_against_negotiated_bounds() {
-    let request = raep_types::HistoryPageRequest {
-        cursor: None,
-        limit: 50,
-        max_bytes: Some(1024),
-        order: Some(PageOrder::Descending),
-        include_rewound: false,
-    };
-    assert!(request.validate(100, 4096).is_ok());
-    assert!(request.validate(10, 4096).is_err());
-    assert!(request.validate(100, 512).is_err());
-}
-
-#[test]
-fn negotiation_does_not_grant_anything() {
-    let mut registry = raep_types::CapabilityRegistry::new();
-    registry.declare(raep_types::Capability::supported("approvals"));
-    let negotiated = registry.negotiate(&["approvals".to_owned()]);
-    assert_eq!(negotiated, vec!["approvals"]);
-    // Authorization is a separate decision made by an Authorizer; nothing in
-    // the negotiated set is a grant.
-    assert!(!negotiated.is_empty());
-}
-
 #[test]
 fn a_settled_execution_rejects_late_events() {
     let active = ExecutionLifecycle::Active;
     let settled = ExecutionLifecycle::Settled {
-        outcome: ExecutionOutcome::Cancelled { acknowledged: true },
+        outcome: ExecutionOutcome::Cancelled,
     };
     assert!(active.can_transition_to(&settled));
     assert!(!settled.can_transition_to(&active));
@@ -97,13 +15,13 @@ fn a_settled_execution_rejects_late_events() {
 fn activity_is_independent_of_lifecycle() {
     let mut activities = raep_types::ActivitySet::default();
     let tool = raep_types::Activity {
-        kind: raep_types::ActivityKind::ExecutingTool,
+        kind: raep_types::ActivityKind::ToolExecution,
         detail: Some("call-1".to_owned()),
     };
     activities.start(tool.clone());
     activities.start(tool.clone());
     assert_eq!(activities.active.len(), 1);
-    assert!(activities.contains(&raep_types::ActivityKind::ExecutingTool));
+    assert!(activities.contains(&raep_types::ActivityKind::ToolExecution));
     // No lifecycle transition is needed or implied.
     activities.finish(&tool);
     assert!(activities.active.is_empty());
@@ -112,9 +30,9 @@ fn activity_is_independent_of_lifecycle() {
 #[test]
 fn steering_states_have_explicit_terminals() {
     assert!(!SteeringState::Accepted.is_terminal());
-    assert!(!SteeringState::Queued.is_terminal());
+    assert!(!SteeringState::Deferred.is_terminal());
     assert!(SteeringState::Applied.is_terminal());
-    assert!(SteeringState::Superseded.is_terminal());
+    assert!(SteeringState::Rejected.is_terminal());
 }
 
 #[test]
@@ -125,8 +43,8 @@ fn presentation_views_are_bounded() {
         ..PresentationLimits::default()
     };
     let view = View {
-        id: "v1".to_owned(),
-        resource: "session:1".to_owned(),
+        id: ViewId::generate(),
+        resource: ResourceRef::Session(SessionId::generate()),
         revision: 1,
         title: None,
         accessible_label: None,
@@ -195,7 +113,7 @@ fn an_unknown_component_kind_does_not_destroy_the_view() {
     // the fallback must remain reachable exactly when it is needed.
     let document = json!({
         "id": "v1",
-        "resource": "session:1",
+        "resource": {"session":"1"},
         "revision": 3,
         "title": null,
         "accessible_label": null,
@@ -218,7 +136,7 @@ fn an_unknown_component_kind_does_not_destroy_the_view() {
     // The same holds for a nested unknown kind inside a known container.
     let nested = json!({
         "id": "v1",
-        "resource": "session:1",
+        "resource": {"session":"1"},
         "revision": 3,
         "title": null,
         "accessible_label": null,
@@ -254,8 +172,8 @@ fn view_metadata_title_and_labels_are_bounded() {
         ..PresentationLimits::default()
     };
     let mut view = View {
-        id: "v1".to_owned(),
-        resource: "s:1".to_owned(),
+        id: ViewId::generate(),
+        resource: ResourceRef::Session(SessionId::generate()),
         revision: 1,
         title: None,
         accessible_label: None,
@@ -310,8 +228,8 @@ fn a_view_over_the_total_byte_bound_is_rejected() {
         ..PresentationLimits::default()
     };
     let small = View {
-        id: "v1".to_owned(),
-        resource: "session:1".to_owned(),
+        id: ViewId::generate(),
+        resource: ResourceRef::Session(SessionId::generate()),
         revision: 1,
         title: None,
         accessible_label: None,
@@ -387,7 +305,7 @@ fn a_decoded_view_is_validated() {
     }
     let too_deep = json!({
         "id": "v1",
-        "resource": "session:1",
+        "resource": {"session":"1"},
         "revision": 1,
         "title": null,
         "accessible_label": null,
@@ -426,26 +344,31 @@ fn an_unknown_presentation_kind_decodes_to_a_known_fallback() {
 
 fn descriptor() -> OperationDescriptor {
     OperationDescriptor {
-        id: "raep.history.page".to_owned(),
-        namespace: None,
-        version: "1".to_owned(),
+        id: OperationContractId {
+            name: "acme.page".parse().unwrap(),
+            version: "1".parse().unwrap(),
+        },
+        scope: Scope::Standard(StandardScope::Observe),
         title: "Read history".to_owned(),
         description: None,
         input_schema: json!({"type": "object", "$ref": "#/$defs/page"}),
-        output_schema: None,
-        resources: vec!["session".to_owned()],
-        requires: vec!["history".to_owned()],
+        output_schema: json!({}),
+        resources: vec![ResourceKind::Session],
+        requires: CapabilitySet::new(),
         side_effect: SideEffect::ReadOnly,
         mode: raep_types::InvocationMode::Immediate,
-        cancellable: false,
-        progress: false,
+
         idempotency: raep_types::Idempotency::Natural,
     }
 }
 
 #[test]
 fn a_protocol_relative_ref_is_rejected() {
-    for reference in ["//evil.example/x", "//evil.example/schema.json#/a"] {
+    for reference in [
+        "/properties/a",
+        "//evil.example/x",
+        "//evil.example/schema.json#/a",
+    ] {
         let descriptor = OperationDescriptor {
             input_schema: json!({"$ref": reference}),
             ..descriptor()
@@ -461,9 +384,7 @@ fn a_protocol_relative_ref_is_rejected() {
 
     // Nested references are walked, not only the top level.
     let nested = OperationDescriptor {
-        output_schema: Some(
-            json!({"properties": {"a": {"items": [{"$ref": "//evil.example/y"}]}}}),
-        ),
+        output_schema: json!({"properties": {"a": {"items": [{"$ref": "//evil.example/y"}]}}}),
         ..descriptor()
     };
     assert!(matches!(
@@ -472,7 +393,7 @@ fn a_protocol_relative_ref_is_rejected() {
     ));
 
     // Local fragments and pointers still pass.
-    for reference in ["#/$defs/page", "/properties/a", "#"] {
+    for reference in ["#/$defs/page", "#"] {
         let descriptor = OperationDescriptor {
             input_schema: json!({"$ref": reference}),
             ..descriptor()
@@ -545,96 +466,6 @@ fn descriptors_reject_remote_references_and_oversized_schemas() {
 }
 
 #[test]
-fn extension_namespaces_are_validated() {
-    assert!(is_valid_namespace("acme"));
-    assert!(is_valid_namespace("acme.ops-v2"));
-    assert!(is_valid_namespace("0day"));
-    assert!(!is_valid_namespace(""));
-    assert!(!is_valid_namespace("Acme"));
-    assert!(!is_valid_namespace("-acme"));
-    // The grammar is positional: the first character is the only one without
-    // the wider set, so an operator that accepts it for a wrong reason shows up
-    // here.
-    assert!(!is_valid_namespace("a INVALID"));
-    assert!(!is_valid_namespace("a/invalid"));
-    assert!(!is_valid_namespace("a💥"));
-    assert!(!is_valid_namespace("a "));
-    assert!(!is_valid_namespace("a\u{7f}"));
-    assert!(!is_valid_namespace("a.b c"));
-    assert!(!is_valid_namespace("acme\n"));
-    // The grammar is unbounded, the accepted identifier is not.
-    assert!(!is_valid_namespace(
-        &"a".repeat(raep_types::MAX_NAMESPACE_CHARS + 1)
-    ));
-    assert!(is_valid_namespace(
-        &"a".repeat(raep_types::MAX_NAMESPACE_CHARS)
-    ));
-}
-
-#[test]
-fn a_namespace_may_not_contain_arbitrary_characters() {
-    for namespace in ["a ", "a/b", "a💥", "a\ta", "aA", "a,b", "a b"] {
-        assert!(!is_valid_namespace(namespace), "{namespace:?}");
-    }
-    // A descriptor carrying such a namespace is refused, not only the helper.
-    let descriptor = OperationDescriptor {
-        namespace: Some("a INVALID".to_owned()),
-        ..descriptor()
-    };
-    assert_eq!(
-        descriptor.validate(64 * 1024),
-        Err(DescriptorError::InvalidNamespace)
-    );
-}
-
-#[test]
-fn capability_negotiation_is_not_authorization() {
-    let mut registry = raep_types::CapabilityRegistry::new();
-    registry.declare(raep_types::Capability::supported("transport.ws"));
-    registry.declare(
-        raep_types::Capability::supported("history")
-            .in_profile("history")
-            .requiring("transport.ws"),
-    );
-    registry
-        .declare(raep_types::Capability::supported("presentation").requiring("absent.capability"));
-    let negotiated = registry.negotiate(&[
-        "transport.ws".to_owned(),
-        "history".to_owned(),
-        "presentation".to_owned(),
-    ]);
-    assert_eq!(negotiated, vec!["transport.ws", "history"]);
-    // A negotiated capability is still not a grant.
-    assert!(registry.supports("history"));
-}
-
-#[test]
-fn a_relationship_is_not_a_grant() {
-    let mut links = raep_types::ResourceLinks::default();
-    links.relate(raep_types::Relationship {
-        from: "parent".to_owned(),
-        to: "child".to_owned(),
-        kind: raep_types::RelationshipKind::Child,
-        provenance: None,
-    });
-    assert!(!links.permits("parent-user", "control", 0));
-
-    links.grant(
-        "parent-user",
-        raep_types::Grant {
-            resource: "child".to_owned(),
-            operation: "control".to_owned(),
-            delegable: false,
-            expires_at: Some(100),
-        },
-    );
-    assert!(links.permits("parent-user", "control", 99));
-    assert!(!links.permits("parent-user", "control", 100));
-    assert!(!links.permits("parent-user", "cancel", 0));
-    assert!(!links.permits("stranger", "control", 0));
-}
-
-#[test]
 fn usage_never_represents_missing_values_as_zero() {
     let usage = UsageObservation::default();
     let encoded = serde_json::to_value(&usage).unwrap();
@@ -650,115 +481,4 @@ fn usage_never_represents_missing_values_as_zero() {
     let encoded = serde_json::to_value(&observed).unwrap();
     assert_eq!(encoded["input_tokens"]["value"], 0);
     assert_eq!(encoded["input_tokens"]["source"], "provider");
-}
-
-#[test]
-fn an_extension_namespace_must_prefix_its_operation_id() {
-    use raep_types::{DescriptorError, Idempotency, InvocationMode, SideEffect};
-    use raep_types::{OperationDescriptor, MAX_SCHEMA_BYTES};
-    let descriptor = OperationDescriptor {
-        id: "acme.echo".to_owned(),
-        namespace: Some("acme".to_owned()),
-        version: "1".to_owned(),
-        title: "Echo".to_owned(),
-        description: None,
-        input_schema: serde_json::json!({"type": "object"}),
-        output_schema: None,
-        resources: vec!["session".to_owned()],
-        requires: Vec::new(),
-        side_effect: SideEffect::ReadOnly,
-        mode: InvocationMode::Immediate,
-        cancellable: false,
-        progress: false,
-        idempotency: Idempotency::Natural,
-    };
-    descriptor.validate(MAX_SCHEMA_BYTES).unwrap();
-
-    // A namespace that is not the id's prefix is a lie about ownership.
-    let mut mismatched = descriptor.clone();
-    mismatched.namespace = Some("other".to_owned());
-    assert_eq!(
-        mismatched.validate(MAX_SCHEMA_BYTES),
-        Err(DescriptorError::NamespaceMismatch)
-    );
-
-    // A namespaced id with no declared namespace is equally inconsistent.
-    let mut unnamed = descriptor.clone();
-    unnamed.namespace = None;
-    unnamed.id = "X_acme_echo".to_owned();
-    assert_eq!(
-        unnamed.validate(MAX_SCHEMA_BYTES),
-        Err(DescriptorError::NamespaceMismatch)
-    );
-}
-
-#[test]
-fn a_descriptor_is_discoverable_only_when_it_is_registered() {
-    use raep_types::{CatalogError, OperationCatalog, OperationDescriptor, MAX_SCHEMA_BYTES};
-    use raep_types::{Idempotency, InvocationMode, SideEffect};
-    let descriptor = OperationDescriptor {
-        id: "acme.echo".to_owned(),
-        namespace: Some("acme".to_owned()),
-        version: "1".to_owned(),
-        title: "Echo".to_owned(),
-        description: None,
-        input_schema: serde_json::json!({"type": "object", "required": ["text"]}),
-        output_schema: None,
-        resources: vec!["session".to_owned()],
-        requires: Vec::new(),
-        side_effect: SideEffect::ReadOnly,
-        mode: InvocationMode::Immediate,
-        cancellable: false,
-        progress: false,
-        idempotency: Idempotency::Natural,
-    };
-    let mut catalog = OperationCatalog::new(1);
-    assert!(catalog.latest("acme.echo").is_none());
-    catalog
-        .register(descriptor.clone(), MAX_SCHEMA_BYTES)
-        .unwrap();
-    assert!(catalog.contains("acme.echo", "1"));
-    assert_eq!(
-        catalog.register(descriptor, MAX_SCHEMA_BYTES),
-        Err(CatalogError::AlreadyRegistered {
-            id: "acme.echo".to_owned(),
-            version: "1".to_owned()
-        })
-    );
-}
-
-#[test]
-fn an_invocation_payload_must_carry_the_required_properties() {
-    use raep_types::{
-        check_required_properties, InvocationError, OperationDescriptor, MAX_SCHEMA_BYTES,
-    };
-    use raep_types::{Idempotency, InvocationMode, SideEffect};
-    let descriptor = OperationDescriptor {
-        id: "acme.echo".to_owned(),
-        namespace: Some("acme".to_owned()),
-        version: "1".to_owned(),
-        title: "Echo".to_owned(),
-        description: None,
-        input_schema: serde_json::json!({"type": "object", "required": ["text"]}),
-        output_schema: None,
-        resources: vec!["session".to_owned()],
-        requires: Vec::new(),
-        side_effect: SideEffect::ReadOnly,
-        mode: InvocationMode::Immediate,
-        cancellable: false,
-        progress: false,
-        idempotency: Idempotency::Natural,
-    };
-    descriptor.validate(MAX_SCHEMA_BYTES).unwrap();
-    check_required_properties(&descriptor, &serde_json::json!({"text": "hi"})).unwrap();
-    assert_eq!(
-        check_required_properties(&descriptor, &serde_json::json!({})),
-        Err(InvocationError::MissingProperty {
-            property: "text".to_owned()
-        })
-    );
-    assert_eq!(
-        check_required_properties(&descriptor, &serde_json::json!("not an object")),
-        Err(InvocationError::PayloadNotAnObject)
-    );
 }
