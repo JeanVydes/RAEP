@@ -144,3 +144,36 @@ fn replay_rejection_preserves_an_empty_retained_window() -> Result<(), serde_jso
     assert!(serde_json::to_value(plain)?.get("replay_gap").is_none());
     Ok(())
 }
+
+#[test]
+fn a_view_read_never_falls_back_to_core_resource_access() -> Result<(), serde_json::Error> {
+    let mut frame = json!({
+        "header":{"version":"2.0","timestamp":1,"id":"f","metadata":null},
+        "message":{"type":"request.presentation","payload":{"attachment":"a","resource":{"session":"s"}}}
+    });
+    let read = serde_json::from_value::<Frame>(frame.clone())?;
+    assert_eq!(
+        read.frame_kind().capability(),
+        Some(StandardCapability::Presentation)
+    );
+    assert!(matches!(
+        read,
+        Frame::Request(Envelope {
+            message: Request::Presentation(_),
+            ..
+        })
+    ));
+    if let Some(name) = frame.pointer_mut("/message/type") {
+        *name = json!("request.resource");
+    }
+    let core = serde_json::from_value::<Frame>(frame)?;
+    assert_eq!(core.frame_kind().capability(), None);
+    assert!(matches!(
+        core,
+        Frame::Request(Envelope {
+            message: Request::Resource(_),
+            ..
+        })
+    ));
+    Ok(())
+}
