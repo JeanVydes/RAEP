@@ -210,7 +210,9 @@ fn wait_for_fence(root: &Path) {
     let Some(deadline) = store(root).lease_deadline_ms(session().as_str()).unwrap() else {
         return;
     };
-    let expiry = UNIX_EPOCH + Duration::from_millis(deadline.try_into().unwrap());
+    let expiry = UNIX_EPOCH
+        .checked_add(Duration::from_millis(deadline.try_into().unwrap()))
+        .unwrap();
     if let Ok(wait) = expiry.duration_since(SystemTime::now()) {
         assert!(
             wait <= Duration::from_secs(30),
