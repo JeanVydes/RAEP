@@ -14,7 +14,7 @@ raep-server = { path = "../raep-server" }
 raep-ports = { path = "../raep-ports" }
 raep-types = { path = "../raep-types" }
 serde_json.workspace = true
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
 futures-lite = "2"
