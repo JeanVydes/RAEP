@@ -5,11 +5,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Hello {
-    /// server version for this Hello.
+    /// Implementation version, not a wire version.
     pub server_version: String,
-    /// capabilities for this Hello.
+    /// Offered mechanisms, not authority grants.
     pub capabilities: Vec<AdvertisedCapability>,
-    /// limits for this Hello.
+    /// Effective server resource bounds.
     pub limits: HelloLimits,
 }
 
@@ -17,9 +17,9 @@ pub struct Hello {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HelloLimits {
-    /// max frame bytes for this HelloLimits.
+    /// Maximum encoded bytes per frame before decoding.
     pub max_frame_bytes: u64,
-    /// replay buffer events for this HelloLimits.
+    /// Maximum number of retained events per stream.
     pub replay_buffer_events: u64,
 }
 
@@ -27,9 +27,9 @@ pub struct HelloLimits {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Negotiate {
-    /// client for this Negotiate.
+    /// Client-supplied correlation identity, not proof of access.
     pub client: ClientId,
-    /// capabilities for this Negotiate.
+    /// Offered mechanisms, not authority grants.
     pub capabilities: Vec<AdvertisedCapability>,
 }
 
@@ -37,9 +37,9 @@ pub struct Negotiate {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Welcome {
-    /// connection for this Welcome.
+    /// Physical transport identity assigned by the server.
     pub connection: ConnectionId,
-    /// capabilities for this Welcome.
+    /// Final support intersection for this connection.
     pub capabilities: CapabilitySet,
 }
 
@@ -47,9 +47,9 @@ pub struct Welcome {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Ack {
-    /// attachment for this Ack.
+    /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
-    /// position for this Ack.
+    /// Highest contiguous position received on this attachment.
     pub position: StreamPosition,
 }
 
@@ -62,9 +62,9 @@ pub struct Heartbeat {}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Replay {
-    /// attachment for this Replay.
+    /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
-    /// after for this Replay.
+    /// Exclusive cursor; absence requests replay from origin.
     pub after: Option<StreamPosition>,
 }
 
@@ -77,9 +77,9 @@ pub struct DiscoverRequest {}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DiscoveryResult {
-    /// agents for this DiscoveryResult.
+    /// Public agent descriptors visible to this principal.
     pub agents: Vec<AgentDescriptor>,
-    /// operations for this DiscoveryResult.
+    /// Callable contracts, each identified by exact name and version.
     pub operations: Vec<OperationDescriptor>,
 }
 
@@ -87,13 +87,13 @@ pub struct DiscoveryResult {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentDescriptor {
-    /// id for this AgentDescriptor.
+    /// Stable identifier within its typed domain.
     pub id: AgentId,
-    /// name for this AgentDescriptor.
+    /// Case-sensitive public name.
     pub name: String,
-    /// description for this AgentDescriptor.
+    /// Optional public summary.
     pub description: Option<String>,
-    /// resources for this AgentDescriptor.
+    /// Public references, each subject to its own access check.
     pub resources: Vec<ResourceRef>,
 }
 
@@ -104,11 +104,11 @@ pub struct AttachRequest {
     /// Replay strictly after this position, or from origin if absent.
     /// An unavailable retained prefix is a gap, not a successful empty replay.
     pub after: Option<StreamPosition>,
-    /// target for this AttachRequest.
+    /// Create a new session for an agent or access an existing session.
     pub target: SessionTarget,
-    /// mode for this AttachRequest.
+    /// Remote role, independent of authentication.
     pub mode: AttachMode,
-    /// invocation for this AttachRequest.
+    /// Stable request identity across retransmissions.
     pub invocation: InvocationId,
 }
 
@@ -119,13 +119,13 @@ pub struct Attachment {
     /// Last allocated position in this stream at registration, not an ACK.
     /// Absent only if no position has ever been allocated.
     pub high_water: Option<Sequence>,
-    /// session for this Attachment.
+    /// Logical session independent of the current transport.
     pub session: SessionId,
-    /// attachment for this Attachment.
+    /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
-    /// stream for this Attachment.
+    /// Stream identity retained across reconnect, replaced on logical reset.
     pub stream: StreamId,
-    /// mode for this Attachment.
+    /// Remote role, independent of authentication.
     pub mode: AttachMode,
 }
 
@@ -133,7 +133,7 @@ pub struct Attachment {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DetachRequest {
-    /// attachment for this DetachRequest.
+    /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
 }
 
@@ -141,9 +141,9 @@ pub struct DetachRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CloseRequest {
-    /// attachment for this CloseRequest.
+    /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
-    /// invocation for this CloseRequest.
+    /// Stable request identity across retransmissions.
     pub invocation: InvocationId,
 }
 
@@ -151,9 +151,9 @@ pub struct CloseRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceRequest {
-    /// attachment for this ResourceRequest.
+    /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
-    /// resource for this ResourceRequest.
+    /// Target to authorize independently of the calling session.
     pub resource: ResourceRef,
 }
 
@@ -161,9 +161,9 @@ pub struct ResourceRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceResult {
-    /// resource for this ResourceResult.
+    /// Target to authorize independently of the calling session.
     pub resource: ResourceRef,
-    /// content for this ResourceResult.
+    /// Ordered nonempty visible content.
     pub content: Content,
 }
 
@@ -171,11 +171,11 @@ pub struct ResourceResult {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitRequest {
-    /// attachment for this SubmitRequest.
+    /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
-    /// invocation for this SubmitRequest.
+    /// Stable request identity across retransmissions.
     pub invocation: InvocationId,
-    /// message for this SubmitRequest.
+    /// Complete input with its own message identity.
     pub message: Message,
 }
 
@@ -183,7 +183,7 @@ pub struct SubmitRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionAccepted {
-    /// execution for this ExecutionAccepted.
+    /// Execution identity, independent of request correlation.
     pub execution: ExecutionId,
 }
 
@@ -191,11 +191,11 @@ pub struct ExecutionAccepted {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CancelRequest {
-    /// attachment for this CancelRequest.
+    /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
-    /// invocation for this CancelRequest.
+    /// Stable request identity across retransmissions.
     pub invocation: InvocationId,
-    /// execution for this CancelRequest.
+    /// Execution identity, independent of request correlation.
     pub execution: ExecutionId,
 }
 
@@ -203,15 +203,15 @@ pub struct CancelRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InvokeRequest {
-    /// attachment for this InvokeRequest.
+    /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
-    /// invocation for this InvokeRequest.
+    /// Stable request identity across retransmissions.
     pub invocation: InvocationId,
-    /// contract for this InvokeRequest.
+    /// Exact discovered operation and contract version.
     pub contract: OperationContractId,
-    /// resource for this InvokeRequest.
+    /// Target to authorize independently of the calling session.
     pub resource: ResourceRef,
-    /// input for this InvokeRequest.
+    /// Dynamic value to validate before invocation.
     pub input: serde_json::Value,
 }
 
@@ -219,13 +219,13 @@ pub struct InvokeRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InteractionResponse {
-    /// attachment for this InteractionResponse.
+    /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
-    /// invocation for this InteractionResponse.
+    /// Stable request identity across retransmissions.
     pub invocation: InvocationId,
-    /// interaction for this InteractionResponse.
+    /// Pending challenge to resolve at most once.
     pub interaction: InteractionId,
-    /// answer for this InteractionResponse.
+    /// Response matching the original challenge type.
     pub answer: InteractionAnswer,
 }
 
@@ -233,13 +233,13 @@ pub struct InteractionResponse {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SteerRequest {
-    /// attachment for this SteerRequest.
+    /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
-    /// invocation for this SteerRequest.
+    /// Stable request identity across retransmissions.
     pub invocation: InvocationId,
-    /// execution for this SteerRequest.
+    /// Execution identity, independent of request correlation.
     pub execution: ExecutionId,
-    /// content for this SteerRequest.
+    /// Ordered nonempty visible content.
     pub content: Content,
 }
 
@@ -247,11 +247,11 @@ pub struct SteerRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SteeringUpdate {
-    /// execution for this SteeringUpdate.
+    /// Execution identity, independent of request correlation.
     pub execution: ExecutionId,
-    /// invocation for this SteeringUpdate.
+    /// Stable request identity across retransmissions.
     pub invocation: InvocationId,
-    /// state for this SteeringUpdate.
+    /// Latest confirmed disposition, not an inferred result.
     pub state: SteeringState,
 }
 
@@ -259,15 +259,15 @@ pub struct SteeringUpdate {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StreamInputRequest {
-    /// attachment for this StreamInputRequest.
+    /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
-    /// invocation for this StreamInputRequest.
+    /// Stable request identity across retransmissions.
     pub invocation: InvocationId,
-    /// message for this StreamInputRequest.
+    /// Identity of the message being updated.
     pub message: MessageId,
-    /// index for this StreamInputRequest.
+    /// Zero-based contiguous fragment or part index.
     pub index: u32,
-    /// chunk for this StreamInputRequest.
+    /// Next fragment or explicit stream termination.
     pub chunk: InputChunk,
 }
 
@@ -275,14 +275,14 @@ pub struct StreamInputRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TransferRequest {
-    /// attachment for this TransferRequest.
+    /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
-    /// invocation for this TransferRequest.
+    /// Stable request identity across retransmissions.
     pub invocation: InvocationId,
-    /// resource for this TransferRequest.
+    /// Target to authorize independently of the calling session.
     pub resource: ResourceRef,
-    /// offset for this TransferRequest.
+    /// Zero-based byte offset of the next fragment.
     pub offset: u64,
-    /// chunk for this TransferRequest.
+    /// Next fragment or explicit stream termination.
     pub chunk: TransferChunk,
 }

@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Message {
-    /// id for this Message.
+    /// Stable identifier within its typed domain.
     pub id: MessageId,
-    /// content for this Message.
+    /// Ordered nonempty visible content.
     pub content: Content,
 }
 
@@ -15,9 +15,9 @@ pub struct Message {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionContent {
-    /// name for this ExtensionContent.
+    /// Case-sensitive public name.
     pub name: ExtensionName,
-    /// payload for this ExtensionContent.
+    /// Extension-owned JSON subject to the carrier frame bound.
     pub payload: serde_json::Value,
 }
 
@@ -25,11 +25,11 @@ pub struct ExtensionContent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PartAdded {
-    /// message for this PartAdded.
+    /// Identity of the message being updated.
     pub message: MessageId,
-    /// index for this PartAdded.
+    /// Zero-based contiguous fragment or part index.
     pub index: u32,
-    /// part for this PartAdded.
+    /// New complete part at the next contiguous index.
     pub part: ContentPart,
 }
 
@@ -37,13 +37,13 @@ pub struct PartAdded {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PartDelta {
-    /// message for this PartDelta.
+    /// Identity of the message being updated.
     pub message: MessageId,
-    /// index for this PartDelta.
+    /// Zero-based index of the text part to extend.
     pub index: u32,
-    /// offset for this PartDelta.
+    /// Zero-based byte offset of the next fragment.
     pub offset: u64,
-    /// text for this PartDelta.
+    /// Visible UTF-8 text appended without interpreting it as structured content.
     pub text: String,
 }
 /// Visible content. Media references resolve to host-validated resources.

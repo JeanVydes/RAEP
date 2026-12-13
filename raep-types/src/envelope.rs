@@ -31,7 +31,7 @@ pub const WIRE_VERSION: &str = "2.0";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Correlation {
-    /// request for this Correlation.
+    /// Frame being answered; mandatory even for rejections.
     pub request: FrameId,
 }
 
@@ -39,11 +39,11 @@ pub struct Correlation {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EventPosition {
-    /// session for this EventPosition.
+    /// Logical session independent of the current transport.
     pub session: SessionId,
-    /// position for this EventPosition.
+    /// Stream and sequence allocated by the single sequencing authority.
     pub position: StreamPosition,
-    /// request for this EventPosition.
+    /// Originating request frame, if the observation was solicited.
     pub request: Option<FrameId>,
 }
 
@@ -51,13 +51,13 @@ pub struct EventPosition {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Header<T> {
-    /// version for this Header<T>.
+    /// Negotiated protocol baseline.
     pub version: WireVersion,
-    /// id for this Header<T>.
+    /// Stable identifier within its typed domain.
     pub id: FrameId,
-    /// timestamp for this Header<T>.
+    /// Sender time in Unix milliseconds; not a source of ordering.
     pub timestamp: i64,
-    /// metadata for this Header<T>.
+    /// Direction-specific correlation or sequencing data; null for requests and control.
     pub metadata: T,
 }
 

@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Observed<T> {
-    /// execution for this Observed<T>.
+    /// Execution identity, independent of request correlation.
     pub execution: ExecutionId,
-    /// value for this Observed<T>.
+    /// Host-published observation associated with this execution.
     pub value: T,
 }
 
@@ -15,9 +15,9 @@ pub struct Observed<T> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OperationOutput {
-    /// contract for this OperationOutput.
+    /// Exact discovered operation and contract version.
     pub contract: OperationContractId,
-    /// output for this OperationOutput.
+    /// Value validated against the registered output schema.
     pub output: serde_json::Value,
 }
 
@@ -25,11 +25,11 @@ pub struct OperationOutput {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionEvent {
-    /// name for this ExtensionEvent.
+    /// Case-sensitive public name.
     pub name: ExtensionName,
-    /// resource for this ExtensionEvent.
+    /// Target to authorize independently of the calling session.
     pub resource: ResourceRef,
-    /// payload for this ExtensionEvent.
+    /// Extension-owned JSON subject to the carrier frame bound.
     pub payload: serde_json::Value,
 }
 
@@ -37,11 +37,11 @@ pub struct ExtensionEvent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToolCall {
-    /// id for this ToolCall.
+    /// Stable identifier within its typed domain.
     pub id: ToolCallId,
-    /// name for this ToolCall.
+    /// Case-sensitive public name.
     pub name: ToolName,
-    /// arguments for this ToolCall.
+    /// Host-defined public tool arguments, not an instruction to execute.
     pub arguments: serde_json::Value,
 }
 
@@ -49,9 +49,9 @@ pub struct ToolCall {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToolProgress {
-    /// id for this ToolProgress.
+    /// Stable identifier within its typed domain.
     pub id: ToolCallId,
-    /// detail for this ToolProgress.
+    /// Public description of progress.
     pub detail: String,
 }
 
@@ -59,9 +59,9 @@ pub struct ToolProgress {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToolSettlement {
-    /// id for this ToolSettlement.
+    /// Stable identifier within its typed domain.
     pub id: ToolCallId,
-    /// result for this ToolSettlement.
+    /// Final success or failure, not an approval decision.
     pub result: ToolResult,
 }
 
@@ -69,11 +69,11 @@ pub struct ToolSettlement {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InteractionOpened {
-    /// id for this InteractionOpened.
+    /// Stable identifier within its typed domain.
     pub id: InteractionId,
-    /// expires at ms for this InteractionOpened.
+    /// Exclusive expiry in Unix milliseconds.
     pub expires_at_ms: i64,
-    /// request for this InteractionOpened.
+    /// Typed challenge defining the permitted answer.
     pub request: InteractionRequest,
 }
 
@@ -81,9 +81,9 @@ pub struct InteractionOpened {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionInteraction {
-    /// name for this ExtensionInteraction.
+    /// Case-sensitive public name.
     pub name: ExtensionName,
-    /// payload for this ExtensionInteraction.
+    /// Extension-owned JSON subject to the carrier frame bound.
     pub payload: serde_json::Value,
 }
 /// An immediate result or an observable execution with eventual output.

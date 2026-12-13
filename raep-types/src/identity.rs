@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 )]
 #[serde(deny_unknown_fields)]
 pub struct Principal {
-    /// subject for this Principal.
+    /// Authenticated subject within the optional tenant.
     pub subject: SubjectId,
-    /// tenant for this Principal.
+    /// Tenant boundary; absence differs from any named tenant.
     pub tenant: Option<TenantId>,
 }
 
@@ -19,9 +19,9 @@ pub struct Principal {
 )]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionResourceRef {
-    /// kind for this ExtensionResourceRef.
+    /// Namespaced extension resource class.
     pub kind: ExtensionName,
-    /// id for this ExtensionResourceRef.
+    /// Stable identifier within its typed domain.
     pub id: ResourceId,
 }
 
@@ -31,9 +31,9 @@ pub struct ExtensionResourceRef {
 )]
 #[serde(deny_unknown_fields)]
 pub struct OperationContractId {
-    /// name for this OperationContractId.
+    /// Case-sensitive public name.
     pub name: ExtensionName,
-    /// version for this OperationContractId.
+    /// Opaque exact version, never compared as an ordered string.
     pub version: ContractVersion,
 }
 
@@ -43,9 +43,9 @@ pub struct OperationContractId {
 )]
 #[serde(deny_unknown_fields)]
 pub struct StreamPosition {
-    /// stream for this StreamPosition.
+    /// Stream identity retained across reconnect, replaced on logical reset.
     pub stream: StreamId,
-    /// sequence for this StreamPosition.
+    /// Strictly positive position, unique within the stream.
     pub sequence: Sequence,
 }
 /// Standard authority categories.
@@ -201,8 +201,8 @@ pub type Sequence = std::num::NonZeroU64;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProtocolError {
-    /// code for this ProtocolError.
+    /// Stable machine-readable failure category.
     pub code: ErrorCode,
-    /// message for this ProtocolError.
+    /// Public diagnostic without internal credentials or traces.
     pub message: String,
 }
