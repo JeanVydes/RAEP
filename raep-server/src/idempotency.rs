@@ -87,9 +87,10 @@ pub fn request_fingerprint(
             &r.invocation,
             (&r.resource, r.offset, &r.chunk),
         ),
-        Request::Discover(_) | Request::Detach(_) | Request::Resource(_) | Request::Presentation(_) => {
-            Err(FingerprintError::NotAnEffect)
-        }
+        Request::Discover(_)
+        | Request::Detach(_)
+        | Request::Resource(_)
+        | Request::Presentation(_) => Err(FingerprintError::NotAnEffect),
     }
 }
 

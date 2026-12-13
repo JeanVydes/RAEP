@@ -7,6 +7,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+raep-transport = { path = "../raep-transport" }
 axum = { version = "0.8", features = ["ws"] }
 raep-core = { path = "../raep-core" }
 futures-util = "0.3"

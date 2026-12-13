@@ -234,7 +234,7 @@ pub(crate) fn lifecycle(event: &Event) -> Option<ExecutionLifecycle> {
     match event {
         Event::Execution(event) => match &event.observation {
             ExecutionObservation::Lifecycle(lifecycle) => Some(lifecycle.clone()),
-            ExecutionObservation::Activity(_) => None,
+            ExecutionObservation::Activities(_) | ExecutionObservation::UnknownState { .. } => None,
         },
         _ => None,
     }

@@ -17,6 +17,7 @@ raep-server = { path = "../raep-server" }
 raep-core = { path = "../raep-core" }
 futures-lite = "2"
 [dev-dependencies]
+raep-transport = { path = "../raep-transport" }
 jsonschema.workspace = true
 raep-memory = { path = "../raep-memory" }
 # The black-box carrier driver serves the reference server and speaks to it

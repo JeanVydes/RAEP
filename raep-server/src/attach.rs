@@ -52,10 +52,11 @@ impl ProtocolServer {
         let session = self.session(&id)?;
         self.prepare_session(&session).await?;
         self.validate_connection(connection, clock.now()?)?;
-        let response = self.bind_session(connection, &session, request, clock)?;
-        release(&mut barrier);
         self.resume_session(&session, connection, clock.now()?)
             .await?;
+        self.validate_connection(connection, clock.now()?)?;
+        let response = self.bind_session(connection, &session, request, clock)?;
+        release(&mut barrier);
         Ok(Response::Attached(response))
     }
 
@@ -73,7 +74,7 @@ impl ProtocolServer {
             request.invocation.clone(),
         );
         let receipt = OperationReceipt::new(&Request::Attach(request.clone()), key)?;
-        let chosen = {
+        let reservation = {
             let mut state = self
                 .bootstrap
                 .lock()
@@ -84,19 +85,19 @@ impl ProtocolServer {
                 .checked_sub(self.retention_millis)
                 .ok_or(ServerError::InvalidDurableBinding)?;
             state.expire(expiry);
-            match state.admit(&receipt.key, &receipt.fingerprint)? {
+            let decision = match state.admit(&receipt.key, &receipt.fingerprint)? {
                 Admission::Indeterminate => {
                     state.retry_indeterminate(&receipt.key, &receipt.fingerprint)?
                 }
                 other => other,
+            };
+            match decision {
+                Admission::Reserved(value) => value,
+                Admission::Recorded { outcome, .. } => return Ok(outcome.clone()),
+                Admission::InFlight => return Err(ServerError::OperationInFlight),
+                Admission::Conflict => return Err(ServerError::IdempotencyConflict),
+                Admission::Indeterminate => return Err(ServerError::Indeterminate),
             }
-        };
-        let reservation = match chosen {
-            Admission::Reserved(value) => value,
-            Admission::Recorded { outcome, .. } => return Ok(outcome),
-            Admission::InFlight => return Err(ServerError::OperationInFlight),
-            Admission::Conflict => return Err(ServerError::IdempotencyConflict),
-            Admission::Indeterminate => return Err(ServerError::Indeterminate),
         };
         // A stable create belongs to the runtime even if it outlives this
         // transport. The guard preserves uncertainty if the future is dropped.
@@ -130,10 +131,6 @@ impl ProtocolServer {
             return Err(ServerError::InvalidDurableBinding);
         }
         let mut state = session.state();
-        let expected = state
-            .attachments
-            .controller()
-            .map(|current| current.generation());
         let state = &mut *state;
         let generation = state
             .delivery
@@ -142,7 +139,7 @@ impl ProtocolServer {
                 attachment.clone(),
                 connection.principal().clone(),
                 request.access,
-                expected,
+                None,
                 request.after.as_ref(),
             )
             .map_err(ServerError::Wire)?;

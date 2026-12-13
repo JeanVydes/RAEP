@@ -11,10 +11,10 @@ use crate::{
     ServerError,
 };
 use raep_core::OperationKey;
-use raep_ports::{Authorizer, InvocationContext, ScopeCheck};
+use raep_ports::{Authorizer, InvocationContext, OperationIntent, ScopeCheck};
 use raep_types::{
-    AttachMode, ContentPart, Idempotency, InvocationOutcome, Request, ResourceRef, Response, Scope,
-    SessionId, StandardErrorCode, StandardScope,
+    AttachMode, ContentPart, Idempotency, InvocationOutcome, Request, Response, Scope, SessionId,
+    StandardErrorCode, StandardScope,
 };
 use std::sync::Arc;
 
@@ -70,7 +70,7 @@ impl ProtocolServer {
         };
         let task_slot = self.tasks.reserve()?;
         let admitted = match self
-            .reserve_effect(session.clone(), receipt, &request, clock.now()?, retry)
+            .reserve_effect(session.clone(), receipt, intent, clock.now()?, retry)
             .await?
         {
             AdmissionResult::Replay(response) => {

@@ -150,7 +150,7 @@ impl ProtocolServer {
         match request {
             Request::Discover(_) => {
                 release(&mut barrier);
-                self.discover(connection).await
+                self.discover(authorizer, connection).await
             }
             Request::Attach(request) => {
                 self.attach_request(connection, request, clock, barrier)
@@ -161,6 +161,10 @@ impl ProtocolServer {
                 self.detach_request(connection, &session, &request.attachment, generation, clock)?;
                 release(&mut barrier);
                 Ok(Response::Detached(request.attachment))
+            }
+            Request::Presentation(request) => {
+                release(&mut barrier);
+                self.present(authorizer, connection, request.resource).await
             }
             Request::Resource(request) => {
                 release(&mut barrier);
@@ -242,20 +246,77 @@ impl ProtocolServer {
         }
     }
 
-    async fn discover(&self, connection: &ConnectionContext) -> Result<Response, ServerError> {
+    async fn discover<A: Authorizer + Sync>(
+        &self,
+        authorizer: &A,
+        connection: &ConnectionContext,
+    ) -> Result<Response, ServerError> {
         let agents = self
             .runtime
             .agents()
             .discover(connection.principal())
             .await?;
-        let operations = self
+        let mut operations = Vec::new();
+        for contract in self
             .runtime
             .operations()
             .descriptors()
             .filter(|contract| contract.requires.is_subset(connection.capabilities()))
-            .cloned()
-            .collect();
+        {
+            let check = ScopeCheck {
+                scope: raep_types::Scope::Standard(raep_types::StandardScope::Discover),
+                resource: ResourceRef::Server,
+                operation: Some(contract.id.clone()),
+            };
+            match self.authorize(authorizer, connection, &check).await {
+                Ok(()) => operations.push(contract.clone()),
+                Err(ServerError::Forbidden) => {}
+                Err(error) => return Err(error),
+            }
+        }
         Ok(Response::Discovery(DiscoveryResult { agents, operations }))
+    }
+
+    async fn present<A: Authorizer + Sync>(
+        &self,
+        authorizer: &A,
+        connection: &ConnectionContext,
+        target: ResourceRef,
+    ) -> Result<Response, ServerError> {
+        use raep_types::{PresentationLimits, ValidatedView};
+        let raw = self
+            .runtime
+            .presentation()
+            .ok_or(ServerError::CapabilityRequired)?
+            .view(connection.principal(), &target)
+            .await?;
+        if raw.resource != target {
+            return Err(ServerError::ResourceUnavailable);
+        }
+        let view = ValidatedView::new(raw, &PresentationLimits::default())
+            .map_err(|_| ServerError::InvalidDurableBinding)?;
+        self.runtime
+            .operations()
+            .validate_view(&view, connection.capabilities())
+            .map_err(|_| ServerError::InvalidDurableBinding)?;
+        for contract in view.operations() {
+            let descriptor = self
+                .runtime
+                .operations()
+                .get(contract)
+                .ok_or(ServerError::ResourceUnavailable)?;
+            self.authorize(
+                authorizer,
+                connection,
+                &ScopeCheck {
+                    scope: descriptor.scope.clone(),
+                    resource: target.clone(),
+                    operation: Some(contract.clone()),
+                },
+            )
+            .await?;
+        }
+        Ok(Response::Presentation(view.into_view()))
     }
 }
 

@@ -30,7 +30,7 @@ pub(crate) fn attachment(request: &Request) -> Option<&AttachmentId> {
         Request::Discover(_) | Request::Attach(_) => return None,
         Request::Detach(r) => &r.attachment,
         Request::Close(r) => &r.attachment,
-        Request::Resource(r) => &r.attachment,
+        Request::Resource(r) | Request::Presentation(r) => &r.attachment,
         Request::Submit(r) => &r.attachment,
         Request::Cancel(r) => &r.attachment,
         Request::Invoke(r) => &r.attachment,
@@ -101,7 +101,9 @@ pub(crate) fn authority<'a>(
             Some(&r.invocation),
             true,
         ),
-        Request::Resource(r) => standard(StandardScope::Observe, r.resource.clone(), None, false),
+        Request::Resource(r) | Request::Presentation(r) => {
+            standard(StandardScope::Observe, r.resource.clone(), None, false)
+        }
         Request::Submit(r) => standard(
             StandardScope::Interact,
             session()?,

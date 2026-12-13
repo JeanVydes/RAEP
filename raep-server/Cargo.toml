@@ -20,7 +20,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 tokio = { version = "1", features = ["rt", "sync", "time"] }
-futures-util = "0.3"
 
 [dev-dependencies]
 raep-memory = { path = "../raep-memory" }
