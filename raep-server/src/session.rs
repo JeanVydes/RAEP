@@ -7,7 +7,7 @@ use std::{
 };
 
 use raep_ports::{OwnershipLease, PendingExecution, PendingSubmission};
-use raep_types::{ExecutionId, ExecutionLifecycle, InteractionId, SessionId, StreamId};
+use raep_types::{ExecutionId, InteractionId, SessionId, StreamId};
 use tokio::sync::{Notify, Semaphore, SemaphorePermit};
 
 use crate::{
@@ -31,7 +31,6 @@ pub(crate) struct SessionState {
     pub(crate) pending: BTreeMap<ExecutionId, PendingExecution>,
     pub(crate) submissions: Vec<PendingSubmission>,
     pub(crate) interactions: BTreeMap<InteractionId, Challenge>,
-    pub(crate) lifecycle: BTreeMap<ExecutionId, ExecutionLifecycle>,
     pub(crate) watching: BTreeSet<ExecutionId>,
     pub(crate) uncertain: BTreeSet<ExecutionId>,
 }
@@ -50,7 +49,7 @@ impl Session {
         durable: bool,
     ) -> Result<Arc<Self>, raep_core::DeliveryError> {
         let stream = StreamId::generate();
-        let delivery = SessionDelivery::new(id.clone(), stream, &config.replay, 0)?;
+        let delivery = SessionDelivery::new(id.clone(), stream, config, 0)?;
         Ok(Arc::new(Self {
             id,
             state: Mutex::new(SessionState {
@@ -65,7 +64,6 @@ impl Session {
                 pending: BTreeMap::new(),
                 submissions: Vec::new(),
                 interactions: BTreeMap::new(),
-                lifecycle: BTreeMap::new(),
                 watching: BTreeSet::new(),
                 uncertain: BTreeSet::new(),
             }),

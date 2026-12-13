@@ -62,6 +62,7 @@ impl ProtocolServer {
         let intent = match &request {
             Request::Submit(input) => OperationIntent::Submission {
                 input: Box::new(input.message.clone()),
+                negotiated: connection.capabilities().clone(),
             },
             Request::Invoke(input) => OperationIntent::Invocation {
                 contract: input.contract.clone(),
@@ -75,6 +76,7 @@ impl ProtocolServer {
         {
             AdmissionResult::Replay(response) => {
                 release(&mut barrier);
+                drop(task_slot);
                 let _ = self.watch_pending(&session);
                 return Ok(response);
             }

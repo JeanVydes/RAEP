@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use raep_ports::{InvocationContext, OperationIntent};
-use raep_types::{CapabilitySet, ExecutionAccepted, ResourceRef, Response};
+use raep_types::{ExecutionAccepted, ResourceRef, Response};
 
 use crate::{
     admission::OperationReceipt, connection::ConnectionContext, effects::EffectFailure,
@@ -34,6 +34,7 @@ impl ProtocolServer {
                     receipt,
                     OperationIntent::Submission {
                         input: Box::new(pending.input.clone()),
+                        negotiated: pending.negotiated.clone(),
                     },
                     now_millis,
                     true,
@@ -50,7 +51,7 @@ impl ProtocolServer {
                     let context = InvocationContext::new(
                         pending.key.clone(),
                         operation.receipt.fingerprint.clone(),
-                        CapabilitySet::new(),
+                        pending.negotiated,
                     );
                     let outcome = self
                         .runtime

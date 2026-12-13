@@ -40,6 +40,8 @@ pub struct AdmissionLimits {
     pub sessions: NonZeroUsize,
     /// Maximum concurrent runtime observations for one session.
     pub executions_per_session: NonZeroUsize,
+    /// Upper bound for server-owned admitted effect tasks.
+    pub effect_tasks: NonZeroUsize,
     /// Upper bound for server-owned observation tasks across sessions.
     pub observation_tasks: NonZeroUsize,
     /// Lifetime of one journal ownership lease before renewal.
@@ -84,6 +86,7 @@ impl Default for ServerConfig {
                 receipt_retention: Duration::from_secs(86_400),
                 sessions: count(1024),
                 executions_per_session: count(256),
+                effect_tasks: count(512),
                 observation_tasks: count(1024),
                 ownership_lease: Duration::from_secs(5),
             },

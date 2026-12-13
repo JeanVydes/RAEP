@@ -4,7 +4,7 @@
 use std::{sync::Arc, time::Duration};
 
 use raep_ports::{DurableSessionJournal, JournalEntry, ObservationCursor, PendingExecution};
-use raep_types::{Event, ExecutionId, ExecutionLifecycle, ExecutionObservation};
+use raep_types::{Event, ExecutionId};
 
 use crate::{
     control::wall_millis,
@@ -27,7 +27,7 @@ impl ProtocolServer {
                 .collect()
         };
         for execution in available {
-            let Ok(slot) = self.tasks.reserve() else {
+            let Ok(slot) = self.observers.reserve() else {
                 break;
             };
             if !session.state().watching.insert(execution.clone()) {
@@ -44,7 +44,7 @@ impl ProtocolServer {
                 lease_millis: self.lease_millis,
                 challenge_limit: self.config().admission.receipts_per_session.get(),
             };
-            self.tasks.spawn(slot, async move {
+            self.observers.spawn(slot, async move {
                 if worker.run(&guard.session, &guard.execution).await.is_err() {
                     guard
                         .session
@@ -161,7 +161,7 @@ impl ObservationWorker {
             .delivery_permit()
             .await
             .map_err(|_| ServerError::SessionClosed)?;
-        let (envelope, next_lifecycle, next_interactions) = {
+        let (envelope, projected, next_interactions) = {
             let state = session.state();
             let current = state
                 .pending
@@ -170,15 +170,8 @@ impl ObservationWorker {
             if current.cursor != pending.cursor || current.key != pending.key {
                 return Err(ServerError::InvalidDurableBinding);
             }
-            let next_lifecycle = lifecycle(&event);
-            if let (Some(previous), Some(next)) = (
-                state.lifecycle.get(&pending.execution_id),
-                next_lifecycle.as_ref(),
-            ) {
-                if !previous.can_transition_to(next) {
-                    return Err(ServerError::InvalidDurableBinding);
-                }
-            }
+            let mut projected = current.clone();
+            projected.advance(&event, &cursor)?;
             let interactions = if matches!(&event, Event::Interaction(_)) || event.is_terminal() {
                 let mut projected = state.interactions.clone();
                 interactions::record_event(&mut projected, &event, self.challenge_limit)?;
@@ -187,7 +180,7 @@ impl ObservationWorker {
                 None
             };
             let envelope = state.delivery.prepare(event, None, wall_millis()?)?;
-            (envelope, next_lifecycle, interactions)
+            (envelope, projected, interactions)
         };
         if let (Some(journal), Some(token)) = (&self.journal, self.fence(session).await?) {
             let entry = JournalEntry {
@@ -213,29 +206,15 @@ impl ObservationWorker {
         }
         if ended {
             state.pending.remove(&pending.execution_id);
-            state.lifecycle.remove(&pending.execution_id);
         } else {
             let active = state
                 .pending
                 .get_mut(&pending.execution_id)
                 .ok_or(ServerError::InvalidDurableBinding)?;
-            active.cursor = Some(cursor);
-            if let Some(lifecycle) = next_lifecycle {
-                state.lifecycle.insert(pending.execution_id, lifecycle);
-            }
+            *active = projected;
         }
         drop(state);
         session.wake();
         Ok(())
-    }
-}
-
-pub(crate) fn lifecycle(event: &Event) -> Option<ExecutionLifecycle> {
-    match event {
-        Event::Execution(event) => match &event.observation {
-            ExecutionObservation::Lifecycle(lifecycle) => Some(lifecycle.clone()),
-            ExecutionObservation::Activities(_) | ExecutionObservation::UnknownState { .. } => None,
-        },
-        _ => None,
     }
 }

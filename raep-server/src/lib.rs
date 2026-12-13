@@ -12,6 +12,7 @@ pub mod runtime;
 
 mod attach;
 mod bound;
+mod bounds;
 mod config;
 mod connection;
 mod control;
@@ -27,6 +28,7 @@ mod session;
 mod storage;
 mod tasks;
 
+pub(crate) use bounds::encoded_size;
 pub use config::{AdmissionLimits, ConfigError, ConnectionLimits, ReplayLimits, ServerConfig};
 pub use connection::{ConnectionContext, ConnectionError};
 pub use error::ServerError;

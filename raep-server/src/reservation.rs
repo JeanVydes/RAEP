@@ -88,7 +88,8 @@ impl ProtocolServer {
             let expire_before = now_millis
                 .checked_sub(self.retention_millis)
                 .ok_or(ServerError::InvalidDurableBinding)?;
-            state.admission.expire(expire_before);
+            let state = &mut *state;
+            state.admission.expire(expire_before, &state.pending);
             match state.admission.admit(receipt)? {
                 Decision::Indeterminate { receipt } if retry_with_stable_key => {
                     state.admission.retry_indeterminate(receipt)?
@@ -200,6 +201,8 @@ impl AdmittedOperation {
             execution_id: execution.clone(),
             key: self.receipt.key.clone(),
             cursor: None,
+            last_lifecycle: None,
+            output_cursor: None,
         })
     }
 }

@@ -47,6 +47,7 @@ pub struct ProtocolServer {
     directory: Mutex<Directory>,
     connections: ConnectionRegistry,
     pub(crate) tasks: Arc<ProtocolTasks>,
+    pub(crate) observers: Arc<ProtocolTasks>,
 }
 
 impl ProtocolServer {
@@ -64,10 +65,16 @@ impl ProtocolServer {
         let lease_millis = config.lease_millis()?;
         let retention_millis = config.retention_millis()?;
         let bootstrap =
-            raep_core::IdempotencyRegistry::new(config.admission.receipts_per_session.get())
+            raep_core::IdempotencyRegistry::retaining(config.admission.receipts_per_session.get())
                 .map_err(|_| ConfigError::Unrepresentable)?;
         let connections = ConnectionRegistry::new(config.connection.connections);
-        let tasks = Arc::new(ProtocolTasks::new(config.admission.observation_tasks));
+        if config.admission.effect_tasks.get() > tokio::sync::Semaphore::MAX_PERMITS
+            || config.admission.observation_tasks.get() > tokio::sync::Semaphore::MAX_PERMITS
+        {
+            return Err(ConfigError::Unrepresentable);
+        }
+        let tasks = Arc::new(ProtocolTasks::new(config.admission.effect_tasks));
+        let observers = Arc::new(ProtocolTasks::new(config.admission.observation_tasks));
         Ok(Self {
             config,
             hello_limits,
@@ -80,6 +87,7 @@ impl ProtocolServer {
             directory: Mutex::new(Directory::default()),
             connections,
             tasks,
+            observers,
         })
     }
 

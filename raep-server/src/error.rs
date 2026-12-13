@@ -117,6 +117,7 @@ impl ServerError {
             Self::Delivery(DeliveryError::ConsumerLimit { .. })
             | Self::Delivery(DeliveryError::AdmissionSaturated { .. })
             | Self::Delivery(DeliveryError::ItemTooLarge { .. })
+            | Self::Delivery(DeliveryError::FrameLimit { .. })
             | Self::Storage(DurableStorageError::Capacity { .. }) => (
                 Code::ResourceExhausted,
                 "an effective resource limit was reached",

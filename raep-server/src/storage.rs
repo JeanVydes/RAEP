@@ -63,7 +63,7 @@ impl ProtocolServer {
         let mut delivery = SessionDelivery::new(
             session.id().clone(),
             snapshot.stream,
-            &self.config().replay,
+            self.config(),
             snapshot.high_water,
         )?;
         let mut interactions = std::collections::BTreeMap::new();
