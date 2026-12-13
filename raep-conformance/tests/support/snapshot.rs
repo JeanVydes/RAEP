@@ -126,6 +126,9 @@ impl Session {
                 Status::Indeterminate
                     if r.retry_with_stable_key && record.interaction.is_none() =>
                 {
+                    if !r.allow_effect {
+                        return Ok(DurableAdmission::EffectLimit);
+                    }
                     record.state = Status::InFlight;
                     DurableAdmission::Reserved
                 }
@@ -134,6 +137,9 @@ impl Session {
                     outcome: outcome.as_ref().clone(),
                 },
             });
+        }
+        if !r.allow_effect {
+            return Ok(DurableAdmission::EffectLimit);
         }
         if self.operations.len() >= MAX_OPERATIONS {
             return Err(DurableStorageError::Capacity {

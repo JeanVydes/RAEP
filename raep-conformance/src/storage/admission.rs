@@ -21,6 +21,7 @@ impl Suite<'_> {
             retention_millis: RETENTION,
             intent,
             retry_with_stable_key: false,
+            allow_effect: true,
         }
     }
     async fn require(
@@ -189,6 +190,13 @@ impl Suite<'_> {
         )
         .await?;
         r.retry_with_stable_key = true;
+        r.allow_effect = false;
+        self.require(
+            &r,
+            DurableAdmission::EffectLimit,
+            "stable retry cannot bypass effect limit",
+        )
+        .await?;
         let divergent = OperationReservation {
             fingerprint: Fingerprint::new([3; 32]),
             ..r.clone()
@@ -199,6 +207,7 @@ impl Suite<'_> {
             "stable-key recovery conflict",
         )
         .await?;
+        r.allow_effect = true;
         self.require(
             &r,
             DurableAdmission::Reserved,
