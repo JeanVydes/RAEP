@@ -24,8 +24,13 @@ use thiserror::Error;
 /// Default SSE retry hint from the RFC.
 pub const DEFAULT_RETRY_MS: u64 = 2_000;
 
-/// Default maximum bytes retained for one record.
-pub const DEFAULT_MAX_RECORD_BYTES: usize = 1024 * 1024;
+// One canonical RAEP record adds three field prefixes, a 20-digit id,
+// a static event discriminator and up to four CRLF line endings. These
+// bytes do not count against the negotiated JSON frame limit.
+const FRAMING_BYTES: usize = 128;
+
+/// Default maximum bytes retained for one framed record, including SSE fields.
+pub const DEFAULT_MAX_RECORD_BYTES: usize = crate::DEFAULT_MAX_FRAME_BYTES + FRAMING_BYTES;
 
 /// One server-sent event carrying a complete RAEP envelope.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -99,7 +104,7 @@ pub struct SseCodec {
 impl Default for SseCodec {
     fn default() -> Self {
         Self {
-            max_data_bytes: DEFAULT_MAX_RECORD_BYTES,
+            max_data_bytes: crate::DEFAULT_MAX_FRAME_BYTES,
         }
     }
 }
@@ -115,6 +120,12 @@ impl SseCodec {
     /// Returns the largest envelope this codec accepts, in bytes.
     pub fn max_data_bytes(&self) -> usize {
         self.max_data_bytes
+    }
+
+    /// Builds a bounded incremental reader with space for SSE framing.
+    /// Pass event records to [`Self::decode`] to enforce the JSON limit too.
+    pub fn decoder(&self) -> SseDecoder {
+        SseDecoder::with_limit(self.max_data_bytes.saturating_add(FRAMING_BYTES))
     }
 
     /// Creates the initial retry and keepalive records.

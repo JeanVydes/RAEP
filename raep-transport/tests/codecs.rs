@@ -253,3 +253,33 @@ fn the_codec_rejects_an_oversized_envelope_data_field() {
         Err(SseError::RecordTooLarge { limit: 16 })
     );
 }
+
+#[test]
+fn a_full_size_json_frame_survives_sse_framing_without_relaxing_payload_limits() {
+    let mut frame = envelope(u64::MAX);
+    let mut fill = |count: usize| {
+        if let Event::Execution(value) = &mut frame.message {
+            value.observation = ExecutionObservation::UnknownState {
+                state: "x".repeat(count),
+            };
+        }
+        frame.clone()
+    };
+    let codec = SseCodec::default();
+    let overhead = codec.event(&fill(0)).unwrap().data.len();
+    let full = fill(codec.max_data_bytes().checked_sub(overhead).unwrap());
+    let raw = codec.encode(&full).unwrap();
+    assert!(raw.len() > codec.max_data_bytes());
+    let records = SseDecoder::default().feed(raw.as_bytes()).unwrap();
+    let Some(SseRecord::Event(record)) = records.first() else {
+        panic!("expected SSE data");
+    };
+    assert_eq!(record.data.len(), codec.max_data_bytes());
+    assert_eq!(codec.decode(record).unwrap(), full);
+    let small = SseCodec::with_limit(codec.max_data_bytes().saturating_sub(1));
+    assert!(small.decoder().feed(raw.as_bytes()).is_ok());
+    assert!(matches!(
+        small.decode(record),
+        Err(SseError::RecordTooLarge { .. })
+    ));
+}
