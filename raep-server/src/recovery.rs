@@ -12,7 +12,7 @@ use crate::{
     bounds::ReplyLimit,
     connection::ConnectionContext,
     effects::EffectFailure,
-    reservation::{AdmissionAuthority, AdmissionResult},
+    reservation::{AdmissionAuthority, AdmissionPlan, AdmissionResult},
     server::ProtocolServer,
     session::Session,
     ServerError,
@@ -37,16 +37,18 @@ impl ProtocolServer {
             let reserved = self
                 .reserve_effect(
                     session.clone(),
-                    receipt,
-                    OperationIntent::Submission {
-                        input: Box::new(pending.input.clone()),
-                        negotiated: pending.negotiated.clone(),
+                    AdmissionPlan {
+                        receipt,
+                        intent: OperationIntent::Submission {
+                            input: Box::new(pending.input.clone()),
+                            negotiated: pending.negotiated.clone(),
+                        },
+                        now_millis,
+                        retry: true,
+                        starts_execution: true,
+                        close: false,
+                        authority: AdmissionAuthority::RecoveredSubmission,
                     },
-                    now_millis,
-                    true,
-                    true,
-                    false,
-                    AdmissionAuthority::RecoveredSubmission,
                 )
                 .await;
             let response = match reserved {
@@ -76,7 +78,8 @@ impl ProtocolServer {
                             crate::control::wall_millis()?,
                             &ReplyLimit {
                                 request: raep_types::FrameId::generate(),
-                                bytes: self.config().connection.frame_bytes.get(),
+                                bytes: usize::try_from(self.config().connection.frame_bytes.get())
+                                    .unwrap_or(usize::MAX),
                             },
                         )
                         .await?

@@ -122,6 +122,30 @@ impl<V> IdempotencyRegistry<V> {
         }))
     }
 
+    /// Inspect a retained identity without reserving a new effect.
+    pub fn inspect(
+        &self,
+        key: &OperationKey,
+        fingerprint: &Fingerprint,
+    ) -> Result<Option<Admission<'_, V>>, DeliveryError> {
+        self.entries
+            .contains_key(key)
+            .then(|| self.lookup(key, fingerprint))
+            .transpose()
+    }
+
+    /// Drop an exact reservation which never crossed the effect boundary.
+    /// An abandoned or superseded reservation cannot remove a receipt.
+    pub fn discard_unstarted(&mut self, reservation: Reservation) {
+        if self.entries.get(&reservation.key).is_some_and(|entry| {
+            entry.generation == reservation.generation
+                && matches!(entry.state, EntryState::Reserved)
+                && !reservation.state.is_abandoned()
+        }) {
+            self.entries.remove(&reservation.key);
+        }
+    }
+
     /// Classifies an admission for an already retained operation.
     fn lookup(
         &self,

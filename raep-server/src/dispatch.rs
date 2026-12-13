@@ -65,6 +65,11 @@ impl RequestClock {
     }
 }
 
+pub(crate) struct DispatchTiming<'a> {
+    pub(crate) clock: &'a RequestClock,
+    pub(crate) reply: &'a ReplyLimit,
+}
+
 impl ProtocolServer {
     /// Execute a decoded typed request and return its correlated response.
     pub async fn dispatch<A: Authorizer + Sync>(
@@ -93,7 +98,8 @@ impl ProtocolServer {
         );
         let reply = ReplyLimit {
             request: frame.header.id,
-            bytes: self.config().connection.frame_bytes.get(),
+            bytes: usize::try_from(self.config().connection.frame_bytes.get())
+                .unwrap_or(usize::MAX),
         };
         let clock = RequestClock::new(now_millis);
         let result = self
@@ -207,7 +213,12 @@ impl ProtocolServer {
             request => {
                 let (session, generation) = binding.ok_or(ServerError::NotAuthorizedAttachment)?;
                 self.dispatch_bound(
-                    connection, session, generation, request, clock, reply, barrier,
+                    connection,
+                    session,
+                    generation,
+                    request,
+                    DispatchTiming { clock, reply },
+                    barrier,
                 )
                 .await
             }

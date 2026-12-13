@@ -1,4 +1,3 @@
-
 use super::*;
 use raep_types::{
     AttachmentId, Content, ExtensionContent, ExtensionName, InteractionId, InteractionResponse,

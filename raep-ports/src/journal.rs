@@ -40,6 +40,11 @@ impl JournalEntry {
     }
     /// A host checkpoint belongs to an execution observation, not a receipt.
     pub fn validate(&self) -> Result<(), DurableStorageError> {
+        if matches!(&self.envelope.message, raep_types::Event::Withheld(_)) {
+            return Err(DurableStorageError::Integrity(
+                "delivery projection cannot be journaled".into(),
+            ));
+        }
         if self.cursor.is_some() != self.envelope.message.execution().is_some() {
             return Err(DurableStorageError::Integrity(
                 "unbound execution journal entry".into(),

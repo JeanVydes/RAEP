@@ -3,9 +3,9 @@ use crate::{
     admission::OperationReceipt,
     bounds::ReplyLimit,
     connection::ConnectionContext,
-    dispatch::{release, AdmissionBarrier, RequestClock},
+    dispatch::{release, AdmissionBarrier, DispatchTiming},
     effects, request_policy,
-    reservation::{AdmissionAuthority, AdmissionResult},
+    reservation::{AdmissionAuthority, AdmissionPlan, AdmissionResult},
     server::ProtocolServer,
     session::Session,
     ServerError,
@@ -25,10 +25,10 @@ impl ProtocolServer {
         session: Arc<Session>,
         generation: u64,
         request: Request,
-        clock: &RequestClock,
-        reply: &ReplyLimit,
+        timing: DispatchTiming<'_>,
         mut barrier: Option<AdmissionBarrier>,
     ) -> Result<Response, ServerError> {
+        let DispatchTiming { clock, reply } = timing;
         let descriptor = match &request {
             Request::Invoke(input) => self.runtime.operations().get(&input.contract),
             _ => None,
@@ -81,17 +81,19 @@ impl ProtocolServer {
         let admitted = match self
             .reserve_effect(
                 session.clone(),
-                receipt,
-                intent,
-                clock.now()?,
-                retry,
-                starts_execution,
-                close,
-                AdmissionAuthority::Current {
-                    connection,
-                    attachment: &attachment,
-                    generation,
-                    controller_required,
+                AdmissionPlan {
+                    receipt,
+                    intent,
+                    now_millis: clock.now()?,
+                    retry,
+                    starts_execution,
+                    close,
+                    authority: AdmissionAuthority::Current {
+                        connection,
+                        attachment: &attachment,
+                        generation,
+                        controller_required,
+                    },
                 },
             )
             .await?

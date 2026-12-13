@@ -78,7 +78,29 @@ impl AdmissionPipeline {
 
     /// Admits an operation whose identity and scope have already been verified.
     pub fn admit(&mut self, receipt: OperationReceipt) -> Result<Decision, ServerError> {
-        match self.registry.admit(&receipt.key, &receipt.fingerprint)? {
+        Self::decision(
+            receipt.clone(),
+            self.registry.admit(&receipt.key, &receipt.fingerprint)?,
+        )
+    }
+
+    pub(crate) fn inspect(&self, receipt: OperationReceipt) -> Result<Decision, ServerError> {
+        let decision = self
+            .registry
+            .inspect(&receipt.key, &receipt.fingerprint)?
+            .ok_or(ServerError::TaskLimit)?;
+        Self::decision(receipt, decision)
+    }
+
+    pub(crate) fn discard_unstarted(&mut self, reservation: Reservation) {
+        self.registry.discard_unstarted(reservation);
+    }
+
+    fn decision(
+        receipt: OperationReceipt,
+        admission: Admission<'_, Response>,
+    ) -> Result<Decision, ServerError> {
+        match admission {
             Admission::Reserved(reservation) => Ok(Decision::Execute(receipt, reservation)),
             Admission::InFlight => Ok(Decision::Duplicate),
             Admission::Conflict => Err(ServerError::IdempotencyConflict),
