@@ -77,7 +77,7 @@ impl ProtocolServer {
             request.invocation.clone(),
         );
         let receipt = OperationReceipt::new(&Request::Attach(request.clone()), key)?;
-        let (reservation, slot) = {
+        let (reservation, slot, task_slot) = {
             let mut state = self
                 .bootstrap
                 .lock()
@@ -97,32 +97,40 @@ impl ProtocolServer {
                 Some(Admission::Reserved(_)) => return Err(ServerError::InvalidDurableBinding),
             };
             let slot = self.reserve_created_session()?;
+            let task_slot = self.tasks.reserve()?;
             let decision = if retry {
                 state.retry_indeterminate(&receipt.key, &receipt.fingerprint)?
             } else {
                 state.admit(&receipt.key, &receipt.fingerprint)?
             };
             match decision {
-                Admission::Reserved(value) => (value, slot),
+                Admission::Reserved(value) => (value, slot, task_slot),
                 _ => return Err(ServerError::InvalidDurableBinding),
             }
         };
-        // A stable create belongs to the runtime even if it outlives this
-        // transport. The guard preserves uncertainty if the future is dropped.
+        // The caller may disappear after admission. The supervisor, not
+        // its reply future, owns the capacity and stable operation receipt.
         let pending = BootstrapReservation {
-            registry: &self.bootstrap,
+            registry: self.bootstrap.clone(),
             reservation: Some(reservation),
         };
-        release(barrier);
+        let mut barrier = barrier.take();
         let context = InvocationContext::new(
             receipt.key,
             receipt.fingerprint,
             connection.capabilities().clone(),
         );
-        let id = self.runtime.sessions().create(&context, agent).await?;
-        let session = slot.materialize(&id)?;
-        pending.complete(id, clock.now()?)?;
-        Ok(session)
+        let runtime = self.runtime.clone();
+        let agent = agent.clone();
+        let clock = *clock;
+        let worker = self.tasks.spawn(task_slot, async move {
+            release(&mut barrier);
+            let id = runtime.sessions().create(&context, &agent).await?;
+            let session = slot.materialize(&id)?;
+            pending.complete(id, clock.now()?)?;
+            Ok::<_, ServerError>(session)
+        })?;
+        worker.await.map_err(|_| ServerError::Indeterminate)?
     }
 
     fn bind_session(
@@ -199,12 +207,12 @@ impl ProtocolServer {
     }
 }
 
-struct BootstrapReservation<'a> {
-    registry: &'a Mutex<IdempotencyRegistry<SessionId>>,
+struct BootstrapReservation {
+    registry: Arc<Mutex<IdempotencyRegistry<SessionId>>>,
     reservation: Option<Reservation>,
 }
 
-impl BootstrapReservation<'_> {
+impl BootstrapReservation {
     fn complete(mut self, session: SessionId, now_millis: i64) -> Result<(), ServerError> {
         let reservation = self
             .reservation
@@ -219,7 +227,7 @@ impl BootstrapReservation<'_> {
     }
 }
 
-impl Drop for BootstrapReservation<'_> {
+impl Drop for BootstrapReservation {
     fn drop(&mut self) {
         if let Some(reservation) = self.reservation.take() {
             self.registry
