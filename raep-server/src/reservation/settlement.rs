@@ -31,7 +31,7 @@ impl AdmittedOperation {
         }
         let mut pending = self.pending(contract, &outcome);
         if pending.as_ref().is_some_and(|next| {
-            !self.starts_execution
+            self.observer.is_none()
                 || self
                     .session
                     .state()
@@ -98,12 +98,16 @@ impl AdmittedOperation {
                 }
             }
         }
+        let mut start = None;
         {
             let mut state = self.session.state();
             if !indeterminate && self.submission.is_some() {
                 state.submissions.retain(|p| p.key != self.receipt.key);
             }
             if let Some(pending) = pending {
+                let id = pending.execution_id.clone();
+                state.watching.insert(id.clone());
+                start = Some((self.observer.take().ok_or(ServerError::Indeterminate)?, id));
                 state.pending.insert(pending.execution_id.clone(), pending);
             }
             if self.close {
@@ -113,6 +117,9 @@ impl AdmittedOperation {
                     _ => {}
                 }
             }
+        }
+        if let Some((reservation, execution)) = start {
+            reservation.start(&self.session, execution)?;
         }
         self.session.wake();
         Ok(outcome)

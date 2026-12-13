@@ -13,6 +13,7 @@ use crate::{
     runtime::RuntimeBinding,
     server::ProtocolServer,
     session::{PersistenceBinding, Session},
+    tasks::ProtocolTasks,
     ServerError,
 };
 
@@ -28,30 +29,39 @@ impl ProtocolServer {
                 .collect()
         };
         for execution in available {
-            let Ok(slot) = self.observers.reserve() else {
-                break;
-            };
-            let (epoch, fence) = {
+            let reservation = {
                 let mut state = session.state();
+                if !state.pending.contains_key(&execution)
+                    || state.uncertain.contains(&execution)
+                    || state.watching.contains(&execution)
+                {
+                    continue;
+                }
                 let fence = match &state.persistence {
                     PersistenceBinding::Volatile => None,
                     PersistenceBinding::Owned(lease) => Some(lease.fencing_token),
                     _ => return Err(ServerError::LostOwnership),
                 };
-                if !state.pending.contains_key(&execution)
-                    || state.uncertain.contains(&execution)
-                    || !state.watching.insert(execution.clone())
-                {
-                    continue;
-                }
-                (state.epoch, fence)
+                // Recovered work has no live admission slot. Report pressure
+                // explicitly instead of waiting on an unrelated session.
+                let reservation = self.reserve_observer(state.epoch, fence)?;
+                state.watching.insert(execution.clone());
+                reservation
             };
-            let guard = WatchLease {
-                session: session.clone(),
-                execution,
-                epoch,
-            };
-            let worker = ObservationWorker {
+            reservation.start(session, execution)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reserve_observer(
+        &self,
+        epoch: u64,
+        fence: Option<u64>,
+    ) -> Result<ObservationReservation, ServerError> {
+        Ok(ObservationReservation {
+            slot: self.observers.reserve()?,
+            tasks: self.observers.clone(),
+            worker: ObservationWorker {
                 runtime: self.runtime.clone(),
                 journal: self.journal.clone(),
                 owner: self.owner.clone(),
@@ -59,18 +69,41 @@ impl ProtocolServer {
                 challenge_limit: self.config().admission.receipts_per_session.get(),
                 fence_at_start: fence,
                 epoch,
-            };
-            self.observers.spawn(slot, async move {
-                if worker.run(&guard.session, &guard.execution).await.is_err() {
-                    let mut state = guard.session.state();
-                    if state.epoch == guard.epoch {
-                        state.uncertain.insert(guard.execution.clone());
-                    }
-                    drop(state);
-                    guard.session.wake();
+            },
+        })
+    }
+}
+
+/// From admission through settlement and the last event, one global slot
+/// belongs to this execution. No caller wait or session scan owns its handoff.
+pub(crate) struct ObservationReservation {
+    slot: tokio::sync::OwnedSemaphorePermit,
+    tasks: Arc<ProtocolTasks>,
+    worker: ObservationWorker,
+}
+
+impl ObservationReservation {
+    pub(crate) fn start(
+        self,
+        session: &Arc<Session>,
+        execution: ExecutionId,
+    ) -> Result<(), ServerError> {
+        let worker = self.worker;
+        let guard = WatchLease {
+            session: session.clone(),
+            execution,
+            epoch: worker.epoch,
+        };
+        self.tasks.spawn(self.slot, async move {
+            if worker.run(&guard.session, &guard.execution).await.is_err() {
+                let mut state = guard.session.state();
+                if state.epoch == guard.epoch {
+                    state.uncertain.insert(guard.execution.clone());
                 }
-            })?;
-        }
+                drop(state);
+                guard.session.wake();
+            }
+        })?;
         Ok(())
     }
 }

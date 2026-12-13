@@ -61,6 +61,7 @@ enum ReservationOwner {
 pub(crate) struct AdmittedOperation {
     pub(crate) receipt: OperationReceipt,
     session: Arc<Session>,
+    observer: Option<Box<crate::observations::ObservationReservation>>,
     owner: ReservationOwner,
     interaction: Option<InteractionId>,
     submission: Option<Box<raep_types::CapabilitySet>>,
@@ -129,7 +130,18 @@ impl ProtocolServer {
                 return Err(ServerError::InvalidDurableBinding)
             }
         };
+        let epoch = session.state().epoch;
+        // Saturation disables new effects, never the lookup of an existing
+        // receipt. No slot is needed to settle an interaction or cancel.
+        let observer = if starts_execution && accepts_effects {
+            self.reserve_observer(epoch, Self::fence(&session)?)
+                .ok()
+                .map(Box::new)
+        } else {
+            None
+        };
         let allow_effect = accepts_effects
+            && (!starts_execution || observer.is_some())
             && (!starts_execution || {
                 let state = session.state();
                 state.pending.len().saturating_add(state.starting)
@@ -142,7 +154,6 @@ impl ProtocolServer {
                 ServerError::SessionClosed
             }
         };
-        let epoch = session.state().epoch;
         let interaction = match &intent {
             OperationIntent::RespondInteraction { interaction, .. } => Some(interaction.clone()),
             _ => None,
@@ -166,6 +177,7 @@ impl ProtocolServer {
                 DurableAdmission::Reserved => {
                     begin(&session, starts_execution, close);
                     Ok(AdmissionResult::Execute(AdmittedOperation {
+                        observer,
                         submission: submission::bind(&session, &receipt, &reservation.intent),
                         receipt,
                         session: session.clone(),
@@ -235,6 +247,7 @@ impl ProtocolServer {
                 }
                 begin(&session, starts_execution, close);
                 Ok(AdmissionResult::Execute(AdmittedOperation {
+                    observer,
                     submission: submission::bind(&session, &receipt, &intent),
                     receipt,
                     session: session.clone(),

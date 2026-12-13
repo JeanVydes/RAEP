@@ -73,7 +73,7 @@ fn exercise(journal: Option<Arc<MemoryJournal>>) {
         });
 }
 
-fn server(host: &Arc<Host>, read: &Arc<SlowRead>) -> ProtocolServer {
+fn server(host: &Arc<Host>, read: &Arc<impl ExecutionObservationPort + 'static>) -> ProtocolServer {
     let binding = RuntimeBinding::new(
         host.clone(),
         host.clone(),
@@ -84,6 +84,7 @@ fn server(host: &Arc<Host>, read: &Arc<SlowRead>) -> ProtocolServer {
         OperationRegistry::new(1, 4096, 4096),
     );
     let mut config = ServerConfig::default();
+    config.admission.observation_tasks = NonZeroUsize::MIN;
     config.admission.ownership_lease = Duration::from_millis(300);
     ProtocolServer::with_runtime(config, binding).unwrap()
 }
@@ -167,4 +168,130 @@ fn slow_observation_survives_fence_renewals_without_restarting() {
     exercise(Some(Arc::new(MemoryJournal::with_capacity(
         NonZeroUsize::new(8).unwrap(),
     ))));
+}
+
+#[derive(Default)]
+struct Gate(Notify);
+
+impl ExecutionObservationPort for Gate {
+    fn next<'a>(
+        &'a self,
+        id: &'a ExecutionId,
+        after: Option<&'a ObservationCursor>,
+    ) -> RuntimeFuture<'a, Option<(ObservationCursor, Event)>> {
+        Box::pin(async move {
+            assert!(after.is_none());
+            self.0.notified().await;
+            Ok(Some((
+                ObservationCursor::new("done".into())?,
+                Event::Execution(ExecutionObservationPayload {
+                    execution_id: id.clone(),
+                    observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {
+                        outcome: ExecutionOutcome::Completed { stop_reason: None },
+                    }),
+                }),
+            )))
+        })
+    }
+}
+
+#[test]
+fn one_observer_globally_gates_new_effects_not_replay_and_releases_after_terminal() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for durable in [false, true] {
+                tokio::time::timeout(Duration::from_secs(5), check_capacity(durable))
+                    .await
+                    .unwrap();
+            }
+        });
+}
+
+async fn check_capacity(durable: bool) {
+    let host = Arc::new(Host::default());
+    let gate = Arc::new(Gate::default());
+    let mut server = server(&host, &gate);
+    if durable {
+        server = server.with_durable_journal(Arc::new(MemoryJournal::with_capacity(
+            NonZeroUsize::new(8).unwrap(),
+        )));
+    }
+    let auth = Authentication {
+        principal: Principal {
+            subject: SubjectId::generate(),
+            tenant: None,
+        },
+        expires_at_millis: None,
+    };
+    let offer = Negotiate {
+        client: ClientId::generate(),
+        capabilities: vec![],
+    };
+    let (connection, _) = server.negotiate(auth, offer, 0).unwrap();
+    let send = |request| {
+        server.dispatch(
+            &connection,
+            Envelope::new(FrameId::generate(), 0, (), request),
+            host.as_ref(),
+            1,
+        )
+    };
+    let attach = || {
+        send(Request::Attach(AttachRequest {
+            target: SessionTarget::Existing(SessionId::generate()),
+            invocation: InvocationId::generate(),
+            access: AttachAccess::AcquireController,
+            after: None,
+        }))
+    };
+    let Response::Attached(a) = attach().await.message else {
+        panic!("attach A")
+    };
+    let Response::Attached(b) = attach().await.message else {
+        panic!("attach B")
+    };
+    let submit = |binding: &Attachment| {
+        Request::Submit(SubmitRequest {
+            attachment: binding.attachment.clone(),
+            invocation: InvocationId::generate(),
+            message: Message {
+                id: MessageId::generate(),
+                content: Content::new(vec![ContentPart::Text("wait".into())]).unwrap(),
+            },
+        })
+    };
+    let first = submit(&a);
+    let second = submit(&b);
+    let receipt = send(first.clone()).await.message;
+    assert!(matches!(receipt, Response::Accepted(_)));
+    assert_eq!(send(first).await.message, receipt);
+    assert!(matches!(
+        send(second.clone()).await.message,
+        Response::Rejected(ProtocolError {
+            code: ErrorCode::Standard(StandardErrorCode::ResourceExhausted),
+            ..
+        })
+    ));
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+    let finish = |binding| {
+        let gate = &gate;
+        let server = &server;
+        let connection = &connection;
+        let host = &host;
+        async move {
+            gate.0.notify_one();
+            let events = server
+                .next_events(connection, binding, host.as_ref(), 1)
+                .await
+                .unwrap();
+            assert!(matches!(events.as_slice(), [event] if event.message.is_terminal()));
+        }
+    };
+    finish(&a.attachment).await;
+    assert!(matches!(send(second).await.message, Response::Accepted(_)));
+    finish(&b.attachment).await;
+    assert_eq!(host.calls.load(Ordering::SeqCst), 2);
 }
