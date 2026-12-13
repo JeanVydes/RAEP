@@ -73,13 +73,13 @@ impl ReferenceRuntime {
                 InteractionEvent::Resolved(requested.clone()),
             ));
             match answer {
-                InteractionAnswer::Approval(ApprovalDecision::Approve) => run.answer(id),
+                InteractionAnswer::Approval(ApprovalDecision::Approve) => run.answer(id, 1),
                 InteractionAnswer::ClientTool(result) => {
                     run.events.push(Event::Tool(Observed {
                         execution: id.clone(),
                         value: ToolObservation::Settled(result),
                     }));
-                    run.answer(id);
+                    run.answer(id, 1);
                 }
                 _ => run.finish(id, ExecutionOutcome::Cancelled),
             }

@@ -20,6 +20,7 @@ const CAPACITY: usize = 64;
 enum Profile {
     #[default]
     Conversation,
+    Streaming,
     Interactive,
     ClientTools,
 }
@@ -93,6 +94,14 @@ impl ReferenceRuntime {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Produces exactly 5,000 replayable observations for a single submission,
+    /// including 4,994 one-byte deltas, two phases, framing and settlement.
+    pub fn streaming() -> Self {
+        Self {
+            profile: Profile::Streaming,
+            ..Self::default()
+        }
+    }
     /// A host that observes a lookup and requests approval to show the result.
     /// Time starts at zero and advances only through [Self::advance_to].
     pub fn interactive() -> Self {
@@ -127,7 +136,7 @@ impl ReferenceRuntime {
         );
         match self.profile {
             Profile::ClientTools => binding.with_client_tools(host),
-            Profile::Conversation | Profile::Interactive => binding,
+            Profile::Conversation | Profile::Streaming | Profile::Interactive => binding,
         }
     }
     fn state(&self) -> MutexGuard<'_, State> {

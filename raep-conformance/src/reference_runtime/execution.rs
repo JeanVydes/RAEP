@@ -27,7 +27,7 @@ impl Run {
         self.events
             .push(phase(id, ExecutionLifecycle::Settled { outcome }));
     }
-    fn answer(&mut self, id: &ExecutionId) {
+    fn answer(&mut self, id: &ExecutionId, deltas: u16) {
         let message = MessageId::generate();
         for value in [
             MessageEvent::Opened(message.clone()),
@@ -36,22 +36,30 @@ impl Run {
                 index: 0,
                 part: ContentPart::Text("café".into()),
             }),
-            MessageEvent::PartDelta(PartDelta {
-                message: message.clone(),
-                index: 0,
-                offset: 5,
-                text: "!".into(),
-            }),
-            MessageEvent::Closed(message),
         ] {
-            self.events.push(Event::Message(Observed {
-                execution: id.clone(),
-                value,
-            }));
+            self.output(id, value);
         }
+        for i in 0..deltas {
+            self.output(
+                id,
+                MessageEvent::PartDelta(PartDelta {
+                    message: message.clone(),
+                    index: 0,
+                    offset: u64::from(i).saturating_add(5),
+                    text: "!".into(),
+                }),
+            );
+        }
+        self.output(id, MessageEvent::Closed(message));
         self.finish(id, ExecutionOutcome::Completed { stop_reason: None });
     }
 
+    fn output(&mut self, id: &ExecutionId, value: MessageEvent) {
+        self.events.push(Event::Message(Observed {
+            execution: id.clone(),
+            value,
+        }))
+    }
     fn ask(&mut self, id: &ExecutionId, now_ms: i64) -> Result<(), RuntimeError> {
         let call = self.request_tool(id)?;
         let result = Content::new(vec![ContentPart::Text("found".into())])
@@ -155,7 +163,8 @@ impl ReferenceRuntime {
                 let call = run.request_tool(&id)?;
                 run.open(&id, state.now_ms, InteractionRequest::ClientTool(call))?;
             }
-            Profile::Conversation => run.answer(&id),
+            Profile::Conversation => run.answer(&id, 1),
+            Profile::Streaming => run.answer(&id, 4_994),
             Profile::Interactive => run.ask(&id, state.now_ms)?,
         }
         state.runs.insert(id.clone(), run);
