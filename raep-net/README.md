@@ -44,10 +44,12 @@ with `Endpoint::with_limits`.
   closes local resources but cannot guarantee that the server received the
   authenticated HTTP release. An expired or interrupted cleanup may fail
   once; retiring the local carrier allows another reconnect attempt.
-  Deploy finite-lifetime credentials and have a host-side release policy:
-  if an HTTP Welcome is lost before the client learned its connection ID,
-  the client cannot send a corresponding DELETE. Keep server-side
-  connection and attachment capacity bounded.
+  If an HTTP Welcome is lost before the client learned its connection ID,
+  it cannot send DELETE. An unclaimed negotiation must present that ID
+  with matching authentication within 30 seconds; the next negotiation
+  reclaims expired unclaimed slots. After the first authenticated use,
+  rely on DELETE, finite credentials or the host's release policy. Keep
+  server-side connection and attachment capacity bounded.
 
 ## Continuity
 
