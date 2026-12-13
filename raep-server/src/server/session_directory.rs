@@ -70,11 +70,8 @@ impl ProtocolServer {
 
 impl SessionSlot<'_> {
     pub(crate) fn materialize(self, id: &SessionId) -> Result<Arc<Session>, ServerError> {
-        let result = {
-            let mut directory = self.0.directory();
-            self.0.install_session(&mut directory, id)
-        };
-        result
+        let mut directory = self.0.directory();
+        self.0.install_session(&mut directory, id)
     }
 }
 
