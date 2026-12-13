@@ -158,14 +158,8 @@ impl Suite<'_> {
             "mismatched execution accepted",
         )?;
         self.commit(r, first.clone(), &outcome).await?;
-        self.require(
-            r,
-            DurableAdmission::Replayed {
-                outcome: Box::new(outcome),
-            },
-            "settled outcome replay",
-        )
-        .await?;
+        self.require(r, replayed(outcome), "settled outcome replay")
+            .await?;
         let recovered = self.recover(4).await?;
         expect(
             recovered.pending_submissions.is_empty()
@@ -233,14 +227,8 @@ impl Suite<'_> {
                 self.token(),
             )
             .await?;
-        self.require(
-            &r,
-            DurableAdmission::Replayed {
-                outcome: Box::new(outcome),
-            },
-            "stable-key result replay",
-        )
-        .await
+        self.require(&r, replayed(outcome), "stable-key result replay")
+            .await
     }
 
     pub(super) async fn atomic_commit(&self) -> Check {
@@ -288,19 +276,19 @@ impl Suite<'_> {
             "atomic event replay",
             "exact correlated extension event is missing",
         )?;
-        self.require(
-            &r,
-            DurableAdmission::Replayed {
-                outcome: Box::new(outcome),
-            },
-            "atomic operation event replay",
-        )
-        .await
+        self.require(&r, replayed(outcome), "atomic operation event replay")
+            .await
     }
 
     pub(super) async fn expire(&self, mut r: OperationReservation) -> Check {
         r.now_millis = NOW + RETENTION + 1;
         self.require(&r, DurableAdmission::Reserved, "terminal outcome retention")
             .await
+    }
+}
+
+fn replayed(outcome: Response) -> DurableAdmission {
+    DurableAdmission::Replayed {
+        outcome: Box::new(outcome),
     }
 }

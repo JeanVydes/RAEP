@@ -13,7 +13,7 @@ fn envelope(sequence: u64) -> Envelope<Event> {
             session: SessionId::generate(),
             position: StreamPosition {
                 stream: StreamId::generate(),
-                sequence: Sequence::new(sequence).unwrap(),
+                sequence: Sequence::new(sequence).unwrap_or(Sequence::MIN),
             },
             request: None,
         },

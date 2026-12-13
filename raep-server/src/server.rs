@@ -46,9 +46,9 @@ pub struct ProtocolServer {
     pub(crate) lease_millis: i64,
     pub(crate) retention_millis: i64,
     pub(crate) owner: String,
-    pub(crate) bootstrap: Mutex<raep_core::IdempotencyRegistry<SessionId>>,
-    directory: Mutex<Directory>,
-    connections: ConnectionRegistry,
+    pub(crate) bootstrap: Arc<Mutex<raep_core::IdempotencyRegistry<SessionId>>>,
+    directory: Arc<Mutex<Directory>>,
+    connections: Arc<ConnectionRegistry>,
     pub(crate) tasks: Arc<ProtocolTasks>,
     pub(crate) observers: Arc<ProtocolTasks>,
 }
@@ -86,12 +86,31 @@ impl ProtocolServer {
             lease_millis,
             retention_millis,
             owner: uuid::Uuid::new_v4().to_string(),
-            bootstrap: Mutex::new(bootstrap),
-            directory: Mutex::new(Directory::default()),
-            connections,
+            bootstrap: Arc::new(Mutex::new(bootstrap)),
+            directory: Arc::new(Mutex::new(Directory::default())),
+            connections: Arc::new(connections),
             tasks,
             observers,
         })
+    }
+
+    /// Owned view for one supervised protocol task. All mutable authorities
+    /// and slot budgets remain shared with the original composition.
+    pub(crate) fn shared_for_task(&self) -> Self {
+        Self {
+            config: self.config.clone(),
+            hello_limits: self.hello_limits.clone(),
+            runtime: self.runtime.clone(),
+            journal: self.journal.clone(),
+            lease_millis: self.lease_millis,
+            retention_millis: self.retention_millis,
+            owner: self.owner.clone(),
+            bootstrap: self.bootstrap.clone(),
+            directory: self.directory.clone(),
+            connections: self.connections.clone(),
+            tasks: self.tasks.clone(),
+            observers: self.observers.clone(),
+        }
     }
 
     /// Installs the consumer's journal before handing the server to a carrier.

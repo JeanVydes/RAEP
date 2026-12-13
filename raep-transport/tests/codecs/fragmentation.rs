@@ -16,8 +16,9 @@ fn feed_byte_at_a_time(text: &[u8]) -> Result<Vec<SseRecord>, SseError> {
 /// Feeds the text in two chunks split at `split`.
 fn feed_split(text: &[u8], split: usize) -> Result<Vec<SseRecord>, SseError> {
     let mut decoder = SseDecoder::default();
-    let mut records = decoder.feed(&text[..split])?;
-    records.extend(decoder.feed(&text[split..])?);
+    let (left, right) = text.split_at(split);
+    let mut records = decoder.feed(left)?;
+    records.extend(decoder.feed(right)?);
     Ok(records)
 }
 
