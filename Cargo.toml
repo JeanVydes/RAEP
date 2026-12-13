@@ -1,9 +1,7 @@
 [workspace]
 members = [
     "raep-types",
-    "raep-domain",
     "raep-ports",
-    "raep-application",
     "raep-memory", "raep-core",
     "raep-conformance",
     "raep-transport",

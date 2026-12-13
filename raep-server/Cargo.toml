@@ -7,8 +7,9 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+jsonschema = {version = "0.18", default-features = false, features = ["draft202012"]}
+schemars = "1.2"
 raep-core = { path = "../raep-core" }
-raep-domain = { path = "../raep-domain" }
 raep-ports = { path = "../raep-ports" }
 raep-types = { path = "../raep-types" }
 serde.workspace = true

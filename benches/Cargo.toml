@@ -14,7 +14,6 @@ raep-types = { path = "../raep-types" }
 raep-client = { path = "../raep-client" }
 raep-ports = { path = "../raep-ports" }
 raep-memory = { path = "../raep-memory" }
-raep-domain = { path = "../raep-domain" }
 raep-http = { path = "../raep-http" }
 serde_json.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros"] }

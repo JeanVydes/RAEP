@@ -11,7 +11,6 @@ axum = { version = "0.8", features = ["ws"] }
 raep-core = { path = "../raep-core" }
 futures-util = "0.3"
 raep-server = { path = "../raep-server" }
-raep-domain = { path = "../raep-domain" }
 raep-ports = { path = "../raep-ports" }
 raep-types = { path = "../raep-types" }
 serde_json.workspace = true

@@ -9,7 +9,6 @@ version.workspace = true
 [dependencies]
 serde_json.workspace = true
 raep-types = { path = "../raep-types" }
-raep-domain = { path = "../raep-domain" }
 raep-ports = { path = "../raep-ports" }
 thiserror.workspace = true
 raep-server = { path = "../raep-server" }
