@@ -186,3 +186,58 @@ async fn expired_post_or_detached_reader_cannot_receive_a_slow_projection() {
         assert!(matches!(answer.message, Response::Rejected(_)));
     }
 }
+
+#[tokio::test]
+async fn lost_http_welcome_without_credential_expiry_is_reclaimed_on_negotiation() {
+    use raep_http::{auth::AllowAll, router};
+    use raep_ports::Authentication;
+    use raep_server::{ConnectionError, ServerConfig};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let mut config = ServerConfig::default();
+    config.connection.connections = std::num::NonZeroUsize::MIN;
+    let (state, _) = configured(AllowAll, config);
+    let app = router(state.clone());
+    let offer = || Negotiate {
+        client: ClientId::generate(),
+        capabilities: vec![],
+    };
+    let negotiation = Frame::Control(Envelope::new(
+        FrameId::generate(),
+        0,
+        (),
+        Control::Negotiate(offer()),
+    ));
+    let request = HttpRequest::post("/raep/v2/commands")
+        .header("authorization", "Bearer alice")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&negotiation).unwrap()))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    drop(response); // Nobody reads the body or learns the ConnectionId.
+
+    // Advance only the server's explicit logical negotiation clock.
+    let now = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let attempt = |time| {
+        state.server().negotiate(
+            Authentication {
+                principal: Principal {
+                    subject: SubjectId::new("bob").unwrap(),
+                    tenant: None,
+                },
+                expires_at_millis: None,
+            },
+            offer(),
+            time,
+        )
+    };
+    assert_eq!(attempt(now).unwrap_err(), ConnectionError::Capacity);
+    assert!(attempt(now.checked_add(30_000).unwrap()).is_ok());
+}

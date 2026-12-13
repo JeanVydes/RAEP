@@ -151,9 +151,14 @@ fn check_expiry(identity: &Authentication, now_millis: i64) -> Result<(), Connec
 
 // This registry holds only negotiation and authenticated identity; attachment
 // authority is a separate, session-ordered transition. No lock crosses an await.
+struct Registration {
+    context: ConnectionContext,
+    claim_before: Option<i64>,
+}
+
 pub(crate) struct ConnectionRegistry {
     limit: NonZeroUsize,
-    entries: Mutex<BTreeMap<ConnectionId, ConnectionContext>>,
+    entries: Mutex<BTreeMap<ConnectionId, Registration>>,
 }
 
 impl ConnectionRegistry {
@@ -168,6 +173,7 @@ impl ConnectionRegistry {
         &self,
         context: ConnectionContext,
         now_millis: i64,
+        claim_before: Option<i64>,
     ) -> Result<(), ConnectionError> {
         context.check_live(now_millis)?;
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
@@ -177,7 +183,10 @@ impl ConnectionRegistry {
         match entries.entry(context.id().clone()) {
             Entry::Occupied(_) => Err(ConnectionError::IdentityConflict),
             Entry::Vacant(slot) => {
-                slot.insert(context);
+                slot.insert(Registration {
+                    context,
+                    claim_before,
+                });
                 Ok(())
             }
         }
@@ -189,14 +198,16 @@ impl ConnectionRegistry {
         authentication: &Authentication,
         now_millis: i64,
     ) -> Result<ConnectionContext, ConnectionError> {
-        let mut candidate = self
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(id)
-            .cloned()
-            .ok_or(ConnectionError::Unknown)?;
-        candidate.verify(authentication, now_millis)?;
+        let mut candidate = {
+            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            let entry = entries.get_mut(id).ok_or(ConnectionError::Unknown)?;
+            entry.context.verify(authentication, now_millis)?;
+            if entry.claim_before.is_some_and(|end| now_millis >= end) {
+                return Err(ConnectionError::Expired);
+            }
+            entry.claim_before = None;
+            entry.context.clone()
+        };
         // Only narrow the authenticated request handle. The registry keeps
         // the original lifetime and every clone shares its revocation flag.
         candidate.identity.expires_at_millis = candidate
@@ -217,26 +228,34 @@ impl ConnectionRegistry {
         let registered = entries
             .get(candidate.id())
             .ok_or(ConnectionError::Unknown)?;
-        if !Arc::ptr_eq(&candidate.revoked, &registered.revoked) {
+        if !Arc::ptr_eq(&candidate.revoked, &registered.context.revoked) {
             return Err(ConnectionError::Unknown);
         }
         Ok(())
     }
 
     pub(crate) fn expired(&self, now_millis: i64) -> Vec<ConnectionId> {
-        self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|(_, entry)| entry.check_live(now_millis).is_err())
-            .map(|(id, _)| id.clone())
-            .collect()
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut expired = Vec::new();
+        entries.retain(|id, entry| {
+            if let Some(end) = entry.claim_before {
+                // Unclaimed negotiations expose no context or attachments.
+                // Remove under the same lock as first use: never race a claim
+                // by collecting its id and revoking it in a second pass.
+                return now_millis < end && entry.context.check_live(now_millis).is_ok();
+            }
+            if entry.context.check_live(now_millis).is_err() {
+                expired.push(id.clone());
+            }
+            true
+        });
+        expired
     }
 
     pub(crate) fn release_connection(&self, id: &ConnectionId) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(previous) = entries.remove(id) {
-            previous.revoked.store(true, Ordering::Release);
+            previous.context.revoked.store(true, Ordering::Release);
         }
     }
 }

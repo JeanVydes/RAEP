@@ -6,15 +6,15 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use raep_ports::{Authentication, DurableSessionJournal};
+use raep_ports::DurableSessionJournal;
 use raep_types::{
     Attachment, AttachmentId, CapabilitySet, ConnectionId, Control, Envelope, FrameId, Hello,
-    HelloLimits, Negotiate, SessionId, StandardCapability, Welcome,
+    HelloLimits, SessionId, StandardCapability,
 };
 
 use crate::{
     config::{ConfigError, ServerConfig},
-    connection::{ConnectionContext, ConnectionError, ConnectionRegistry},
+    connection::{ConnectionContext, ConnectionRegistry},
     runtime::RuntimeBinding,
     session::Session,
     tasks::ProtocolTasks,
@@ -22,6 +22,7 @@ use crate::{
 };
 
 mod coordinator;
+mod negotiation;
 mod session_directory;
 
 pub(crate) struct Binding {
@@ -132,53 +133,6 @@ impl ProtocolServer {
                 limits: self.hello_limits.clone(),
             }),
         )
-    }
-
-    /// Authenticate the context supplied by the carrier and negotiate supported
-    /// mechanisms. This does not bind an attachment to a session.
-    ///
-    /// # Errors
-    ///
-    /// Rejects expired credentials, oversized offers or saturated registries.
-    pub fn negotiate(
-        &self,
-        authentication: Authentication,
-        offer: Negotiate,
-        now_millis: i64,
-    ) -> Result<(ConnectionContext, Welcome), ConnectionError> {
-        let installed = self.installed();
-        let allowed = self
-            .config
-            .allowed_capabilities
-            .as_ref()
-            .unwrap_or(&installed);
-        let (context, welcome) = ConnectionContext::establish(
-            authentication,
-            offer,
-            &installed,
-            allowed,
-            self.config.connection.offer_items.get(),
-            now_millis,
-        )?;
-        for expired in self.connections.expired(now_millis) {
-            self.release_connection(&expired);
-        }
-        self.connections.insert(context.clone(), now_millis)?;
-        Ok((context, welcome))
-    }
-
-    /// Look up a negotiated connection using a separately verified credential.
-    ///
-    /// # Errors
-    ///
-    /// Rejects unknown, expired, revoked, or differently authenticated contexts.
-    pub fn connection(
-        &self,
-        id: &ConnectionId,
-        authentication: &Authentication,
-        now_millis: i64,
-    ) -> Result<ConnectionContext, ConnectionError> {
-        self.connections.connection(id, authentication, now_millis)
     }
 
     /// Revokes clones of the connection immediately, then releases only the

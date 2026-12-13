@@ -19,7 +19,7 @@ use std::sync::{
 };
 use tower::ServiceExt;
 
-struct Token;
+pub(super) struct Token;
 impl Authenticator for Token {
     type Error = AuthError;
     fn authenticate<'a>(
@@ -165,6 +165,14 @@ pub fn deployment() -> (Router, Arc<Host>) {
 }
 
 pub fn deployment_with<A: Authorizer + Send + Sync + 'static>(policy: A) -> (Router, Arc<Host>) {
+    let (state, host) = configured(policy, ServerConfig::default());
+    (router(state), host)
+}
+
+pub(super) fn configured<A: Authorizer>(
+    policy: A,
+    config: ServerConfig,
+) -> (raep_http::Shared<A, Token>, Arc<Host>) {
     let host = Arc::new(Host::default());
     let runtime = RuntimeBinding::new(
         host.clone(),
@@ -175,11 +183,8 @@ pub fn deployment_with<A: Authorizer + Send + Sync + 'static>(policy: A) -> (Rou
         host.clone(),
         OperationRegistry::new(4, 4096, 4096),
     );
-    let server = ProtocolServer::with_runtime(ServerConfig::default(), runtime).unwrap();
-    (
-        router(shared_state(server, policy, Token, 4).unwrap()),
-        host,
-    )
+    let server = ProtocolServer::with_runtime(config, runtime).unwrap();
+    (shared_state(server, policy, Token, 4).unwrap(), host)
 }
 pub async fn post(
     app: &Router,

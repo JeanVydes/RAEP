@@ -150,7 +150,7 @@ pub(crate) fn reject(id: FrameId, error: ProtocolError) -> Frame {
     ))
 }
 
-fn connection_error(err: &raep_server::ConnectionError) -> ProtocolError {
+pub(crate) fn connection_error(err: &raep_server::ConnectionError) -> ProtocolError {
     use raep_server::ConnectionError::*;
     match err {
         Capacity | OfferTooLarge => failure(Code::ResourceExhausted, "connection limit exceeded"),

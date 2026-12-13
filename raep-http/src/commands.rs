@@ -1,5 +1,5 @@
 //! HTTP POST transports one bounded typed frame. Negotiation does not grant access.
-use crate::state::{failure, now, reject, status, Reader, Shared};
+use crate::state::{connection_error, failure, now, reject, status, Reader, Shared};
 use axum::{
     body::Bytes,
     extract::State,
@@ -8,7 +8,11 @@ use axum::{
     Json,
 };
 use raep_ports::{Authenticator, Authorizer};
-use raep_types::{Control, Frame, ProtocolError, Response as Reply, StandardErrorCode as Code};
+use raep_types::{
+    Control, Envelope, Frame, FrameId, ProtocolError, Response as Reply, StandardErrorCode as Code,
+};
+
+const FIRST_USE_MILLIS: i64 = 30_000;
 
 pub(crate) fn error(e: ProtocolError) -> Response {
     (status(&e), Json(e)).into_response()
@@ -38,10 +42,27 @@ pub(crate) async fn commands<A: Authorizer + Sync, U: Authenticator>(
     };
     let id = frame.id().clone();
     let response = match frame {
-        Frame::Control(control) if matches!(control.message, Control::Negotiate(_)) => state
-            .negotiate(identity, control)
-            .map(|(_, welcome)| welcome)
-            .unwrap_or_else(|e| reject(id, e)),
+        Frame::Control(Envelope {
+            message: Control::Negotiate(offer),
+            ..
+        }) => {
+            let issued = now();
+            let Some(deadline) = issued.checked_add(FIRST_USE_MILLIS) else {
+                return error(failure(Code::Timeout, "connection deadline unavailable"));
+            };
+            match state
+                .server
+                .negotiate_unclaimed(identity, offer, issued, deadline)
+            {
+                Ok(welcome) => Frame::Control(Envelope::new(
+                    FrameId::generate(),
+                    now(),
+                    (),
+                    Control::Welcome(welcome),
+                )),
+                Err(e) => reject(id, connection_error(&e)),
+            }
+        }
         other => {
             let context = match state.connection(&identity, &headers) {
                 Ok(c) => c,
