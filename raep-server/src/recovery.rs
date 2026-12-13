@@ -23,15 +23,22 @@ impl ProtocolServer {
         _connection: &ConnectionContext,
         now_millis: i64,
     ) -> Result<(), ServerError> {
+        // Recover executions already accepted by the host before attempting
+        // effects that would compete for their observation slots.
+        self.watch_pending(session)?;
         if self.journal.is_none() {
-            return self.watch_pending(session);
+            return Ok(());
         }
         let prepared = session.state().submissions.clone();
         for pending in prepared {
             if pending.key.resource() != &ResourceRef::Session(session.id().clone()) {
                 return Err(ServerError::InvalidDurableBinding);
             }
-            let slot = self.tasks.reserve()?;
+            let Ok(slot) = self.tasks.reserve() else {
+                // Keep the prepared records. Another attach or explicit
+                // stable-key retry can reconcile them without blocking Cancel.
+                break;
+            };
             let server = self.shared_for_task();
             let session = session.clone();
             let worker = self.tasks.spawn(slot, async move {
@@ -57,9 +64,8 @@ impl ProtocolServer {
                     )
                     .await;
                 let operation = match reserved {
-                    Ok(AdmissionResult::Replay(_)) | Err(ServerError::OperationInFlight) => {
-                        return Ok(())
-                    }
+                    Ok(AdmissionResult::Replay(_))
+                    | Err(ServerError::OperationInFlight | ServerError::TaskLimit) => return Ok(()),
                     Err(error) => return Err(error),
                     Ok(AdmissionResult::Execute(operation)) => operation,
                 };
@@ -84,6 +90,6 @@ impl ProtocolServer {
             })?;
             worker.await.map_err(|_| ServerError::Indeterminate)??;
         }
-        self.watch_pending(session)
+        Ok(())
     }
 }

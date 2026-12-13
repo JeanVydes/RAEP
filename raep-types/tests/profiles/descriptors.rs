@@ -9,7 +9,7 @@ fn descriptor() -> OperationDescriptor {
         scope: Scope::Standard(StandardScope::Observe),
         title: "Read history".to_owned(),
         description: None,
-        input_schema: json!({"type": "object", "$ref": "#/$defs/page"}),
+        input_schema: json!({"$defs": {"page": {"type": "object"}}, "$ref": "#/$defs/page"}),
         output_schema: json!({}),
         resources: vec![ResourceKind::Session],
         requires: CapabilitySet::new(),
@@ -42,7 +42,7 @@ fn a_protocol_relative_ref_is_rejected() {
 
     // Nested references are walked, not only the top level.
     let nested = OperationDescriptor {
-        output_schema: json!({"properties": {"a": {"items": [{"$ref": "//evil.example/y"}]}}}),
+        output_schema: json!({"properties": {"a": {"items": {"$ref": "//evil.example/y"}}}}),
         ..descriptor()
     };
     assert!(matches!(
@@ -51,12 +51,28 @@ fn a_protocol_relative_ref_is_rejected() {
     ));
 
     // Local fragments and pointers still pass.
-    for reference in ["#/$defs/page", "#"] {
+    for reference in ["#/$defs/page", "#/properties/page"] {
         let descriptor = OperationDescriptor {
-            input_schema: json!({"$ref": reference}),
+            input_schema: json!({
+                "$ref": reference,
+                "$defs": {"page": {"type": "object"}},
+                "properties": {"page": {"type": "string"}}
+            }),
             ..descriptor()
         };
         assert!(descriptor.validate(64 * 1024).is_ok(), "{reference}");
+    }
+
+    for reference in ["#", "#/$defs/missing"] {
+        let unbounded = OperationDescriptor {
+            input_schema: json!({"$ref": reference}),
+            ..descriptor()
+        };
+        assert_eq!(
+            unbounded.validate(64 * 1024),
+            Err(DescriptorError::InvalidReference),
+            "{reference} must not reach lazy expansion"
+        );
     }
 
     // A `$ref` that is not a string is malformed, not silently ignored.

@@ -79,8 +79,8 @@ fn view_metadata_title_and_labels_are_bounded() {
         ..PresentationLimits::default()
     };
     let mut view = View {
-        id: ViewId::generate(),
-        resource: ResourceRef::Session(SessionId::generate()),
+        id: ViewId::new("view").unwrap(),
+        resource: ResourceRef::Session(SessionId::new("session").unwrap()),
         revision: 1,
         title: None,
         accessible_label: None,
