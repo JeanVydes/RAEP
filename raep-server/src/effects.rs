@@ -4,8 +4,8 @@
 use crate::{operations::OperationError, runtime::RuntimeBinding};
 use raep_ports::{InvocationContext, RuntimeError};
 use raep_types::{
-    CapabilitySet, ErrorCode, ExecutionAccepted, InteractionAnswer, ProtocolError, Request,
-    Response, SessionId, StandardCapability, StandardErrorCode,
+    ErrorCode, ExecutionAccepted, InteractionAnswer, ProtocolError, Request, Response, SessionId,
+    StandardCapability, StandardErrorCode,
 };
 
 /// Distinguishes a definitive rejection from an effect that may have happened.
@@ -42,10 +42,7 @@ impl EffectFailure {
 }
 
 pub(crate) fn protocol_error(code: StandardErrorCode, message: &'static str) -> ProtocolError {
-    ProtocolError {
-        code: ErrorCode::Standard(code),
-        message: message.into(),
-    }
+    ProtocolError::new(ErrorCode::Standard(code), message)
 }
 
 impl From<RuntimeError> for EffectFailure {
@@ -98,7 +95,6 @@ pub(crate) async fn execute_admitted(
     runtime: &RuntimeBinding,
     context: &InvocationContext,
     session: &SessionId,
-    negotiated: &CapabilitySet,
     request: Request,
 ) -> Result<Response, EffectFailure> {
     let response = match request {
@@ -120,16 +116,13 @@ pub(crate) async fn execute_admitted(
                 .await?;
             Response::CancellationRequested(request.execution)
         }
-        Request::Invoke(request) => Response::Invoked(
-            runtime
-                .operations()
-                .invoke(context, &request, negotiated)
-                .await?,
-        ),
+        Request::Invoke(request) => {
+            Response::Invoked(runtime.operations().invoke(context, &request).await?)
+        }
         Request::RespondInteraction(request) => {
             match request.answer {
                 InteractionAnswer::ClientTool(result) => {
-                    if !negotiated.contains(StandardCapability::ClientTools) {
+                    if !context.negotiated.contains(StandardCapability::ClientTools) {
                         return Err(EffectFailure::capability());
                     }
                     runtime

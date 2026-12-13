@@ -2,7 +2,7 @@
 
 use raep_ports::ScopeCheck;
 use raep_types::{
-    AttachMode, AttachmentId, InvocationId, OperationDescriptor, Request, ResourceRef, Scope,
+    AttachAccess, AttachmentId, InvocationId, OperationDescriptor, Request, ResourceRef, Scope,
     SessionId, SessionTarget, SideEffect, StandardScope,
 };
 
@@ -72,18 +72,22 @@ pub(crate) fn authority<'a>(
     Ok(match request {
         Request::Discover(_) => standard(StandardScope::Discover, ResourceRef::Server, None, false),
         Request::Attach(r) => {
-            let (scope, resource) = match (&r.target, &r.mode) {
-                (SessionTarget::Create(agent), AttachMode::Controller) => {
-                    (StandardScope::Control, ResourceRef::Agent(agent.clone()))
-                }
-                (SessionTarget::Create(_), AttachMode::Observer) => {
+            let (scope, resource) = match (&r.target, &r.access) {
+                (
+                    SessionTarget::Create(agent),
+                    AttachAccess::AcquireController | AttachAccess::ReplaceController { .. },
+                ) => (StandardScope::Control, ResourceRef::Agent(agent.clone())),
+                (SessionTarget::Create(_), AttachAccess::Observe) => {
                     return Err(PolicyError::ObserverCannotCreate);
                 }
-                (SessionTarget::Existing(session), AttachMode::Controller) => (
+                (
+                    SessionTarget::Existing(session),
+                    AttachAccess::AcquireController | AttachAccess::ReplaceController { .. },
+                ) => (
                     StandardScope::Control,
                     ResourceRef::Session(session.clone()),
                 ),
-                (SessionTarget::Existing(session), AttachMode::Observer) => (
+                (SessionTarget::Existing(session), AttachAccess::Observe) => (
                     StandardScope::Observe,
                     ResourceRef::Session(session.clone()),
                 ),

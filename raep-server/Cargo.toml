@@ -7,6 +7,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+uuid.workspace = true
 jsonschema.workspace = true
 schemars.workspace = true
 # Required by jsonschema::SchemaResolver to deny external resolution.

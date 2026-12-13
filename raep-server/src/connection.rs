@@ -1,6 +1,14 @@
 //! Server-owned authenticated negotiation, shared by every transport.
 use raep_ports::Authentication;
 use raep_types::{CapabilitySet, ClientId, ConnectionId, Negotiate, Principal, Welcome};
+use std::{
+    collections::{btree_map::Entry, BTreeMap},
+    num::NonZeroUsize,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, PoisonError,
+    },
+};
 
 /// Authenticated, negotiated context issued by the server, never by a carrier
 /// or by a value decoded from the wire. Owning it is not a session grant.
@@ -10,6 +18,7 @@ pub struct ConnectionContext {
     client: ClientId,
     identity: Authentication,
     negotiated: CapabilitySet,
+    revoked: Arc<AtomicBool>,
 }
 
 /// Failures before any session authority or idempotency reservation is touched.
@@ -24,6 +33,18 @@ pub enum ConnectionError {
     /// The offer exceeds the effective number of allowed items.
     #[error("capability offer exceeds the item limit")]
     OfferTooLarge,
+    /// The connection has been released and cannot be used again.
+    #[error("connection has been released")]
+    Revoked,
+    /// No live negotiated context is registered for this ID.
+    #[error("no negotiated connection exists")]
+    Unknown,
+    /// Bounded connection registry is full.
+    #[error("server connection limit reached")]
+    Capacity,
+    /// Server-generated connection identity already exists.
+    #[error("connection identity conflict")]
+    IdentityConflict,
 }
 
 impl ConnectionContext {
@@ -51,6 +72,7 @@ impl ConnectionContext {
                 client: offer.client,
                 identity,
                 negotiated,
+                revoked: Arc::new(AtomicBool::new(false)),
             },
             welcome,
         ))
@@ -86,8 +108,11 @@ impl ConnectionContext {
     ///
     /// # Errors
     ///
-    /// Returns `Expired` at or after the original credential deadline.
+    /// Returns `Revoked` after release or `Expired` at the credential deadline.
     pub fn check_live(&self, now_millis: i64) -> Result<(), ConnectionError> {
+        if self.revoked.load(Ordering::Acquire) {
+            return Err(ConnectionError::Revoked);
+        }
         check_expiry(&self.identity, now_millis)
     }
 
@@ -97,7 +122,7 @@ impl ConnectionContext {
     ///
     /// # Errors
     ///
-    /// Returns `Expired` if either credential has expired and
+    /// Returns `Revoked` after release, `Expired` if either credential has expired and
     /// `PrincipalMismatch` if the structural identities differ.
     pub fn verify(
         &self,
@@ -121,4 +146,64 @@ fn check_expiry(identity: &Authentication, now_millis: i64) -> Result<(), Connec
         return Err(ConnectionError::Expired);
     }
     Ok(())
+}
+
+// This registry holds only negotiation and authenticated identity; attachment
+// authority is a separate, session-ordered transition. No lock crosses an await.
+pub(crate) struct ConnectionRegistry {
+    limit: NonZeroUsize,
+    entries: Mutex<BTreeMap<ConnectionId, ConnectionContext>>,
+}
+
+impl ConnectionRegistry {
+    pub(crate) fn new(limit: NonZeroUsize) -> Self {
+        Self {
+            limit,
+            entries: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    pub(crate) fn insert(
+        &self,
+        context: ConnectionContext,
+        now_millis: i64,
+    ) -> Result<(), ConnectionError> {
+        context.check_live(now_millis)?;
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.retain(|_, entry| entry.check_live(now_millis).is_ok());
+        if entries.len() >= self.limit.get() {
+            return Err(ConnectionError::Capacity);
+        }
+        match entries.entry(context.id().clone()) {
+            Entry::Occupied(_) => Err(ConnectionError::IdentityConflict),
+            Entry::Vacant(slot) => {
+                slot.insert(context);
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn connection(
+        &self,
+        id: &ConnectionId,
+        authentication: &Authentication,
+        now_millis: i64,
+    ) -> Result<ConnectionContext, ConnectionError> {
+        let candidate = self
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+            .ok_or(ConnectionError::Unknown)?;
+        candidate.verify(authentication, now_millis)?;
+        Ok(candidate)
+    }
+
+    pub(crate) fn release_connection(&self, id: &ConnectionId) {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(previous) = entries.remove(id) {
+            previous.revoked.store(true, Ordering::Release);
+        }
+    }
 }
