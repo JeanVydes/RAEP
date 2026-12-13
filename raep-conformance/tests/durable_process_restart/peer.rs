@@ -1,6 +1,6 @@
 //! A typed client across the real WebSocket carrier. There is no in-process
 //! dispatch shortcut. Unexpected frames fail the stage instead of being skipped.
-use super::{auth, execution, input, session};
+use super::{auth, execution, host, input, session, Stage};
 use futures_util::{SinkExt, StreamExt};
 use raep_types::*;
 use std::net::SocketAddr;
@@ -35,7 +35,7 @@ fn receive(socket: &mut Socket) -> impl std::future::Future<Output = Frame> + '_
     }
 }
 
-async fn negotiate(address: SocketAddr) -> Socket {
+async fn negotiate(address: SocketAddr, stage: Stage) -> Socket {
     let mut request = format!("ws://{address}/raep/v2/ws")
         .into_client_request()
         .unwrap();
@@ -57,6 +57,13 @@ async fn negotiate(address: SocketAddr) -> Socket {
     };
     let durable = AdvertisedCapability::Known(StandardCapability::DurableRecovery);
     assert!(hello.capabilities.contains(&durable));
+    // Core attach and replay are available without advertising optional features.
+    // Reconciliation must still use the first connection's negotiated set.
+    let offered = if stage == Stage::Recover {
+        CapabilitySet::new()
+    } else {
+        host::initial_offer()
+    };
     send(
         &mut socket,
         Envelope::new(
@@ -65,7 +72,7 @@ async fn negotiate(address: SocketAddr) -> Socket {
             (),
             Control::Negotiate(Negotiate {
                 client: ClientId::generate(),
-                capabilities: vec![durable],
+                capabilities: offered.advertised(),
             }),
         )
         .into(),
@@ -78,9 +85,7 @@ async fn negotiate(address: SocketAddr) -> Socket {
     else {
         panic!("missing welcome")
     };
-    assert!(welcome
-        .capabilities
-        .contains(StandardCapability::DurableRecovery));
+    assert_eq!(welcome.capabilities, offered);
     socket
 }
 
@@ -93,8 +98,12 @@ fn correlated(frame: Frame, id: &FrameId) -> Response {
 }
 
 impl Peer {
-    pub(super) async fn connect(address: SocketAddr, after: Option<StreamPosition>) -> Self {
-        let mut socket = negotiate(address).await;
+    pub(super) async fn connect(
+        address: SocketAddr,
+        stage: Stage,
+        after: Option<StreamPosition>,
+    ) -> Self {
+        let mut socket = negotiate(address, stage).await;
         let id = FrameId::generate();
         let request = Request::Attach(AttachRequest {
             target: SessionTarget::Existing(session()),

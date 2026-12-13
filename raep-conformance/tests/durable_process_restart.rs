@@ -1,6 +1,5 @@
-//! Process-restart guarantees across the authenticated WebSocket boundary.
-//! Each stage uses a fresh executable, server, host and journal handle. Only
-//! test artifacts on disk cross the boundary; no host task survives a crash.
+//! Each stage uses a fresh executable, server, host and authenticated socket.
+//! Only disk artifacts cross the process boundary.
 #[path = "support/auth.rs"]
 mod auth;
 #[path = "durable_process_restart/host.rs"]
@@ -141,7 +140,7 @@ async fn child(root: &Path, stage: Stage) {
         axum::serve(listener, app).await.unwrap();
     });
     let after = (stage == Stage::Resume).then(|| load(root, "active").header.metadata.position);
-    let peer = Peer::connect(address, after).await;
+    let peer = Peer::connect(address, stage, after).await;
     match stage {
         Stage::Reserved | Stage::Applied | Stage::Committed | Stage::Running => {
             seed(root, peer, stage).await
@@ -221,6 +220,7 @@ fn verify_disk(root: &Path, stage: Stage) {
             let [pending] = work.submissions.as_slice() else {
                 panic!("lost reservation")
             };
+            assert_eq!(pending.negotiated, host::initial_offer());
             assert_eq!(pending.input, input("survive process termination"));
             assert_eq!(pending.key.invocation().as_str(), "stable-submit");
         }
@@ -236,8 +236,10 @@ fn verify_disk(root: &Path, stage: Stage) {
                 .as_ref()
                 .map(raep_ports::ObservationCursor::as_str);
             if stage == Stage::Running {
+                assert_eq!(run.last_lifecycle, Some(ExecutionLifecycle::Active));
                 assert_eq!((high, cursor), (1, Some("host:running")));
             } else {
+                assert!(run.last_lifecycle.is_none());
                 assert_eq!((high, cursor), (0, None));
             }
         }

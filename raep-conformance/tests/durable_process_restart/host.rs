@@ -30,6 +30,12 @@ pub(super) struct Host {
     pub(super) finish: Notify,
 }
 
+pub(super) fn initial_offer() -> CapabilitySet {
+    let mut set = CapabilitySet::new();
+    set.insert(StandardCapability::DurableRecovery);
+    set
+}
+
 impl Host {
     pub(super) fn new(root: &Path, stage: Stage) -> Arc<Self> {
         Arc::new(Self {
@@ -89,6 +95,8 @@ impl ExecutionControl for Host {
     ) -> RuntimeFuture<'a, ExecutionId> {
         Box::pin(async move {
             self.record("submit-calls");
+            // An attaching peer is not the author of a retained submission.
+            assert_eq!(ctx.negotiated(), &initial_offer());
             assert_eq!(target, &session());
             assert_eq!(message, input("survive process termination"));
             assert_eq!(ctx.key().resource(), &ResourceRef::Session(session()));
