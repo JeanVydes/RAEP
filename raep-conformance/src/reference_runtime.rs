@@ -233,6 +233,31 @@ impl SessionAccess for ReferenceRuntime {
 }
 
 impl ResourceAccess for ReferenceRuntime {
+    fn belongs_to<'a>(
+        &'a self,
+        principal: &'a Principal,
+        session: &'a SessionId,
+        resource: &'a ResourceRef,
+    ) -> RuntimeFuture<'a, bool> {
+        Box::pin(async move {
+            let state = self.state();
+            if !state
+                .sessions
+                .get(session)
+                .is_some_and(|s| s.closed.is_none() && s.create.owner == *principal)
+            {
+                return Ok(false);
+            }
+            let owns = |run: &Run| run.session == *session && run.submit.owner == *principal;
+            Ok(match resource {
+                ResourceRef::Agent(id)=>*id==agent()?,
+                ResourceRef::Session(id)=>id==session,
+                ResourceRef::Execution(id)=>state.runs.get(id).is_some_and(owns),
+                ResourceRef::Message(id)=>state.runs.values().any(|run| owns(run) && (run.input.id==*id || run.events.iter().any(|event| matches!(event,Event::Message(Observed{value:MessageEvent::Opened(message),..}) if message==id)))),
+                ResourceRef::Server|ResourceRef::Extension(_)=>false,
+            })
+        })
+    }
     fn resolve<'a>(
         &'a self,
         principal: &'a Principal,

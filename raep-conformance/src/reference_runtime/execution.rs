@@ -211,13 +211,14 @@ impl InteractionAccess for ReferenceRuntime {
     fn respond<'a>(
         &'a self,
         ctx: &'a InvocationContext,
+        session: &'a SessionId,
         requested: &'a InteractionId,
         answer: InteractionAnswer,
     ) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
             let mut state = self.state();
             for (id, run) in &mut state.runs {
-                if run.submit.owner != ctx.principal {
+                if run.submit.owner != ctx.principal || &run.session != session {
                     continue;
                 }
                 if let Some(receipt) = &run.settlement {

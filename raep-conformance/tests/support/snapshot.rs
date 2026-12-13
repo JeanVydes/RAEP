@@ -42,6 +42,7 @@ struct Operation {
     fingerprint: Fingerprint,
     state: Status,
     input: Option<raep_types::Message>,
+    contract: Option<raep_types::OperationContractId>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 enum Status {
@@ -124,15 +125,17 @@ impl Session {
         if self.operations.len() >= 4096 {
             return Err(DurableStorageError::Capacity { max: 4096 });
         }
-        let input = match &r.intent {
-            OperationIntent::Submission { input } => Some(input.as_ref().clone()),
-            OperationIntent::Command => None,
+        let (input, contract) = match &r.intent {
+            OperationIntent::Submission { input } => (Some(input.as_ref().clone()), None),
+            OperationIntent::Command => (None, None),
+            OperationIntent::Invocation { contract } => (None, Some(contract.clone())),
         };
         self.operations.push(Operation {
             key: r.key.clone(),
             fingerprint: r.fingerprint.clone(),
             state: Status::InFlight,
             input,
+            contract,
         });
         Ok(DurableAdmission::Reserved)
     }
@@ -175,12 +178,25 @@ impl Session {
             outcome: Box::new(outcome.clone()),
             recorded_at,
         };
-        if let Response::Accepted(accepted) = outcome {
-            let id = accepted.execution.clone();
+        let started = match outcome {
+            Response::Accepted(value) => Some((value.execution.clone(), None)),
+            Response::Invoked(raep_types::InvocationOutcome::Started(id)) => Some((
+                id.clone(),
+                Some(
+                    operation
+                        .contract
+                        .clone()
+                        .ok_or_else(|| integrity("missing operation contract"))?,
+                ),
+            )),
+            _ => None,
+        };
+        if let Some((id, contract)) = started {
             let run = PendingExecution {
                 execution_id: id.clone(),
                 key: key.clone(),
                 cursor: None,
+                contract,
             };
             if self.executions.insert(id, run).is_some() {
                 return Err(integrity("already accepted"));
