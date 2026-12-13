@@ -84,9 +84,8 @@ contains the final verified candidate changes for review and PR.
 
 ## Gates still open
 
-- Publish the final verified commit to the feature branch and open the PR
-  targeting `main`; do not merge it.
-- GitHub-hosted CI and independent PR review remain pending after the PR opens.
+- GitHub-hosted CI and independent PR review on PR #1 remain pending.
+- Keep the PR unmerged until those reviews and gates are complete.
 
 ## Implementation boundary
 
