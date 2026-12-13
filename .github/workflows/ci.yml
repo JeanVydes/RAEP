@@ -13,6 +13,7 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
+      - run: rustup toolchain install 1.89.0
       - uses: astral-sh/setup-uv@v5
       - run: uv venv .venv && uv pip install --python .venv/bin/python jsonschema referencing
       - run: ./scripts/verify.sh
