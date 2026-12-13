@@ -12,6 +12,8 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
 };
 
+#[path = "interruption.rs"]
+mod interruption;
 #[path = "order.rs"]
 mod order;
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -254,11 +256,14 @@ async fn revocation_interrupts_pending_delivery_at_the_authorization_boundary() 
                 message: Response::Accepted(_),
                 ..
             }) => {}
-            Frame::Response(Envelope {
-                message: Response::Rejected(e),
+            Frame::Control(Envelope {
+                message: Control::DeliveryInterrupted(interruption),
                 ..
             }) => {
-                assert_eq!(e.code, ErrorCode::Standard(StandardErrorCode::Forbidden));
+                assert_eq!(
+                    interruption.error.code,
+                    ErrorCode::Standard(StandardErrorCode::Forbidden)
+                );
                 break;
             }
             other => panic!("unexpected {other:?}"),

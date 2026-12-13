@@ -16,8 +16,8 @@ use axum::{
 use raep_ports::{Authentication, Authenticator, Authorizer};
 use raep_server::{dispatch::AdmissionBarrier, ConnectionContext};
 use raep_types::{
-    AttachMode, AttachmentId, Control, Envelope, Event, Frame, FrameId, ProtocolError, Request,
-    Response as Reply, StandardErrorCode as Code,
+    AttachMode, AttachmentId, Control, DeliveryInterrupted, Envelope, Event, Frame, FrameId,
+    ProtocolError, Request, Response as Reply, StandardErrorCode as Code,
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{
@@ -67,7 +67,6 @@ struct Stream<A, U> {
     _reader: Reader<A, U>,
     projection_mode: AttachMode,
     pull: Option<AbortHandle>,
-    origin: FrameId,
 }
 
 // A changed role invalidates the complete unread suffix. The caller must
@@ -188,7 +187,6 @@ where
                             _reader: reader,
                             projection_mode: binding.mode.clone(),
                             pull: Some(pull),
-                            origin: answer.header.metadata.request.clone(),
                         },
                     );
                 }
@@ -200,6 +198,23 @@ where
                 _ => {}
             }
         }
+        send(&self.state, socket, &frame).await
+    }
+
+    // An Attach has already received its one correlated answer. Delivery
+    // failure affects this physical reader only; the logical binding remains
+    // available for an authorized detach/replacement.
+    async fn interrupt(
+        &mut self,
+        socket: &mut WebSocket,
+        attachment: AttachmentId,
+        error: ProtocolError,
+    ) -> Result<(), ()> {
+        if self.readers.remove(&attachment).is_none() || self.context.check_live(now()).is_err() {
+            return Ok(());
+        }
+        let notice = Control::DeliveryInterrupted(DeliveryInterrupted { attachment, error });
+        let frame = Frame::Control(Envelope::new(FrameId::generate(), now(), (), notice));
         send(&self.state, socket, &frame).await
     }
 
@@ -216,10 +231,7 @@ where
                 return Ok(());
             }
             Ok(batch) => batch,
-            Err(e) => {
-                let stream = self.readers.remove(&id).ok_or(())?;
-                return send(&self.state, socket, &reject(stream.origin, e)).await;
-            }
+            Err(error) => return self.interrupt(socket, id, error).await,
         };
         for event in events {
             // A stalled writer discards the unread suffix and reauthorizes
@@ -230,10 +242,9 @@ where
             if self.context.check_live(now()).is_err() {
                 return Ok(());
             }
-            let Ok(binding) = self.state.server.attachment(&self.context, &id) else {
-                // A concurrent detach invalidates this stream, not its siblings.
-                self.readers.remove(&id);
-                return Ok(());
+            let binding = match self.state.server.attachment(&self.context, &id) {
+                Ok(binding) => binding,
+                Err(error) => return self.interrupt(socket, id, error).await,
             };
             let stream = self.readers.get_mut(&id).ok_or(())?;
             let Some(event) = current_projection(&mut stream.projection_mode, binding.mode, event)
@@ -242,10 +253,13 @@ where
             };
             let position = event.header.metadata.position.clone();
             send(&self.state, socket, &Frame::Event(event)).await?;
-            self.state
+            if let Err(error) = self
+                .state
                 .server
                 .record_emitted(&self.context, &id, &position)
-                .map_err(|_| ())?;
+            {
+                return self.interrupt(socket, id, error).await;
+            }
         }
         self.renew(id);
         Ok(())

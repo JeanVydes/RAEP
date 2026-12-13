@@ -37,7 +37,10 @@ where
                 let Some(stream) = self.readers.get_mut(&r.attachment) else {
                     return Some(reject(
                         id,
-                        failure(Code::InvalidPrecondition, "no active stream"),
+                        failure(
+                            Code::InvalidPrecondition,
+                            "no active stream; reattach required",
+                        ),
                     ));
                 };
                 let Some(pull) = stream.pull.take() else {
