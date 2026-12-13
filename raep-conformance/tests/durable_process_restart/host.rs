@@ -191,6 +191,7 @@ impl InteractionAccess for Host {
     fn respond<'a>(
         &'a self,
         _: &'a InvocationContext,
+        _: &'a SessionId,
         _: &'a InteractionId,
         _: InteractionAnswer,
     ) -> RuntimeFuture<'a, ()> {
@@ -199,6 +200,33 @@ impl InteractionAccess for Host {
 }
 
 impl ResourceAccess for Host {
+    fn belongs_to<'a>(
+        &'a self,
+        principal: &'a Principal,
+        target: &'a SessionId,
+        resource: &'a ResourceRef,
+    ) -> RuntimeFuture<'a, bool> {
+        Box::pin(async move {
+            if principal.subject.as_str() != super::auth::TOKEN
+                || principal.tenant.is_some()
+                || target != &session()
+            {
+                return Ok(false);
+            }
+            if resource == &ResourceRef::Session(target.clone()) {
+                return Ok(true);
+            }
+            let path = self.root.join("host-effect");
+            if !path.try_exists().unwrap() {
+                return Ok(false);
+            }
+            let accepted: Effect = serde_json::from_reader(File::open(path).unwrap()).unwrap();
+            Ok(accepted.key.principal() == principal
+                && accepted.key.resource() == &ResourceRef::Session(target.clone())
+                && resource == &ResourceRef::Execution(accepted.execution))
+        })
+    }
+
     fn resolve<'a>(
         &'a self,
         _: &'a Principal,
