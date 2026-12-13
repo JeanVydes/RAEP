@@ -36,3 +36,74 @@ async fn rejected_delete_reports_once_and_does_not_brick_reconnect() {
     assert_ne!(client.handshake().welcome.connection, old);
     client.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn rejected_rewind_cannot_resume_an_unconfirmed_server_position() {
+    let (origin, _, _tasks) = host().await;
+    let endpoint = Endpoint::new(&origin, "alice").unwrap();
+    let mut client = connect(endpoint.http_sse().await.unwrap()).await;
+    let binding = client.attachment().unwrap();
+    // Deterministically retain the old reader while POST reaches the server.
+    let stream = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!(
+            "{origin}/raep/v2/sessions/{}/events",
+            binding.session.as_str()
+        ))
+        .bearer_auth("alice")
+        .header(
+            "x-raep-connection-id",
+            client.handshake().welcome.connection.as_str(),
+        )
+        .header("x-raep-attachment-id", binding.attachment.as_str())
+        .send()
+        .await
+        .unwrap();
+    assert!(stream.status().is_success());
+    let replay = client.replay(0).await.unwrap();
+    let response = client.receive().await.unwrap().unwrap();
+    let Frame::Response(answer) = response.frame else {
+        panic!("expected rejection")
+    };
+    assert_eq!(answer.header.metadata.request, replay);
+    assert!(matches!(
+        answer.message,
+        Response::Rejected(ProtocolError {
+            code: ErrorCode::Standard(StandardErrorCode::Conflict),
+            ..
+        })
+    ));
+    assert!(matches!(
+        client.receive().await,
+        Err(raep_client::NextError::Carrier(NetworkError::Interrupted))
+    ));
+    drop(stream);
+    client.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn bounded_post_slot_rejects_another_effect_before_network_io() {
+    let (origin, runtime, _tasks) = host().await;
+    let endpoint = Endpoint::new(&origin, "alice").unwrap();
+    let mut client = connect(endpoint.http_sse().await.unwrap()).await;
+    let attachment = client.attachment().unwrap().attachment.clone();
+    let submit = || {
+        frame(Request::Submit(SubmitRequest {
+            attachment: attachment.clone(),
+            invocation: InvocationId::generate(),
+            message: Message {
+                id: MessageId::generate(),
+                content: Content::new(vec![ContentPart::Text("bounded".into())]).unwrap(),
+            },
+        }))
+    };
+    client.send(submit()).await.unwrap();
+    assert!(matches!(
+        client.send(submit()).await,
+        Err(raep_client::SendError::Carrier(NetworkError::Capacity))
+    ));
+    assert_eq!(runtime.execution_count(), 1);
+    client.shutdown().await.unwrap();
+}
