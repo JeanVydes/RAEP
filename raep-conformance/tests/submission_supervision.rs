@@ -3,6 +3,8 @@
 //! widen the host's negotiated planning context on a direct retry.
 #[path = "runtime_receipts/peer.rs"]
 mod peer;
+#[path = "submission_supervision/pressure.rs"]
+mod pressure;
 use peer::Peer;
 use raep_conformance::reference_runtime::ReferenceRuntime;
 use raep_memory::MemoryJournal;
