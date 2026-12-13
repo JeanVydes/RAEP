@@ -1,12 +1,14 @@
 [package]
 name = "raep-conformance"
-description = "RFC vector loading and structural conformance checks for RAEP."
+description = "Reusable RAEP wire, runtime and storage conformance suites."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+schemars.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 raep-types = { path = "../raep-types" }
 raep-ports = { path = "../raep-ports" }
@@ -14,13 +16,8 @@ thiserror.workspace = true
 raep-server = { path = "../raep-server" }
 raep-core = { path = "../raep-core" }
 futures-lite = "2"
-jsonschema = { version = "0.18", features = ["draft202012"] }
-url = "2"
-anyhow = "1"
-
 [dev-dependencies]
-serde.workspace = true
-serde_json.workspace = true
+jsonschema.workspace = true
 raep-memory = { path = "../raep-memory" }
 # The black-box carrier driver serves the reference server and speaks to it
 # as a client would: real HTTP, WebSocket and SSE.
@@ -32,3 +29,6 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time",
 tokio-tungstenite = "0.29"
 futures-util = "0.3"
 tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

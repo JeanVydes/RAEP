@@ -8,7 +8,7 @@ version.workspace = true
 
 [dependencies]
 jsonschema.workspace = true
-schemars = "1.2"
+schemars.workspace = true
 # Required by jsonschema::SchemaResolver to deny external resolution.
 url = "2"
 raep-core = { path = "../raep-core" }
@@ -23,3 +23,6 @@ futures-util = "0.3"
 
 [dev-dependencies]
 raep-memory = { path = "../raep-memory" }
+
+[lints]
+workspace = true
