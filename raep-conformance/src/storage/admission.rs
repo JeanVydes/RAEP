@@ -188,20 +188,29 @@ impl Suite<'_> {
     }
 
     pub(super) async fn atomic_commit(&self) -> Check {
-        let r = self.reservation(OperationIntent::Command);
+        let contract = OperationContractId {
+            name: ExtensionName::new("example.status").map_err(|e| failure("extension name", e))?,
+            version: ContractVersion::new("1").map_err(|e| failure("operation version", e))?,
+        };
+        let r = self.reservation(OperationIntent::Invocation {
+            contract: contract.clone(),
+        });
         self.require(
             &r,
             DurableAdmission::Reserved,
             "operation event reservation",
         )
         .await?;
-        let update = SteeringUpdate {
-            execution: self.execution.clone(),
-            invocation: r.key.invocation().clone(),
-            state: SteeringState::Rejected,
-        };
-        let mut event = self.entry(5, Event::Steering(update.clone()))?;
-        let outcome = Response::Steered(update);
+        let output = serde_json::json!({"published":true});
+        let mut event = self.entry(
+            5,
+            Event::Extension(ExtensionEvent {
+                name: contract.name,
+                resource: ResourceRef::Session(self.session.clone()),
+                payload: output.clone(),
+            }),
+        )?;
+        let outcome = Response::Invoked(InvocationOutcome::Returned(output));
         event.operation = Some(self.reservation(OperationIntent::Command).key);
         let rejected = self.commit(&r, event.clone(), &outcome).await;
         expect(
@@ -216,7 +225,13 @@ impl Suite<'_> {
         )
         .await?;
         event.operation = Some(r.key.clone());
-        self.commit(&r, event, &outcome).await?;
+        self.commit(&r, event.clone(), &outcome).await?;
+        let tail = self.recover(1).await?;
+        expect(
+            tail.high_water == 5 && tail.entries == [event],
+            "atomic event replay",
+            "exact correlated extension event is missing",
+        )?;
         self.require(
             &r,
             DurableAdmission::Replayed { outcome },

@@ -239,8 +239,11 @@ impl DurableSessionJournal for DurableFixture {
             self.update(|state| {
                 let session = state.session(entry.session(), token)?;
                 entry.validate_operation(key)?;
-                if matches!(outcome, Response::Accepted(_)) || entry.accepted_execution().is_some()
-                {
+                if matches!(
+                    outcome,
+                    Response::Accepted(_)
+                        | Response::Invoked(raep_types::InvocationOutcome::Started(_))
+                ) {
                     entry.validate_submission(key, outcome)?;
                 }
                 session.settle(key, fingerprint, outcome, now)?;

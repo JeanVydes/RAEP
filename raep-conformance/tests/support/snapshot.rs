@@ -77,18 +77,19 @@ impl Session {
         }
         if let Some(id) = entry.envelope.message.execution() {
             if let Some(run) = self.executions.get_mut(id) {
-                if entry.operation.as_ref().is_some_and(|key| *key != run.key)
-                    && entry.accepted_execution().is_some()
-                {
+                if entry.operation.as_ref().is_some_and(|key| *key != run.key) {
                     return Err(integrity("admission key mismatch"));
                 }
                 if let Some(cursor) = &entry.cursor {
+                    if run.cursor.as_ref() == Some(cursor) {
+                        return Err(integrity("host cursor already applied"));
+                    }
                     run.cursor = Some(cursor.clone())
                 }
                 if entry.envelope.message.is_terminal() {
                     self.executions.remove(id);
                 }
-            } else if entry.cursor.is_some() || entry.accepted_execution().is_some() {
+            } else {
                 return Err(integrity("execution not pending"));
             }
         }
@@ -172,6 +173,11 @@ impl Session {
         let operation = self.operation(key, fingerprint)?;
         if matches!(outcome, Response::Accepted(_)) && operation.input.is_none() {
             return Err(integrity("no submitted input"));
+        }
+        if operation.input.is_some()
+            && !matches!(outcome, Response::Accepted(_) | Response::Rejected(_))
+        {
+            return Err(integrity("submission requires admission or rejection"));
         }
         operation.input = None;
         operation.state = Status::Terminal {

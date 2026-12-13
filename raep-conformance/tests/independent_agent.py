@@ -3,6 +3,7 @@ No Rust bindings, generated schemas or test vectors are imported.
 """
 
 from contextlib import closing
+import time
 
 
 def lifecycle(peer, execution, phase, status=None):
@@ -33,7 +34,7 @@ def running(peer, execution):
     assert result == {"id": call["id"], "result": {"success": [{"text": "found"}]}}
     opened = observed(peer, execution, "interaction")["opened"]
     assert opened["request"] == {"approval": "Show result?"}
-    assert opened["expires_at_ms"] == 60_000
+    assert 0 < opened["expires_at_ms"] - time.time_ns() // 1_000_000 <= 60_000
     return opened["id"]
 
 

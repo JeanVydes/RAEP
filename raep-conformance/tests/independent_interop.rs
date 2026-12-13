@@ -271,7 +271,12 @@ async fn rust_client(address: SocketAddr) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rust_and_python_clients_interoperate_with_rust_server_core_replay_profile() {
     let host = ReferenceRuntime::interactive();
-    let runtime = host.bind_operations(operations::registry(host.clone()));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    host.advance_to(i64::try_from(now).unwrap());
+    let runtime = host.bind_operations(operations::registry(host.clone()).unwrap());
     let server =
         raep_server::ProtocolServer::with_runtime(raep_server::ServerConfig::default(), runtime);
     let state = raep_http::shared_state(server, AllowAlice, Authenticator, 32).unwrap();
