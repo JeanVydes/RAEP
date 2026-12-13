@@ -121,7 +121,7 @@ impl ReferenceRuntime {
         state
             .sessions
             .get(session)
-            .filter(|s| s.create.owner == ctx.principal && s.closed.is_none())
+            .filter(|s| s.create.owner == *ctx.principal() && s.closed.is_none())
             .ok_or(RuntimeError::NotFound)?;
         for (id, run) in &state.runs {
             if run.submit.matches(ctx)? {
@@ -149,7 +149,7 @@ impl ReferenceRuntime {
         };
         match self.profile {
             Profile::ClientTools => {
-                if !ctx.negotiated.contains(StandardCapability::ClientTools) {
+                if !ctx.negotiated().contains(StandardCapability::ClientTools) {
                     return Err(RuntimeError::Unsupported);
                 }
                 let call = run.request_tool(&id)?;
@@ -181,7 +181,7 @@ impl ExecutionControl for ReferenceRuntime {
             let run = state
                 .runs
                 .get_mut(id)
-                .filter(|run| run.submit.owner == ctx.principal)
+                .filter(|run| run.submit.owner == *ctx.principal())
                 .ok_or(RuntimeError::NotFound)?;
             if let Some(receipt) = &run.settlement {
                 if receipt.matches(ctx)? {

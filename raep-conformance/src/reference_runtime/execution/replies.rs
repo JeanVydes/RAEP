@@ -26,7 +26,7 @@ impl raep_ports::ClientTools for ReferenceRuntime {
     ) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
             if !matches!(self.profile, Profile::ClientTools)
-                || !ctx.negotiated.contains(StandardCapability::ClientTools)
+                || !ctx.negotiated().contains(StandardCapability::ClientTools)
             {
                 return Err(RuntimeError::Unsupported);
             }
@@ -49,7 +49,7 @@ impl ReferenceRuntime {
     ) -> Result<(), RuntimeError> {
         let mut state = self.state();
         for (id, run) in &mut state.runs {
-            if run.submit.owner != ctx.principal || &run.session != session {
+            if run.submit.owner != *ctx.principal() || &run.session != session {
                 continue;
             }
             if let Some(receipt) = &run.settlement {

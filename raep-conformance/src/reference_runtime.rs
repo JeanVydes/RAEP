@@ -54,16 +54,16 @@ struct Receipt {
 impl Receipt {
     fn new(ctx: &InvocationContext) -> Self {
         Self {
-            owner: ctx.principal.clone(),
-            key: ctx.key.clone(),
-            fingerprint: ctx.fingerprint.clone(),
+            owner: ctx.principal().clone(),
+            key: ctx.key().clone(),
+            fingerprint: ctx.fingerprint().clone(),
         }
     }
     fn matches(&self, ctx: &InvocationContext) -> Result<bool, RuntimeError> {
-        if self.owner != ctx.principal || self.key != ctx.key {
+        if self.owner != *ctx.principal() || self.key != *ctx.key() {
             return Ok(false);
         }
-        if self.fingerprint != ctx.fingerprint {
+        if self.fingerprint != *ctx.fingerprint() {
             return Err(conflict("different invocation content"));
         }
         Ok(true)
@@ -224,14 +224,14 @@ impl SessionAccess for ReferenceRuntime {
         Box::pin(async move {
             let mut state = self.state();
             if state.runs.values().any(|r| {
-                r.submit.owner == ctx.principal && r.session == *id && r.interaction.is_some()
+                r.submit.owner == *ctx.principal() && r.session == *id && r.interaction.is_some()
             }) {
                 return Err(conflict("active execution"));
             }
             let session = state
                 .sessions
                 .get_mut(id)
-                .filter(|s| s.create.owner == ctx.principal)
+                .filter(|s| s.create.owner == *ctx.principal())
                 .ok_or(RuntimeError::NotFound)?;
             if let Some(closed) = &session.closed {
                 if closed.matches(ctx)? {
