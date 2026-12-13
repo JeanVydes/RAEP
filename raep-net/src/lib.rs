@@ -9,8 +9,18 @@
 //! commands. SSE is pulled on demand and never competes for a second reader.
 //! On SSE EOF reconnect at the confirmed cursor, not the last received id.
 //!
+//! SSE requires an attachment and a session id other than "." or "..".
+//! Failed GETs return [`NetworkError::Rejected`] for typed server errors
+//! (including replay gaps), not a fabricated WS interruption. POST control
+//! success has no reply. A rejected Replay (including a racing previous
+//! reader) queues its correlated rejection and blocks SSE until successful
+//! Replay or reattachment. Never skip unconfirmed observations.
+//!
 //! Always await shutdown before dropping an HTTP client: dropping sockets
 //! locally cannot reliably release a logical connection at the remote host.
+//! A failed or cancelled shutdown consumes the socket once; remote release
+//! is uncertain. A subsequent reconnect can proceed with fresh credentials
+//! rather than indefinitely retrying DELETE against a stale connection.
 #![warn(missing_docs)]
 
 mod endpoint;
@@ -143,9 +153,9 @@ impl Carrier for NetworkCarrier {
 
     async fn shutdown(&mut self) -> Result<()> {
         self.usable = false;
-        if let Some(binding) = self.binding.as_mut() {
+        if let Some(mut binding) = self.binding.take() {
             tokio::time::timeout(self.deadline, async {
-                match binding {
+                match &mut binding {
                     Binding::Socket(socket) => socket.close().await,
                     Binding::Http(http) => http.release().await,
                 }
@@ -153,7 +163,6 @@ impl Carrier for NetworkCarrier {
             .await
             .map_err(|_| Error::Deadline)??;
         }
-        self.binding = None;
         Ok(())
     }
 }

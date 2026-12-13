@@ -198,6 +198,16 @@ async fn cancelled_ws_read_disables_io_but_shutdown_remains_idempotent() {
         .await
         .unwrap();
     assert!(carrier.recv().await.unwrap().is_some());
+    carrier
+        .send(Frame::Control(Envelope::new(
+            FrameId::generate(),
+            0,
+            (),
+            Control::Negotiate(offer()),
+        )))
+        .await
+        .unwrap();
+    assert!(carrier.recv().await.unwrap().is_some());
     assert!(timeout(Duration::from_millis(25), carrier.recv())
         .await
         .is_err());
@@ -259,3 +269,6 @@ async fn redirects_are_not_followed() {
         Err(NetworkError::Status(307))
     ));
 }
+
+#[path = "network/recovery.rs"]
+mod recovery;

@@ -12,6 +12,7 @@ pub(super) struct Http {
     attachment: Option<Attachment>,
     pending: Option<Frame>,
     events: Option<Events>,
+    replay_blocked: bool,
 }
 
 impl Http {
@@ -31,6 +32,7 @@ impl Http {
             attachment: None,
             pending: None,
             events: None,
+            replay_blocked: false,
         };
         let response = http
             .request(Method::GET, "/raep/v2/info")
@@ -77,6 +79,7 @@ impl Http {
                 // Release the old GET before moving the server's cursor.
                 // Never retry a conflict, or resume from a queued event id.
                 self.events = None;
+                self.replay_blocked = true;
                 true
             }
             Frame::Control(Envelope {
@@ -93,6 +96,15 @@ impl Http {
             .await
             .map_err(failure)?;
         if response.status() == StatusCode::NO_CONTENT {
+            if matches!(
+                &frame,
+                Frame::Control(Envelope {
+                    message: Control::Replay(_),
+                    ..
+                })
+            ) {
+                self.replay_blocked = false;
+            }
             return if no_answer {
                 Ok(())
             } else {
@@ -114,6 +126,7 @@ impl Http {
                 match &answer.message {
                     Response::Attached(binding) => {
                         self.events = None;
+                        self.replay_blocked = false;
                         self.attachment = Some(binding.clone());
                     }
                     Response::Detached(_) => {
@@ -132,6 +145,9 @@ impl Http {
     pub(super) async fn read(&mut self, limit: usize) -> Result<Frame> {
         if let Some(frame) = self.pending.take() {
             return Ok(frame);
+        }
+        if self.replay_blocked {
+            return Err(Error::Interrupted);
         }
         if self.events.is_none() {
             let binding = self.attachment.as_ref().ok_or(Error::Protocol)?;
