@@ -111,11 +111,19 @@ fn a_takeover_at_capacity_is_refused_without_changing_authority() {
 }
 
 #[test]
-fn closing_a_session_releases_control() {
+fn closing_rejects_new_authority_and_effects() {
     let mut set = AttachmentSet::new(4);
     controller(&mut set, "a1");
+    assert!(set.accepts_effects());
+    assert!(set.begin_close());
+    assert!(!set.accepts_effects());
+    set.cancel_close();
+    assert!(set.accepts_effects());
+    assert!(set.begin_close());
     set.close();
+    set.cancel_close();
     assert!(set.is_closed());
+    assert!(!set.accepts_effects());
     assert_eq!(
         set.reserve_controller(id("a2"), principal("bob"), true)
             .err(),
