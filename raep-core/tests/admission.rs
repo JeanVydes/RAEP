@@ -109,7 +109,7 @@ fn only_an_explicit_stable_key_retry_reopens_an_indeterminate_operation() {
 }
 
 #[test]
-fn a_dropped_reservation_is_indeterminate_and_evictable() {
+fn a_dropped_reservation_is_indeterminate_even_under_capacity_pressure() {
     let mut registry = IdempotencyRegistry::<u32>::new(1).unwrap();
     let request = fingerprint("content");
     let Admission::Reserved(reservation) = registry.admit(&key("first"), &request).unwrap() else {
@@ -120,9 +120,38 @@ fn a_dropped_reservation_is_indeterminate_and_evictable() {
         registry.admit(&key("first"), &request).unwrap(),
         Admission::Indeterminate
     );
-    // An indeterminate outcome is terminal: it never blocks admission.
+    assert_eq!(
+        registry.admit(&key("second"), &request).err(),
+        Some(DeliveryError::AdmissionSaturated { capacity: 1 })
+    );
+    assert_eq!(
+        registry.admit(&key("first"), &request).unwrap(),
+        Admission::Indeterminate
+    );
+}
+
+#[test]
+fn active_receipts_are_not_forgotten_by_age_or_capacity() {
+    let mut registry = IdempotencyRegistry::retaining(1).unwrap();
+    let first = key("first");
+    let other = key("other");
+    let digest = fingerprint("data");
+    let Admission::Reserved(token) = registry.admit(&first, &digest).unwrap() else {
+        panic!("missing reservation")
+    };
+    registry.settle(&token, 123, true, 10).unwrap();
+    registry.expire_unless(20, |k, v| k == &first && *v == 123);
+    assert_eq!(
+        registry.admit(&other, &digest).err(),
+        Some(DeliveryError::AdmissionSaturated { capacity: 1 })
+    );
     assert!(matches!(
-        registry.admit(&key("second"), &request).unwrap(),
+        registry.admit(&first, &digest).unwrap(),
+        Admission::Recorded { outcome: &123, .. }
+    ));
+    registry.expire(20);
+    assert!(matches!(
+        registry.admit(&other, &digest).unwrap(),
         Admission::Reserved(_)
     ));
 }

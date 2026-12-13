@@ -12,7 +12,9 @@
 
 use crate::ServerError;
 use raep_core::{Admission, Fingerprint, IdempotencyRegistry, OperationKey, Reservation};
-use raep_types::{Request, Response};
+use raep_ports::PendingExecution;
+use raep_types::{ExecutionId, InvocationOutcome, Request, Response};
+use std::collections::BTreeMap;
 
 /// Stable operation identity and semantic digest used unchanged in storage.
 #[derive(Clone, Debug, PartialEq)]
@@ -70,7 +72,7 @@ impl AdmissionPipeline {
     /// capacity.
     pub fn new(capacity: usize) -> Result<Self, raep_core::DeliveryError> {
         Ok(Self {
-            registry: IdempotencyRegistry::new(capacity)?,
+            registry: IdempotencyRegistry::retaining(capacity)?,
         })
     }
 
@@ -134,8 +136,16 @@ impl AdmissionPipeline {
         self.registry.abandon(reservation);
     }
 
-    /// Drops settled outcomes older than a timestamp.
-    pub fn expire(&mut self, before: i64) {
-        self.registry.expire(before);
+    /// Do not expire admission while an accepted or started execution is
+    /// pending, even when its original receipt predates the replay horizon.
+    pub fn expire(&mut self, before: i64, pending: &BTreeMap<ExecutionId, PendingExecution>) {
+        self.registry.expire_unless(before, |key, outcome| {
+            let execution = match outcome {
+                Response::Accepted(accepted) => &accepted.execution,
+                Response::Invoked(InvocationOutcome::Started(execution)) => execution,
+                _ => return false,
+            };
+            pending.get(execution).is_some_and(|p| &p.key == key)
+        });
     }
 }

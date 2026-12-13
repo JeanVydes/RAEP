@@ -226,14 +226,6 @@ struct Entry<V> {
     recorded_at: i64,
 }
 
-impl<V> Entry<V> {
-    /// Returns whether the entry can be evicted without losing a running
-    /// operation.
-    fn is_terminal(&self) -> bool {
-        !matches!(self.state, EntryState::Reserved) || self.reservation.is_abandoned()
-    }
-}
-
 /// A bounded registry of admitted operations with request identity binding.
 ///
 /// It is the protocol-level mechanism behind idempotent commands: concurrent
@@ -271,7 +263,7 @@ pub struct IdempotencyRegistry<V> {
     /// Terminal entries in the order their outcome became terminal, tagged
     /// with the admission generation they belong to. Eviction is FIFO over
     /// settled outcomes; the tag makes a stale entry recognizable.
-    evictable: VecDeque<(OperationKey, u64)>,
+    evictable: Option<VecDeque<(OperationKey, u64)>>,
     generation: u64,
 }
 
@@ -288,9 +280,18 @@ impl<V> IdempotencyRegistry<V> {
         Ok(Self {
             capacity,
             entries: HashMap::new(),
-            evictable: VecDeque::new(),
+            evictable: Some(VecDeque::new()),
             generation: 0,
         })
+    }
+
+    /// Creates a bounded registry where the retention owner alone can
+    /// expire settled receipts. At capacity it refuses new work; existing
+    /// duplicates, incomplete and uncertain effects retain their identity.
+    pub fn retaining(capacity: usize) -> Result<Self, DeliveryError> {
+        let mut registry = Self::new(capacity)?;
+        registry.evictable = None;
+        Ok(registry)
     }
 
     /// Attempts to admit an operation.
@@ -371,7 +372,10 @@ impl<V> IdempotencyRegistry<V> {
         let entry = self
             .entries
             .get_mut(key)
-            .expect("the operation entry was checked above");
+            .ok_or(DeliveryError::NonMonotonic {
+                sequence: generation,
+                last: self.generation,
+            })?;
         entry.generation = generation;
         entry.reservation = Arc::clone(&reservation_state);
         entry.state = EntryState::Reserved;
@@ -432,30 +436,19 @@ impl<V> IdempotencyRegistry<V> {
         Ok(())
     }
 
-    /// Returns the oldest terminal entry, if any.
-    ///
-    /// The queue holds terminal entries in the order their outcome became
-    /// terminal, so the common path is amortized constant work. An entry
-    /// abandoned by a dropped reservation is terminal without ever being
-    /// queued, because [`Drop`] has no registry reference; when the queue is
-    /// drained, one linear pass over the retained entries finds the oldest
-    /// such entry by admission order. Work per admission is therefore bounded
-    /// by the capacity, never quadratic.
+    /// Only count-based retention may discard a terminal receipt here.
+    /// An uncertain external outcome is never a terminal receipt.
     fn next_evictable(&mut self) -> Option<OperationKey> {
-        while let Some((key, generation)) = self.evictable.pop_front() {
-            let current = self
-                .entries
-                .get(&key)
-                .is_some_and(|entry| entry.generation == generation && entry.is_terminal());
-            if current {
+        let queue = self.evictable.as_mut()?;
+        while let Some((key, generation)) = queue.pop_front() {
+            if self.entries.get(&key).is_some_and(|e| {
+                e.generation == generation
+                    && matches!(e.state, EntryState::Completed(_) | EntryState::Rejected(_))
+            }) {
                 return Some(key);
             }
         }
-        self.entries
-            .iter()
-            .filter(|(_, entry)| entry.is_terminal())
-            .min_by_key(|(_, entry)| entry.generation)
-            .map(|(key, _)| key.clone())
+        None
     }
 
     /// Records the settled outcome of a reservation.
@@ -498,52 +491,49 @@ impl<V> IdempotencyRegistry<V> {
             EntryState::Rejected(outcome)
         };
         entry.recorded_at = recorded_at;
-        self.evictable
-            .push_back((reservation.key.clone(), reservation.generation));
+        if let Some(queue) = &mut self.evictable {
+            queue.push_back((reservation.key.clone(), reservation.generation));
+        }
         Ok(())
     }
 
-    /// Records that a reserved operation's outcome is indeterminate.
-    ///
-    /// The operation is never executed again under the same identity, and it
-    /// becomes evictable like a settled outcome. A stale reservation is
-    /// ignored: its entry was already settled, evicted or superseded.
+    /// Marks an unresolved effect indeterminate. Neither age nor pressure can
+    /// silently grant permission to execute it again.
     pub fn abandon(&mut self, reservation: Reservation) {
         if !reservation.state.abandon() {
             return;
         }
-        let mut queued = false;
         if let Some(entry) = self.entries.get_mut(&reservation.key) {
             if entry.generation == reservation.generation
                 && matches!(entry.state, EntryState::Reserved)
             {
                 entry.state = EntryState::Indeterminate;
-                queued = true;
             }
-        }
-        if queued {
-            self.evictable
-                .push_back((reservation.key.clone(), reservation.generation));
         }
     }
 
-    /// Drops settled outcomes recorded before a timestamp.
-    ///
-    /// Reserved operations are never dropped, and neither are indeterminate
-    /// outcomes: they carry no recorded timestamp and remain until capacity
-    /// eviction.
+    /// Drops settled outcomes older than the retention deadline.
     pub fn expire(&mut self, before: i64) {
-        self.entries.retain(|_, entry| match &entry.state {
-            EntryState::Completed(_) | EntryState::Rejected(_) => entry.recorded_at >= before,
+        self.expire_unless(before, |_, _| false);
+    }
+
+    /// Expires old settled receipts except those still bound to pending work.
+    /// In-flight and indeterminate identities do not require a caller-supplied
+    /// predicate to remain protected.
+    pub fn expire_unless(&mut self, before: i64, protected: impl Fn(&OperationKey, &V) -> bool) {
+        self.entries.retain(|key, entry| match &entry.state {
+            EntryState::Completed(value) | EntryState::Rejected(value) => {
+                entry.recorded_at >= before || protected(key, value)
+            }
             EntryState::Reserved | EntryState::Indeterminate => true,
         });
-        // Keep the eviction queue bounded by the retained entries: an expired
-        // outcome must not leave its queue slot behind forever.
-        self.evictable
-            .retain(|(key, generation)| match self.entries.get(key) {
-                Some(entry) => entry.generation == *generation,
-                None => false,
+        if let Some(queue) = &mut self.evictable {
+            queue.retain(|(key, generation)| {
+                self.entries
+                    .get(key)
+                    .is_some_and(|e| e.generation == *generation)
             });
+        }
     }
 
     /// Returns the number of retained entries.
