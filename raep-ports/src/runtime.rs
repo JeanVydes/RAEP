@@ -148,6 +148,24 @@ pub trait ExecutionControl: Send + Sync {
 
 /// Concurrent replayable reads under [`RuntimeFuture`] rules. Dropping the
 /// read neither consumes an event nor cancels execution.
+///
+/// Prefer leaving the returned future pending while idle. Register for a
+/// change **before** looking up the first record after the cursor. If none
+/// exists, release storage locks and await the notification, then recheck.
+/// Signal after committing. A wakeup is only a hint, not an event or a
+/// cursor: tolerate coalescing and spurious wakes, and reconcile lost
+/// notifications or disconnected subscriptions in the host. Do not block
+/// executor threads or serialize unrelated executions behind an idle read.
+///
+/// The reference server retains one read per watched execution across lease
+/// renewals. Returning an immediate `Ok(None)` or an explicitly retryable
+/// [`RuntimeError::Failed`] opts into its 40 ms retry delay at the same cursor
+/// (about 25 repeated calls/second per continuously idle source, plus an
+/// initial call, if reads take negligible time). This is a fallback, not a
+/// delivery deadline. Pending reads incur no such timer-driven host calls.
+/// Other errors stop that observer without manufacturing a terminal event.
+/// A cancellation receipt is not a terminal event: wake the reader when
+/// the host records the actual lifecycle change.
 pub trait ExecutionObservationPort: Send + Sync {
     /// The first observation after the supplied host cursor (None to begin).
     /// None means no new observation *yet*; only a terminal lifecycle event
