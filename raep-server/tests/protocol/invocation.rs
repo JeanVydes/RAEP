@@ -33,7 +33,7 @@ fn stable_invocation_replays_over_a_new_attachment_but_changed_semantics_conflic
     let result = Response::Invoked(InvocationOutcome::Returned(json!("result")));
     admission.settle(&reservation, result.clone(), 123).unwrap();
     assert!(
-        matches!(admission.admit(retry).unwrap(),Decision::Replay{outcome,..} if outcome==result)
+        matches!(admission.admit(retry).unwrap(),Decision::Replay{outcome,..} if *outcome==result)
     );
     for changed in [
         invocation(json!({"a":true,"b":"xy"}), "1"),

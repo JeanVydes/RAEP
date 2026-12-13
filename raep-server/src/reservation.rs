@@ -162,7 +162,7 @@ impl ProtocolServer {
                 }
                 DurableAdmission::InteractionDenied(denial) => Err(denied(denial)),
                 DurableAdmission::EffectLimit => Err(ServerError::TaskLimit),
-                DurableAdmission::Replayed { outcome } => Ok(AdmissionResult::Replay(outcome)),
+                DurableAdmission::Replayed { outcome } => Ok(AdmissionResult::Replay(*outcome)),
                 DurableAdmission::InFlight => Err(ServerError::OperationInFlight),
                 DurableAdmission::Indeterminate => Err(ServerError::Indeterminate),
                 DurableAdmission::Conflict => Err(ServerError::IdempotencyConflict),
@@ -219,7 +219,7 @@ impl ProtocolServer {
                     epoch,
                 }))
             }
-            Decision::Replay { outcome, .. } => Ok(AdmissionResult::Replay(outcome)),
+            Decision::Replay { outcome, .. } => Ok(AdmissionResult::Replay(*outcome)),
             Decision::Duplicate => Err(ServerError::OperationInFlight),
             Decision::Indeterminate { .. } => Err(ServerError::Indeterminate),
         }

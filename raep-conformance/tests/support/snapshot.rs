@@ -134,7 +134,7 @@ impl Session {
                 }
                 Status::Indeterminate => DurableAdmission::Indeterminate,
                 Status::Terminal { outcome, .. } => DurableAdmission::Replayed {
-                    outcome: outcome.as_ref().clone(),
+                    outcome: outcome.clone(),
                 },
             });
         }

@@ -203,7 +203,7 @@ async fn verify(journal: &dyn DurableSessionJournal) {
                 .await
                 .unwrap(),
             DurableAdmission::Replayed {
-                outcome: case.outcome()
+                outcome: Box::new(case.outcome())
             }
         );
         let before = journal.recover(name, 1, 4096, 4, token).await.unwrap();

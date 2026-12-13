@@ -47,7 +47,7 @@ pub enum Decision {
         /// Receipt of the original operation.
         receipt: OperationReceipt,
         /// Recorded outcome.
-        outcome: Response,
+        outcome: Box<Response>,
     },
     /// The operation was admitted earlier and its outcome is indeterminate:
     /// its reservation was abandoned or dropped. Never execute it again.
@@ -106,7 +106,7 @@ impl AdmissionPipeline {
             Admission::Conflict => Err(ServerError::IdempotencyConflict),
             Admission::Recorded { outcome, .. } => Ok(Decision::Replay {
                 receipt,
-                outcome: outcome.clone(),
+                outcome: Box::new(outcome.clone()),
             }),
             Admission::Indeterminate => Ok(Decision::Indeterminate { receipt }),
         }
@@ -127,7 +127,7 @@ impl AdmissionPipeline {
             Admission::Conflict => Err(ServerError::IdempotencyConflict),
             Admission::Recorded { outcome, .. } => Ok(Decision::Replay {
                 receipt,
-                outcome: outcome.clone(),
+                outcome: Box::new(outcome.clone()),
             }),
             Admission::Indeterminate => Ok(Decision::Indeterminate { receipt }),
         }

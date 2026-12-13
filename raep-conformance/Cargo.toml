@@ -15,8 +15,8 @@ raep-ports = { path = "../raep-ports" }
 thiserror.workspace = true
 raep-server = { path = "../raep-server" }
 raep-core = { path = "../raep-core" }
-futures-lite = "2"
 [dev-dependencies]
+futures-lite = "2"
 raep-transport = { path = "../raep-transport" }
 jsonschema.workspace = true
 raep-memory = { path = "../raep-memory" }

@@ -33,7 +33,7 @@ pub enum DurableAdmission {
     /// A terminal outcome is available for replay.
     Replayed {
         /// Original operation outcome.
-        outcome: Response,
+        outcome: Box<Response>,
     },
     /// The operation may have taken effect and requires reconciliation.
     Indeterminate,

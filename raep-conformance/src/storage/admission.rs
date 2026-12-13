@@ -160,7 +160,9 @@ impl Suite<'_> {
         self.commit(r, first.clone(), &outcome).await?;
         self.require(
             r,
-            DurableAdmission::Replayed { outcome },
+            DurableAdmission::Replayed {
+                outcome: Box::new(outcome),
+            },
             "settled outcome replay",
         )
         .await?;
@@ -233,7 +235,9 @@ impl Suite<'_> {
             .await?;
         self.require(
             &r,
-            DurableAdmission::Replayed { outcome },
+            DurableAdmission::Replayed {
+                outcome: Box::new(outcome),
+            },
             "stable-key result replay",
         )
         .await
@@ -286,7 +290,9 @@ impl Suite<'_> {
         )?;
         self.require(
             &r,
-            DurableAdmission::Replayed { outcome },
+            DurableAdmission::Replayed {
+                outcome: Box::new(outcome),
+            },
             "atomic operation event replay",
         )
         .await

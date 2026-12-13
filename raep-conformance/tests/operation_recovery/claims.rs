@@ -120,14 +120,14 @@ pub(super) async fn verify(journal: &dyn DurableSessionJournal) {
             "consumed" => assert_eq!(
                 prior,
                 DurableAdmission::Replayed {
-                    outcome: Response::InteractionReceived(id())
+                    outcome: Box::new(Response::InteractionReceived(id()))
                 }
             ),
             _ => assert!(matches!(
                 prior,
                 DurableAdmission::Replayed {
-                    outcome: Response::Rejected(_)
-                }
+                    outcome
+                } if matches!(*outcome, Response::Rejected(_))
             )),
         }
         let mut next = answer(&case, "loser");

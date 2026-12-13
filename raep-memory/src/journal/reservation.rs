@@ -2,7 +2,7 @@ use super::*;
 fn admission(record: &OperationRecord) -> DurableAdmission {
     if let OperationState::Terminal(outcome) = &record.state {
         DurableAdmission::Replayed {
-            outcome: outcome.as_ref().clone(),
+            outcome: outcome.clone(),
         }
     } else if matches!(record.state, OperationState::InFlight) {
         DurableAdmission::InFlight
