@@ -33,7 +33,9 @@ impl Session {
         if [max_entries, max_bytes, max_operations].contains(&0) {
             return Err(DurableStorageError::RecoveryLimit { max: 0 });
         }
-        if self.operations.len() > max_operations {
+        if self.operations.len() > max_operations
+            || self.interactions.unresolved_count() > max_operations
+        {
             return Err(DurableStorageError::RecoveryLimit {
                 max: max_operations,
             });
