@@ -10,13 +10,20 @@ use raep_core::{
 
 use raep_types::{InvocationId, Principal, ResourceRef, SessionId, SubjectId};
 fn scoped(subject: &str, session: &str, operation: &str) -> OperationKey {
+    let subject = SubjectId::new(subject);
+    let session = SessionId::new(session);
+    let operation = InvocationId::new(operation);
+    assert!(
+        subject.is_ok() && session.is_ok() && operation.is_ok(),
+        "identifiers in the fixture must be valid"
+    );
     OperationKey::new(
         Principal {
-            subject: SubjectId::new(subject).unwrap(),
+            subject: subject.unwrap_or_else(|_| SubjectId::generate()),
             tenant: None,
         },
-        ResourceRef::Session(SessionId::new(session).unwrap()),
-        InvocationId::new(operation).unwrap(),
+        ResourceRef::Session(session.unwrap_or_else(|_| SessionId::generate())),
+        operation.unwrap_or_else(|_| InvocationId::generate()),
     )
 }
 
