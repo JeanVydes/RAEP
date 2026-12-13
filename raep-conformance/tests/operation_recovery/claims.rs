@@ -174,3 +174,28 @@ fn challenge_state_outlives_receipts_and_volatile_replay() {
     block_on(prepare(&journal));
     block_on(verify(&journal));
 }
+
+#[test]
+fn concurrent_different_invocations_have_exactly_one_winner() {
+    let journal = MemoryJournal::with_limits(NonZeroUsize::MIN, NonZeroUsize::new(4).unwrap());
+    block_on(prepare(&journal));
+    let lease = block_on(journal.acquire("released", "race", 60_000)).unwrap();
+    let token = lease.fencing_token;
+    let case = block_on(Case::open(&journal, "released", token));
+    let start = std::sync::Barrier::new(2);
+    let attempt = |invocation: &str| {
+        let r = answer(&case, invocation);
+        start.wait();
+        block_on(journal.reserve_operation(&r, token)).unwrap()
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| attempt("first"));
+        let second = attempt("second");
+        (first.join().unwrap(), second)
+    });
+    let denied = DurableAdmission::InteractionDenied(InteractionDenial::Conflict);
+    assert!(
+        (a == DurableAdmission::Reserved && b == denied)
+            || (b == DurableAdmission::Reserved && a == denied)
+    );
+}
