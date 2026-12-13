@@ -76,3 +76,31 @@ async fn duplicate_headers_bad_json_and_oversized_bodies_never_reach_runtime() {
     }
     assert_eq!(host.count.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn http_release_is_authenticated_scoped_and_revokes_the_old_attachment() {
+    let (app, host) = deployment();
+    let conn = negotiate(&app).await;
+    let binding = attach(&app, &conn, AttachAccess::AcquireController).await;
+    for (token, status) in [
+        ("bob", StatusCode::UNAUTHORIZED),
+        ("alice", StatusCode::NO_CONTENT),
+    ] {
+        let close = HttpRequest::delete("/raep/v2/connection")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-raep-connection-id", conn.as_str())
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.clone().oneshot(close).await.unwrap().status(), status);
+    }
+    assert_eq!(
+        post(&app, "alice", Some(&conn), submit(&binding.attachment))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let next = negotiate(&app).await;
+    let current = attach(&app, &next, AttachAccess::AcquireController).await;
+    assert_ne!(current.attachment, binding.attachment);
+    assert_eq!(host.count.load(Ordering::SeqCst), 0);
+}

@@ -19,7 +19,7 @@ pub(crate) async fn info<A, U: Authenticator>(
     headers: HeaderMap,
 ) -> Response {
     match state.authenticate(&headers).await {
-        Ok(_) => Json(Frame::Control(state.server.hello(now()))).into_response(),
+        Ok(_) => encode(&state, Frame::Control(state.server.hello(now()))),
         Err(e) => error(e),
     }
 }
@@ -69,6 +69,10 @@ pub(crate) async fn commands<A: Authorizer + Sync, U: Authenticator>(
             }
         }
     };
+    encode(&state, response)
+}
+
+fn encode<A, U>(state: &Shared<A, U>, response: Frame) -> Response {
     let code = match &response {
         Frame::Response(answer) => match &answer.message {
             Reply::Rejected(e) => status(e),
@@ -78,9 +82,36 @@ pub(crate) async fn commands<A: Authorizer + Sync, U: Authenticator>(
     };
     match state.codec.encode(&response) {
         Ok(encoded) => (code, [(CONTENT_TYPE, "application/json")], encoded).into_response(),
-        Err(_) => error(failure(
-            Code::ResourceExhausted,
-            "response exceeds frame limit",
-        )),
+        Err(_) => {
+            if let Frame::Control(raep_types::Envelope {
+                message: Control::Welcome(welcome),
+                ..
+            }) = response
+            {
+                state.server.release_connection(&welcome.connection);
+            }
+            error(failure(
+                Code::ResourceExhausted,
+                "response exceeds frame limit",
+            ))
+        }
+    }
+}
+
+/// Equivalent to closing the WS carrier. Does not close host sessions.
+pub(crate) async fn release<A, U: Authenticator>(
+    State(state): State<Shared<A, U>>,
+    headers: HeaderMap,
+) -> Response {
+    let identity = match state.authenticate(&headers).await {
+        Ok(v) => v,
+        Err(e) => return error(e),
+    };
+    match state.connection(&identity, &headers) {
+        Ok(context) => {
+            state.server.release_connection(context.id());
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => error(e),
     }
 }

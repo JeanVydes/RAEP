@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::{
     extract::DefaultBodyLimit,
-    routing::{get, post},
+    routing::{delete, get, post},
     Router,
 };
 use raep_server::ProtocolServer;
@@ -24,6 +24,7 @@ where
 {
     Router::new()
         .route("/raep/v2/ws", get(websocket::upgrade::<A, U>))
+        .route("/raep/v2/connection", delete(commands::release::<A, U>))
         .route("/raep/v2/info", get(commands::info::<A, U>))
         .route("/raep/v2/commands", post(commands::commands::<A, U>))
         .route(

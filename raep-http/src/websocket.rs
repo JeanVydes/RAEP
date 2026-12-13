@@ -31,7 +31,11 @@ const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 const REQUEST_SLOTS: usize = 16;
 const CONTROL_RESERVE: usize = 4;
 
-type BatchResult = (AttachmentId, Result<Vec<Envelope<Event>>, ProtocolError>);
+type BatchResult = (
+    AttachmentId,
+    tokio::time::Instant,
+    Result<Vec<Envelope<Event>>, ProtocolError>,
+);
 
 /// Validates the subprotocol and authenticates before accepting a physical socket.
 pub async fn upgrade<A, U>(
@@ -181,9 +185,9 @@ where
                     match next.ok_or(())?{
                         Err(error) if error.is_cancelled()=>{},
                         Err(_)=>return Err(()),
-                        Ok((task,(id,batch)))=>{
+                        Ok((task,(id,pulled,batch)))=>{
                             if self.readers.get(&id).is_some_and(|s|s.pull.id()==task) {
-                                self.emit(socket,id,batch).await?;
+                                self.emit(socket,id,pulled,batch).await?;
                             }
                         }
                     }
@@ -273,9 +277,9 @@ where
         self.events.spawn(async move {
             let batch = state
                 .server
-                .next_events(&context, &id, &state.authorizer, 1)
+                .next_events(&context, &id, &state.authorizer, state.event_batch_limit)
                 .await;
-            (id, batch)
+            (id, tokio::time::Instant::now(), batch)
         })
     }
 
@@ -324,6 +328,7 @@ where
         &mut self,
         socket: &mut WebSocket,
         id: AttachmentId,
+        pulled: tokio::time::Instant,
         batch: Result<Vec<Envelope<Event>>, ProtocolError>,
     ) -> Result<(), ()> {
         let events = match batch {
@@ -338,6 +343,12 @@ where
             }
         };
         for event in events {
+            // A stalled writer discards the unread suffix and reauthorizes
+            // from the emitted watermark. Queuing does not count as an ACK.
+            if pulled.elapsed() >= Duration::from_secs(1) {
+                break;
+            }
+            self.context.check_live(now()).map_err(|_| ())?;
             self.state
                 .server
                 .attachment(&self.context, &id)
