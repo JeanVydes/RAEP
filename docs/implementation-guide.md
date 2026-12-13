@@ -112,3 +112,10 @@ part index, execution and UTF-8 byte offset. On an error do not confirm the
 frame. Recover missing positions before continuing. Preserve partial messages
 across a reconnect at the same applied cursor, or rebuild from a trusted
 boundary; a suffix starting midway through a message is not enough.
+
+For WebSocket, inspect `Client::delivery_interrupted()` after receiving an
+unsolicited interruption. `Delivery::Interrupted` stops the active reader;
+`Delivery::ReplayExpired` additionally requires gap recovery. Inspect the
+original control for the typed cause. Neither outcome completes an unrelated
+request or proves that pending work was cancelled. Reattach or reconnect
+rather than replaying on the stopped reader.

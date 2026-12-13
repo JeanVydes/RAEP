@@ -1179,5 +1179,117 @@
         }
       }
     }
+  },
+  {
+    "id": "reader-interrupted-gap",
+    "valid": true,
+    "frame": {
+      "header": {
+        "id": "f8",
+        "version": "2.0",
+        "timestamp": 1700000000000,
+        "metadata": null
+      },
+      "message": {
+        "type": "control.delivery_interrupted",
+        "payload": {
+          "attachment": "a1",
+          "error": {
+            "code": {
+              "standard": "replay_unavailable"
+            },
+            "message": "origin no longer retained",
+            "replay_gap": {
+              "stream": "s",
+              "earliest": 3,
+              "high_water": 5
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "reader-interrupted-denied",
+    "valid": true,
+    "frame": {
+      "header": {
+        "id": "f8",
+        "version": "2.0",
+        "timestamp": 1700000000000,
+        "metadata": null
+      },
+      "message": {
+        "type": "control.delivery_interrupted",
+        "payload": {
+          "attachment": "a2",
+          "error": {
+            "code": {
+              "standard": "forbidden"
+            },
+            "message": "observation permission revoked"
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "interruption-missing-binding",
+    "valid": false,
+    "frame": {
+      "header": {
+        "id": "f8",
+        "version": "2.0",
+        "timestamp": 1700000000000,
+        "metadata": null
+      },
+      "message": {
+        "type": "control.delivery_interrupted",
+        "payload": {
+          "error": {
+            "code": {
+              "standard": "replay_unavailable"
+            },
+            "message": "origin no longer retained",
+            "replay_gap": {
+              "stream": "s",
+              "earliest": 3,
+              "high_water": 5
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "interruption-not-a-reply",
+    "valid": false,
+    "frame": {
+      "header": {
+        "id": "f8",
+        "version": "2.0",
+        "timestamp": 1700000000000,
+        "metadata": {
+          "request": "f1"
+        }
+      },
+      "message": {
+        "type": "control.delivery_interrupted",
+        "payload": {
+          "attachment": "a1",
+          "error": {
+            "code": {
+              "standard": "replay_unavailable"
+            },
+            "message": "origin no longer retained",
+            "replay_gap": {
+              "stream": "s",
+              "earliest": 3,
+              "high_water": 5
+            }
+          }
+        }
+      }
+    }
   }
 ]

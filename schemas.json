@@ -1000,6 +1000,24 @@
           ]
         },
         {
+          "description": "Server to client only: stop delivery on the named attachment without settling any request.",
+          "type": "object",
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/DeliveryInterrupted"
+            },
+            "type": {
+              "type": "string",
+              "const": "control.delivery_interrupted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "payload"
+          ]
+        },
+        {
           "description": "Resume a retained stream.",
           "type": "object",
           "properties": {
@@ -1031,6 +1049,25 @@
       "additionalProperties": false,
       "required": [
         "request"
+      ]
+    },
+    "DeliveryInterrupted": {
+      "description": "Server-only notice that one active delivery reader stopped.",
+      "type": "object",
+      "properties": {
+        "attachment": {
+          "description": "Affected logical binding, not a request correlation.",
+          "$ref": "#/$defs/AttachmentId"
+        },
+        "error": {
+          "description": "Why delivery stopped, including authorized replay gap bounds when applicable.",
+          "$ref": "#/$defs/ProtocolError"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "attachment",
+        "error"
       ]
     },
     "DetachRequest": {

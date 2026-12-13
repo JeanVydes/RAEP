@@ -64,4 +64,5 @@ The mechanism column covers the frame itself. Nested actions still require negot
 | `control.welcome` | Core | Establish negotiated support. |
 | `control.ack` | Core | Acknowledge a delivered position. |
 | `control.heartbeat` | Core | Signal liveness. |
+| `control.delivery_interrupted` | Core | Server to client only: stop delivery on the named attachment without settling any request. |
 | `control.replay` | Core | Resume a retained stream. |

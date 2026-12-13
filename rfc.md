@@ -301,6 +301,23 @@ attachment during admission. Reject a second simultaneous replay for the
 same attachment as a conflict. Socket closure releases the connection
 context. Renew credentials by reconnecting, not by sending a refresh frame.
 
+If delivery fails *after* successful attachment while the socket remains
+usable, the server stops that reader and sends the unsequenced control
+`control.delivery_interrupted` with the affected attachment and typed error.
+Only the server may send this control. It has null header metadata, not a
+request correlation. It is neither a second response to attach nor an event,
+ACK, session close or cancellation. Other readers remain independent.
+A request or replay control rejected during admission still receives an
+ordinary correlated rejection, not a delivery interruption.
+
+Match the notice to the current binding before changing delivery state.
+Preserve the last confirmed cursor. For replay unavailability, check the
+reported gap against the bound stream and follow section 11; never advance
+directly to the advertised high-water mark. Do not wait for more events or
+send replay to a stopped WebSocket reader. Detach and reattach if permitted,
+or reconnect and reauthorize. The notice does not itself release ownership
+or guarantee that the attachment is still authorized.
+
 ### HTTP and server-sent events
 
 Obtain hello with GET `/raep/v2/info`. POST the negotiate frame as
@@ -324,6 +341,11 @@ before reopening or reopen with `Last-Event-ID`. That header is a canonical
 positive decimal sequence (no sign or leading zeroes) on the binding's
 current stream. Treat it as replay strictly after that position, never as
 authority or acknowledgement.
+
+On an already open SSE response, a delivery failure ends the stream.
+SSE does not inject a WebSocket control into the sequence of events. A
+client must reauthorize and resume from its confirmed position; a rejected
+resume reports a typed error before a new stream opens.
 
 ### Resumption
 
