@@ -27,7 +27,7 @@ run rather than producing a fast sample for a rejected request.
 | --- | --- |
 | `codec` | Encode or decode 5,000 typed JSON frames separately. The input envelopes and encoded source bytes are prepared before timing. Throughput counts encoded bytes. |
 | `validation` | Validate one valid or invalid output of the registered distance operation with its compiled schema. Registration and schema compilation excluded. |
-| `admission` | Lookup of a precomputed key and digest in the in-memory registry: exact in-flight identity, changed digest, or completed receipt. Excludes hashing, authorization and host effects. |
+| `admission` | Canonical receipt construction (including hashing) timed separately from admission of a cloned receipt through the server pipeline: in-flight identity, conflicting contents or completed outcome. Excludes authorization and host effects. |
 | `sequencing` | Allocate 1,000, 10,000 or 100,000 checked sequence numbers with the core primitive. This is not committed publication. |
 | `publication` | Create one stream and prepare and publish 100, 1,000 or 10,000 extension events through SessionDelivery, including envelope IDs, size checks and retention. No durable I/O. |
 | `replay` | Read and clone the entire retained window from origin for 100, 1,000 or 10,000 events. Initial population excluded. |

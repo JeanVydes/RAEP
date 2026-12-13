@@ -4,10 +4,12 @@
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use raep_client::{Delivery, StreamTracker};
 use raep_conformance::reference_runtime::{operations, ReferenceRuntime};
-use raep_core::{
-    Admission, Fingerprint, IdempotencyRegistry, OperationKey, ReplayWindow, Sequencer,
+use raep_core::{OperationKey, ReplayWindow, Sequencer};
+use raep_server::{
+    admission::{AdmissionPipeline, Decision, OperationReceipt},
+    delivery::SessionDelivery,
+    ServerConfig, ServerError,
 };
-use raep_server::{delivery::SessionDelivery, ServerConfig};
 use raep_types::*;
 use std::hint::black_box;
 use std::time::Duration;
@@ -194,38 +196,51 @@ fn admission(c: &mut Criterion) {
         ResourceRef::Session(SessionId::generate()),
         InvocationId::generate(),
     );
-    let original = Fingerprint::new([17; 32]);
-    let changed = Fingerprint::new([18; 32]);
-    let mut registry = measured(IdempotencyRegistry::<Response>::new(1024));
-    let first = measured(registry.admit(&key, &original));
-    let Admission::Reserved(reservation) = first else {
+    let mut submit = SubmitRequest {
+        attachment: AttachmentId::generate(),
+        invocation: key.invocation().clone(),
+        message: Message {
+            id: MessageId::generate(),
+            content: measured(Content::new(vec![ContentPart::Text("first".into())])),
+        },
+    };
+    let request = Request::Submit(submit.clone());
+    submit.message.content = measured(Content::new(vec![ContentPart::Text("other".into())]));
+    let original = measured(OperationReceipt::new(&request, key.clone()));
+    let changed = measured(OperationReceipt::new(&Request::Submit(submit), key.clone()));
+    c.bench_function("v2/admission/canonical_receipt", |b| {
+        b.iter(|| measured(OperationReceipt::new(black_box(&request), key.clone())))
+    });
+    let mut pipeline = measured(AdmissionPipeline::new(1024));
+    let first = measured(pipeline.admit(original.clone()));
+    let Decision::Execute(_, reservation) = first else {
         return measured(Err("not reserved"));
     };
     c.bench_function("v2/admission/in_flight", |b| {
         b.iter(|| {
             assert!(matches!(
-                measured(registry.admit(black_box(&key), &original)),
-                Admission::InFlight
+                measured(pipeline.admit(black_box(original.clone()))),
+                Decision::Duplicate
             ));
         })
     });
     c.bench_function("v2/admission/conflict", |b| {
         b.iter(|| {
             assert!(matches!(
-                measured(registry.admit(black_box(&key), &changed)),
-                Admission::Conflict
+                pipeline.admit(black_box(changed.clone())),
+                Err(ServerError::IdempotencyConflict)
             ));
         })
     });
     let outcome = Response::Accepted(ExecutionAccepted {
         execution: ExecutionId::generate(),
     });
-    measured(registry.settle(&reservation, outcome, true, 1));
+    measured(pipeline.settle(&reservation, outcome, 1));
     c.bench_function("v2/admission/replayed", |b| {
         b.iter(|| {
             assert!(matches!(
-                measured(registry.admit(black_box(&key), &original)),
-                Admission::Recorded { .. }
+                measured(pipeline.admit(black_box(original.clone()))),
+                Decision::Replay { .. }
             ));
         })
     });
