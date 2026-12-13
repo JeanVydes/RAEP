@@ -146,6 +146,7 @@ impl<C: Carrier> Client<C> {
             .extend(std::mem::take(&mut self.requests.pending).into_values());
         self.handshake = handshake;
         self.binding = None;
+        self.interrupted = false;
         self.last_ack = None;
         self.replay = None;
         self.contracts.clear();

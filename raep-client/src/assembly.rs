@@ -84,7 +84,7 @@ impl MessageAssembler {
     ) -> Result<Option<Observed<Message>>, AssemblyError> {
         if matches!(
             processed.delivery,
-            Delivery::Gap { .. } | Delivery::ReplayExpired { .. }
+            Delivery::Gap { .. } | Delivery::ReplayExpired { .. } | Delivery::Interrupted
         ) {
             return Err(AssemblyError::Gap);
         }

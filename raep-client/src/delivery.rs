@@ -36,6 +36,9 @@ pub enum Delivery {
         /// The sequence that arrived.
         next: u64,
     },
+    /// Reader stopped without an explicit replay gap. Inspect the control
+    /// error and reattach; this is not an execution outcome.
+    Interrupted,
     /// The server reported that the requested replay range has expired.
     /// The application must rebuild from an authoritative snapshot.
     ReplayExpired {

@@ -108,6 +108,7 @@ pub struct Client<C> {
     pub(crate) tracker: StreamTracker,
     pub(crate) capacity: usize,
     pub(crate) binding: Option<Attachment>,
+    pub(crate) interrupted: bool,
     pub(crate) last_ack: Option<StreamPosition>,
     pub(crate) replay: Option<FrameId>,
     pub(crate) contracts: BTreeMap<OperationContractId, Idempotency>,
@@ -145,6 +146,7 @@ impl<C: Carrier> Client<C> {
             tracker,
             capacity,
             binding: None,
+            interrupted: false,
             last_ack: None,
             replay: None,
             contracts: BTreeMap::new(),
@@ -158,6 +160,13 @@ impl<C: Carrier> Client<C> {
     pub fn attachment(&self) -> Option<&Attachment> {
         self.binding.as_ref().filter(|_| self.state == State::Open)
     }
+    /// The peer stopped the reader, not the execution or logical attachment.
+    /// Explicit cancellation and detach remain available. To resume, detach
+    /// and attach at an authoritative cursor, or reconnect under fresh authority.
+    pub fn delivery_interrupted(&self) -> bool {
+        self.interrupted
+    }
+
     /// Last position applied by the application; never merely received.
     pub fn cursor(&self) -> Option<StreamPosition> {
         self.tracker.cursor()
@@ -197,6 +206,15 @@ impl<C: Carrier> Client<C> {
         self.ready()?;
         self.requests
             .check(&envelope, self.capacity, self.binding.as_ref())?;
+        if self.interrupted
+            && envelope.message.attachment().is_some()
+            && !matches!(
+                envelope.message,
+                Request::Detach(_) | Request::Cancel(_) | Request::Close(_)
+            )
+        {
+            return Err(ClientError::Attachment.into());
+        }
         self.check_capability(envelope.message.frame_kind())?;
         if matches!(&envelope.message,Request::RespondInteraction(r) if matches!(r.answer,InteractionAnswer::ClientTool(_)))
             && !self

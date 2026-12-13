@@ -9,6 +9,8 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+#[path = "client/interruption.rs"]
+mod interruption;
 #[path = "client/recovery.rs"]
 mod recovery;
 #[path = "client/stream.rs"]

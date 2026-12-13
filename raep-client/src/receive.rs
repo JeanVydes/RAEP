@@ -35,6 +35,10 @@ impl<C: Carrier> Client<C> {
                 message: Control::Heartbeat(_),
                 ..
             }) => (Correlated::Event, Delivery::Unsequenced),
+            Frame::Control(Envelope {
+                message: Control::DeliveryInterrupted(notice),
+                ..
+            }) => (Correlated::Event, self.interrupt(notice)?),
             Frame::Request(_) | Frame::Control(_) => return Err(ClientError::Protocol.into()),
         };
         self.state = State::Open;
@@ -46,10 +50,45 @@ impl<C: Carrier> Client<C> {
         }))
     }
 
+    fn interrupt(&mut self, notice: &DeliveryInterrupted) -> Result<Delivery, ClientError> {
+        let binding = self.binding.as_ref().ok_or(ClientError::Attachment)?;
+        if notice.attachment != binding.attachment || self.interrupted {
+            return Err(ClientError::Attachment);
+        }
+        let expired =
+            notice.error.code == ErrorCode::Standard(StandardErrorCode::ReplayUnavailable);
+        if expired != notice.error.replay_gap.is_some() {
+            return Err(ClientError::Protocol);
+        }
+        if let Some(gap) = &notice.error.replay_gap {
+            if gap.stream != binding.stream {
+                return Err(ClientError::StreamReplaced);
+            }
+            if gap.earliest > gap.high_water
+                || gap.high_water.map_or(0, Sequence::get) < self.tracker.received_cursor()
+            {
+                return Err(ClientError::Protocol);
+            }
+        }
+        self.tracker.mark_discontinuity()?;
+        self.interrupted = true;
+        self.replay = None;
+        Ok(if expired {
+            Delivery::ReplayExpired {
+                resume_from: self.tracker.confirmed_cursor(),
+            }
+        } else {
+            Delivery::Interrupted
+        })
+    }
+
     fn observation(
         &mut self,
         event: &Envelope<Event>,
     ) -> Result<(Correlated, Delivery), ClientError> {
+        if self.interrupted {
+            return Err(ClientError::Attachment);
+        }
         let binding = self.binding.as_ref().ok_or(ClientError::Attachment)?;
         if event.header.metadata.session != binding.session
             || event.header.metadata.position.stream != binding.stream
@@ -105,6 +144,7 @@ impl<C: Carrier> Client<C> {
             (Request::Attach(request), Response::Attached(binding)) => {
                 self.tracker.bind(binding, request.after.as_ref())?;
                 self.binding = Some(binding.clone());
+                self.interrupted = false;
                 self.last_ack = request.after.clone();
                 self.replay = None;
             }
@@ -115,6 +155,7 @@ impl<C: Carrier> Client<C> {
             }
             (_, Response::Closed(_) | Response::Detached(_)) => {
                 self.binding = None;
+                self.interrupted = false;
                 self.replay = None;
                 self.tracker.replace_stream()?;
             }
@@ -183,6 +224,9 @@ impl<C: Carrier> Client<C> {
         timestamp: i64,
     ) -> Result<Option<FrameId>, SendError<C::Error>> {
         self.ready()?;
+        if self.interrupted {
+            return Err(ClientError::Attachment.into());
+        }
         let binding = self.binding.as_ref().ok_or(ClientError::Attachment)?;
         let Some(position) = self.tracker.cursor() else {
             return Ok(None);
@@ -207,6 +251,9 @@ impl<C: Carrier> Client<C> {
     /// Requires an active binding, a fresh generation and successful I/O.
     pub async fn replay(&mut self, timestamp: i64) -> Result<FrameId, SendError<C::Error>> {
         self.ready()?;
+        if self.interrupted {
+            return Err(ClientError::Attachment.into());
+        }
         let binding = self.binding.as_ref().ok_or(ClientError::Attachment)?;
         let request = Replay {
             attachment: binding.attachment.clone(),
