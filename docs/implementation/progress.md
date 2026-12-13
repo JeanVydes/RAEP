@@ -78,14 +78,17 @@ contains the final verified candidate changes for review and PR.
   operation registry and Markdown links. This includes 18 carrier black-box
   tests, 3 real process-restart tests, 2 independent interoperability tests,
   and the corrected optional-profile and client/server-frame assertions.
+- GitHub Actions `verify` passes for both the `push` and `pull_request` runs on
+  commit `3584261`. The workflow resolves the Rust setup action and installs
+  the declared MSRV before invoking the same verification script.
 - `git diff --check` passes. The benchmark report retains the measured source
   revision (`cfcf32a`); the post-measurement changes are Clippy-compatible
   refactoring and test expectation/documentation updates, not benchmark logic.
 
 ## Gates still open
 
-- GitHub-hosted CI and independent PR review on PR #1 remain pending.
-- Keep the PR unmerged until those reviews and gates are complete.
+- Independent PR review on PR #1 remains pending.
+- Keep the PR unmerged until review is complete.
 
 ## Implementation boundary
 
