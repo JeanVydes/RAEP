@@ -34,16 +34,63 @@
 See the [wire reference](frame-index.md) for message semantics. A view or
 discovery result never authorizes a subsequent effect.
 
-## Worked examples
+## A private host with two operations
 
 Run `cargo run --locked -p raep-conformance --example host` from the
-workspace root. The example manually supplies the six core host ports to
-`RuntimeBinding::new`, registers a typed text operation and a dynamic
-schema-backed list operation, and checks valid and invalid outputs. It uses
-volatile state only and opens no listener.
+workspace root. In [host.rs](../raep-conformance/examples/host.rs), one
+in-memory agent supplies six independent ports. The host registers a typed
+text operation and a dynamic schema-backed list operation. It rejects an
+invalid output before starting the server.
 
-For a prolonged operation see `raep-conformance/src/reference_runtime/operations.rs`.
-The host starts ordinary work and ties the final value to the accepted
-contract. For a real client on WebSocket run
-`cargo test --locked -p raep-conformance --test independent_interop`.
-This requires Python 3 and loopback access, not provider credentials.
+The example integrates a **trusted local caller**, not a network listener.
+The host generates a principal privately. `LocalPolicy` restricts discovery
+to the server and two exact contracts, session creation to one agent and
+calls to the newly created session. The caller negotiates Core, checks the
+discovery correlation, attaches, invokes both contracts and releases its
+connection. Neither a client identifier nor a contract name proves identity.
+
+To adapt that composition:
+
+1. Install the optional ports on the binding *before* constructing the server.
+   For example, `binding.with_presentation(provider)` adds a presentation
+   source. `ServerConfig::allowed_capabilities` can restrict installed support,
+   not grant access. Set connection, admission and replay bounds explicitly
+   for the workload.
+2. Construct `ProtocolServer::with_runtime(config, binding)?`. To survive a
+   process exit, install `server.with_durable_journal(journal)` with an
+   `Arc<dyn DurableSessionJournal>` backed by the application's storage.
+   Verify it against the same [journal suite](../raep-conformance/tests/storage_conformance.rs)
+   and separately test recovery of actual host effects.
+3. For network access pass the server to
+   `raep_http::shared_state(server, authorizer, authenticator, batch_limit)`
+   and serve `raep_http::router(state)` behind authenticated TLS. Derive
+   the principal from a verified credential and supply the current time.
+   Do not copy the local identity shortcut or test credentials into a listener.
+
+## Executable integration paths
+
+Use `cargo test --locked -p raep-conformance --test NAME`, substituting
+the target below. Loopback tests need Python 3 and local sockets, not a
+provider account.
+
+- `independent_interop`: follow the [independent Python caller](../raep-conformance/tests/independent_agent.py)
+  from discovery and session creation through concurrent executions, tool
+  observations, approval, output, cancellation and reconnect. Its
+  [WebSocket peer](../raep-conformance/tests/independent_websocket.py) shows
+  framing, correlation, ACK and reattachment to an existing session. Compare
+  [the Rust client](../raep-conformance/tests/independent_interop.rs).
+- The same target invokes an immediate conversion and a prolonged character
+  count. Compare the [host registration](../raep-conformance/src/reference_runtime/operations.rs)
+  with the caller's `extensions` function. The latter waits for both the
+  matching operation output and terminal outcome before retrying the same
+  invocation and checking a conflicting reuse.
+- `scenarios`: [controller and observer clients](../raep-conformance/tests/scenarios.rs)
+  demonstrate a failed takeover on a replay gap and a client-tool challenge.
+  Answer the challenge with the matching call identity, never an observation.
+- `durable_process_restart`: [separate processes](../raep-conformance/tests/durable_process_restart.rs)
+  reopen [external test storage](../raep-conformance/tests/support/persistence.rs)
+  and reconcile a host effect across an interruption. This fixture is not
+  a production database.
+- `presentation`: [a semantic view](../raep-conformance/tests/presentation.rs)
+  points at a registered operation. Authorization of the action remains a
+  separate check from viewing it.
