@@ -1,6 +1,8 @@
 //! Long operation evidence must survive independently of the replay window.
 //! The same assertions exercise the volatile journal and a process-reopened
 //! private file fixture, not a new production backend.
+#[path = "operation_recovery/claims.rs"]
+mod claims;
 mod support;
 use futures_lite::future::block_on;
 use raep_core::{Fingerprint, OperationKey};
@@ -247,6 +249,7 @@ fn output_evidence_survives_process_restart() {
     const SNAPSHOT: &str = "RAEP_OPERATION_EVIDENCE_TEST_PATH";
     if let Some(path) = std::env::var_os(SNAPSHOT) {
         let journal = support::DurableFixture::open(path).unwrap();
+        block_on(claims::prepare(&journal));
         block_on(prepare(&journal));
         return;
     }
@@ -260,6 +263,7 @@ fn output_evidence_survives_process_restart() {
         .unwrap();
     assert!(status.success());
     let journal = support::DurableFixture::open(&path).unwrap();
+    block_on(claims::verify(&journal));
     assert!(journal.lease_deadline_ms("produced").unwrap().is_none());
     assert_eq!(journal.inspect("produced").unwrap().0, 3);
     block_on(verify(&journal));
