@@ -57,6 +57,9 @@ fn integrity(msg: &str) -> DurableStorageError {
     DurableStorageError::Integrity(msg.into())
 }
 impl Session {
+    pub fn contains(&self, key: &OperationKey) -> bool {
+        self.operations.iter().any(|r| &r.key == key)
+    }
     pub fn high_water(&self) -> u64 {
         self.entries.last().map_or(0, JournalEntry::sequence)
     }
@@ -240,6 +243,11 @@ impl Session {
     ) -> Result<JournalRecovery, DurableStorageError> {
         if [max_entries, max_bytes, max_operations].contains(&0) {
             return Err(DurableStorageError::RecoveryLimit { max: 0 });
+        }
+        if self.operations.len() > max_operations {
+            return Err(DurableStorageError::RecoveryLimit {
+                max: max_operations,
+            });
         }
         let pending = self.pending(max_operations)?;
         let mut entries = vec![];

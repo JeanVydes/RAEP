@@ -83,6 +83,7 @@ impl Suite<'_> {
             "operation-key conflict",
         )
         .await?;
+        self.isolation(&r).await?;
         let recovered = self.recover(4).await?;
         expect(
             matches!(recovered.pending_submissions.as_slice(), [entry] if entry.key==r.key && entry.input==input && entry.fingerprint==r.fingerprint),
@@ -98,6 +99,46 @@ impl Suite<'_> {
         self.accept(&r).await?;
         Ok(r)
     }
+    async fn isolation(&self, r: &OperationReservation) -> Check {
+        let other = SessionId::generate();
+        let lease = self
+            .journal
+            .acquire(other.as_str(), "independent-owner", 120_000)
+            .await?;
+        let reassigned = OperationReservation {
+            session: other.clone(),
+            ..r.clone()
+        };
+        let outcome = self
+            .journal
+            .reserve_operation(&reassigned, lease.fencing_token)
+            .await?;
+        expect(
+            outcome == DurableAdmission::Conflict,
+            "session isolation",
+            "a separate fence reassigned an existing identity",
+        )?;
+        let work = self
+            .journal
+            .pending_work(other.as_str(), 4, lease.fencing_token)
+            .await?;
+        expect(
+            work.executions.is_empty() && work.submissions.is_empty(),
+            "session isolation",
+            "a conflicting reservation leaked prepared work",
+        )?;
+        self.journal
+            .remove(other.as_str(), lease.fencing_token)
+            .await?;
+        self.journal.release(&lease).await?;
+        self.require(
+            r,
+            DurableAdmission::InFlight,
+            "original session keeps reservation",
+        )
+        .await
+    }
+
     async fn accept(&self, r: &OperationReservation) -> Check {
         let outcome = Response::Accepted(ExecutionAccepted {
             execution: self.execution.clone(),
