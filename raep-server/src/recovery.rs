@@ -1,11 +1,9 @@
-//! Restarts observation and reconciles persisted submissions on attach.
-//! Reconciliation uses the retained identity and fingerprint, never a
-//! resubmission constructed from new peer data.
-
-use std::sync::Arc;
-
-use raep_ports::{InvocationContext, OperationIntent};
+//! Reconcile a persisted submission under the same bounded supervisor as
+//! ordinary admission. Dropping Attach only drops the wait, not a journal
+//! reservation or the task responsible for its settlement.
+use raep_ports::OperationIntent;
 use raep_types::{ExecutionAccepted, ResourceRef, Response};
+use std::sync::Arc;
 
 use crate::{
     admission::OperationReceipt,
@@ -25,74 +23,66 @@ impl ProtocolServer {
         _connection: &ConnectionContext,
         now_millis: i64,
     ) -> Result<(), ServerError> {
+        if self.journal.is_none() {
+            return self.watch_pending(session);
+        }
         let prepared = session.state().submissions.clone();
         for pending in prepared {
             if pending.key.resource() != &ResourceRef::Session(session.id().clone()) {
                 return Err(ServerError::InvalidDurableBinding);
             }
-            let receipt = OperationReceipt {
-                key: pending.key.clone(),
-                fingerprint: pending.fingerprint,
-            };
-            let reserved = self
-                .reserve_effect(
-                    session.clone(),
-                    AdmissionPlan {
-                        receipt,
-                        intent: OperationIntent::Submission {
-                            input: Box::new(pending.input.clone()),
-                            negotiated: pending.negotiated.clone(),
-                        },
-                        now_millis,
-                        retry: true,
-                        starts_execution: true,
-                        close: false,
-                        authority: AdmissionAuthority::RecoveredSubmission,
-                    },
-                )
-                .await;
-            let response = match reserved {
-                Ok(AdmissionResult::Replay(response)) => response,
-                Err(ServerError::OperationInFlight) => continue,
-                Err(error) => return Err(error),
-                Ok(AdmissionResult::Execute(operation)) => {
-                    // Restoring a submission must never widen its original
-                    // optional negotiation. Runtime stable-key reconciliation
-                    // uses the durably retained identity, not the new peer.
-                    let context = InvocationContext::new(
-                        pending.key.clone(),
-                        operation.receipt.fingerprint.clone(),
-                        pending.negotiated,
-                    );
-                    let outcome = self
-                        .runtime
-                        .execution()
-                        .submit(&context, session.id(), pending.input)
-                        .await
-                        .map(|execution| Response::Accepted(ExecutionAccepted { execution }))
-                        .map_err(EffectFailure::from);
-                    operation
-                        .settle(
-                            None,
-                            outcome,
-                            crate::control::wall_millis()?,
-                            &ReplyLimit {
-                                request: raep_types::FrameId::generate(),
-                                bytes: usize::try_from(self.config().connection.frame_bytes.get())
-                                    .unwrap_or(usize::MAX),
+            let slot = self.tasks.reserve()?;
+            let server = self.shared_for_task();
+            let session = session.clone();
+            let worker = self.tasks.spawn(slot, async move {
+                let receipt = OperationReceipt {
+                    key: pending.key,
+                    fingerprint: pending.fingerprint,
+                };
+                let reserved = server
+                    .reserve_effect(
+                        session.clone(),
+                        AdmissionPlan {
+                            receipt,
+                            intent: OperationIntent::Submission {
+                                input: Box::new(pending.input.clone()),
+                                negotiated: pending.negotiated.clone(),
                             },
-                        )
-                        .await?
-                }
-            };
-            if !matches!(&response, Response::Rejected(error)
-                if error.code == raep_types::ErrorCode::Standard(raep_types::StandardErrorCode::Indeterminate))
-            {
-                session
-                    .state()
-                    .submissions
-                    .retain(|queued| queued.key != pending.key);
-            }
+                            now_millis,
+                            retry: true,
+                            starts_execution: true,
+                            close: false,
+                            authority: AdmissionAuthority::RecoveredSubmission,
+                        },
+                    )
+                    .await;
+                let operation = match reserved {
+                    Ok(AdmissionResult::Replay(_)) | Err(ServerError::OperationInFlight) => {
+                        return Ok(())
+                    }
+                    Err(error) => return Err(error),
+                    Ok(AdmissionResult::Execute(operation)) => operation,
+                };
+                let runtime = server.runtime.clone();
+                let reply = ReplyLimit {
+                    request: raep_types::FrameId::generate(),
+                    bytes: usize::try_from(server.config().connection.frame_bytes.get())
+                        .unwrap_or(usize::MAX),
+                };
+                drop(server);
+                let context = operation.context(&pending.negotiated);
+                let outcome = runtime
+                    .execution()
+                    .submit(&context, session.id(), pending.input)
+                    .await
+                    .map(|execution| Response::Accepted(ExecutionAccepted { execution }))
+                    .map_err(EffectFailure::from);
+                operation
+                    .settle(None, outcome, crate::control::wall_millis()?, &reply)
+                    .await?;
+                Ok(())
+            })?;
+            worker.await.map_err(|_| ServerError::Indeterminate)??;
         }
         self.watch_pending(session)
     }

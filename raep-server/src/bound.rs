@@ -11,7 +11,7 @@ use crate::{
     ServerError,
 };
 use raep_core::OperationKey;
-use raep_ports::{Authorizer, InvocationContext, OperationIntent, ScopeCheck};
+use raep_ports::{Authorizer, OperationIntent, ScopeCheck};
 use raep_types::{
     ContentPart, Idempotency, InvocationMode, InvocationOutcome, Request, Response, Scope,
     SessionId, StandardScope,
@@ -50,11 +50,6 @@ impl ProtocolServer {
             invocation,
         );
         let receipt = OperationReceipt::new(&request, key)?;
-        let context = InvocationContext::new(
-            receipt.key.clone(),
-            receipt.fingerprint.clone(),
-            connection.capabilities().clone(),
-        );
         let contract = descriptor.map(|operation| operation.id.clone());
         let retry = matches!(&request, Request::Submit(_))
             || descriptor.is_some_and(|d| {
@@ -78,53 +73,55 @@ impl ProtocolServer {
             _ => OperationIntent::Command,
         };
         let task_slot = self.tasks.reserve()?;
-        let admitted = match self
-            .reserve_effect(
-                session.clone(),
-                AdmissionPlan {
-                    receipt,
-                    intent,
-                    now_millis: clock.now()?,
-                    retry,
-                    starts_execution,
-                    close,
-                    authority: AdmissionAuthority::Current {
-                        connection,
-                        attachment: &attachment,
-                        generation,
-                        controller_required,
-                    },
-                },
-            )
-            .await?
-        {
-            AdmissionResult::Replay(response) => {
-                release(&mut barrier);
-                drop(task_slot);
-                let _ = self.watch_pending(&session);
-                return Ok(response);
-            }
-            AdmissionResult::Execute(admitted) => admitted,
-        };
         let runtime = self.runtime.clone();
-        let work_session = session.clone();
+        let watch = session.clone();
+        let server = self.shared_for_task();
+        let clock = *clock;
+        let connection = connection.clone();
         let reply = ReplyLimit {
             request: reply.request.clone(),
             bytes: reply.bytes,
         };
         let worker = self.tasks.spawn(task_slot, async move {
-            let result =
-                effects::execute_admitted(&runtime, &context, work_session.id(), request).await;
+            let admitted = match server
+                .reserve_effect(
+                    session.clone(),
+                    AdmissionPlan {
+                        receipt,
+                        intent,
+                        now_millis: clock.now()?,
+                        retry,
+                        starts_execution,
+                        close,
+                        authority: AdmissionAuthority::Current {
+                            connection: &connection,
+                            attachment: &attachment,
+                            generation,
+                            controller_required,
+                        },
+                    },
+                )
+                .await?
+            {
+                AdmissionResult::Replay(response) => {
+                    release(&mut barrier);
+                    return Ok(response);
+                }
+                AdmissionResult::Execute(admitted) => admitted,
+            };
+            release(&mut barrier);
+            let context = admitted.context(connection.capabilities());
+            drop(server);
+            let result = effects::execute_admitted(&runtime, &context, session.id(), request).await;
             let response = admitted
                 .settle(contract, result, crate::control::wall_millis()?, &reply)
                 .await?;
             Ok::<Response, ServerError>(response)
         })?;
-        release(&mut barrier);
         let response = worker.await.map_err(|_| ServerError::Indeterminate)??;
         if let Response::Accepted(_) | Response::Invoked(InvocationOutcome::Started(_)) = &response
         {
-            let _ = self.watch_pending(&session);
+            let _ = self.watch_pending(&watch);
         }
         Ok(response)
     }

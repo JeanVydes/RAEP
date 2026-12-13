@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 mod settlement;
+mod submission;
 
 use raep_core::Reservation;
 use raep_ports::{
@@ -62,6 +63,7 @@ pub(crate) struct AdmittedOperation {
     session: Arc<Session>,
     owner: ReservationOwner,
     interaction: Option<InteractionId>,
+    submission: Option<Box<raep_types::CapabilitySet>>,
     starts_execution: bool,
     close: bool,
     epoch: u64,
@@ -111,7 +113,17 @@ impl ProtocolServer {
                 state.attachments.accepts_effects()
             }
             AdmissionAuthority::RecoveredSubmission if self.journal.is_some() => {
-                session.state().attachments.accepts_effects()
+                let state = session.state();
+                // A concurrent worker may have settled this snapshot before
+                // we reached the permit. Never resurrect an expired receipt.
+                if !state
+                    .submissions
+                    .iter()
+                    .any(|p| p.key == receipt.key && p.fingerprint == receipt.fingerprint)
+                {
+                    return Err(ServerError::OperationInFlight);
+                }
+                state.attachments.accepts_effects()
             }
             AdmissionAuthority::RecoveredSubmission => {
                 return Err(ServerError::InvalidDurableBinding)
@@ -137,25 +149,24 @@ impl ProtocolServer {
         };
         if let Some(journal) = &self.journal {
             let fencing_token = Self::fence(&session)?.ok_or(ServerError::InvalidDurableBinding)?;
+            let reservation = OperationReservation {
+                session: session.id().clone(),
+                key: receipt.key.clone(),
+                fingerprint: receipt.fingerprint.clone(),
+                now_millis,
+                retention_millis: self.retention_millis,
+                intent,
+                retry_with_stable_key,
+                allow_effect,
+            };
             let result = journal
-                .reserve_operation(
-                    &OperationReservation {
-                        session: session.id().clone(),
-                        key: receipt.key.clone(),
-                        fingerprint: receipt.fingerprint.clone(),
-                        now_millis,
-                        retention_millis: self.retention_millis,
-                        intent,
-                        retry_with_stable_key,
-                        allow_effect,
-                    },
-                    fencing_token,
-                )
+                .reserve_operation(&reservation, fencing_token)
                 .await?;
             return match result {
                 DurableAdmission::Reserved => {
                     begin(&session, starts_execution, close);
                     Ok(AdmissionResult::Execute(AdmittedOperation {
+                        submission: submission::bind(&session, &receipt, &reservation.intent),
                         receipt,
                         session: session.clone(),
                         interaction,
@@ -224,6 +235,7 @@ impl ProtocolServer {
                 }
                 begin(&session, starts_execution, close);
                 Ok(AdmissionResult::Execute(AdmittedOperation {
+                    submission: submission::bind(&session, &receipt, &intent),
                     receipt,
                     session: session.clone(),
                     owner: ReservationOwner::Volatile(Some(reservation)),

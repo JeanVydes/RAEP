@@ -100,6 +100,9 @@ impl AdmittedOperation {
         }
         {
             let mut state = self.session.state();
+            if !indeterminate && self.submission.is_some() {
+                state.submissions.retain(|p| p.key != self.receipt.key);
+            }
             if let Some(pending) = pending {
                 state.pending.insert(pending.execution_id.clone(), pending);
             }
