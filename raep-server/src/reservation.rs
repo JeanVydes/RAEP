@@ -229,7 +229,7 @@ impl ProtocolServer {
 fn begin(session: &Session, starts_execution: bool, close: bool) {
     let mut state = session.state();
     if starts_execution {
-        state.starting += 1;
+        state.starting = state.starting.saturating_add(1);
     }
     if close {
         state.attachments.begin_close();
