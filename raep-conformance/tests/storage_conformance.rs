@@ -24,6 +24,11 @@ fn file_fixture_satisfies_the_same_journal_contract_across_snapshot_reopens() {
     std::fs::create_dir(&directory).unwrap();
     let path = directory.join("snapshot.json");
     let journal = support::DurableFixture::open(&path).unwrap();
+    assert_eq!(journal.lease_deadline_ms("unowned").unwrap(), None);
+    assert_eq!(
+        journal.inspect("unowned").unwrap(),
+        (0, raep_ports::PendingWork::default())
+    );
     let result = block_on(run_storage_conformance(&journal, "file-fixture"));
     drop(journal);
     std::fs::remove_file(path).unwrap();

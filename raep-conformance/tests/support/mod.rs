@@ -1,127 +1,21 @@
-//! Private file-backed fixture used only by conformance integration tests.
-
+//! Private, single-writer file fixture for conformance and process restarts.
+//! The snapshot is replaced atomically. Processes sharing a file run strictly
+//! in sequence; there is no interprocess lock or production storage adapter.
 use raep_core::{Fingerprint, OperationKey};
 use raep_ports::{
     BoxFuture, DurableAdmission, DurableSessionJournal, DurableStorageError, JournalEntry,
     JournalRecovery, OperationIntent, OperationReservation, OwnershipLease, PendingExecution,
-    PendingSubmission,
+    PendingSubmission, PendingWork,
 };
-use raep_types::UserInput;
+use raep_types::{ExecutionId, Response, SessionId, StreamId};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct Snapshot {
-    entries: BTreeMap<String, Vec<StoredEntry>>,
-    high_water: BTreeMap<String, u64>,
-    pending_executions: BTreeMap<String, Vec<StoredPendingExecution>>,
-    pending_submissions: BTreeMap<String, StoredSubmission>,
-    operations: BTreeMap<String, StoredOperation>,
-    leases: BTreeMap<String, StoredLease>,
-    next_fence: u64,
-}
+mod snapshot;
+use snapshot::Snapshot;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct StoredEntry {
-    sequence: u64,
-    envelope: Value,
-    operation_principal: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct StoredPendingExecution {
-    execution_id: String,
-    turn_id: String,
-    principal: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct StoredLease {
-    resource: String,
-    owner: String,
-    fencing_token: u64,
-    expires_at_millis: i64,
-}
-
-impl From<&OwnershipLease> for StoredLease {
-    fn from(lease: &OwnershipLease) -> Self {
-        Self {
-            resource: lease.resource.clone(),
-            owner: lease.owner.clone(),
-            fencing_token: lease.fencing_token,
-            expires_at_millis: lease.expires_at_millis,
-        }
-    }
-}
-
-impl StoredLease {
-    fn restore(&self) -> OwnershipLease {
-        OwnershipLease {
-            resource: self.resource.clone(),
-            owner: self.owner.clone(),
-            fencing_token: self.fencing_token,
-            expires_at_millis: self.expires_at_millis,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-struct StoredKey {
-    principal: String,
-    resource: String,
-    operation: String,
-}
-
-impl From<&OperationKey> for StoredKey {
-    fn from(key: &OperationKey) -> Self {
-        Self {
-            principal: key.principal().to_owned(),
-            resource: key.resource().to_owned(),
-            operation: key.operation().to_owned(),
-        }
-    }
-}
-
-impl StoredKey {
-    fn id(&self) -> String {
-        serde_json::to_string(self).expect("fixture key serializes")
-    }
-
-    fn restore(&self) -> Result<OperationKey, DurableStorageError> {
-        OperationKey::new(
-            self.principal.clone(),
-            self.resource.clone(),
-            self.operation.clone(),
-        )
-        .map_err(|error| DurableStorageError::Integrity(error.to_string()))
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct StoredSubmission {
-    fingerprint: String,
-    turn_id: String,
-    input: UserInput,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct StoredOperation {
-    fingerprint: String,
-    state: StoredOperationState,
-    recorded_at_millis: Option<i64>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-enum StoredOperationState {
-    InFlight,
-    Indeterminate,
-    Terminal(Value),
-}
-
-/// Private, minimal durable implementation used by process-restart tests.
 #[derive(Debug)]
 pub struct DurableFixture {
     path: PathBuf,
@@ -147,6 +41,23 @@ impl DurableFixture {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(backend),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Snapshot::default()),
             Err(error) => Err(backend(error)),
+        }
+    }
+
+    /// Absolute Unix millisecond deadline, for deterministic restart coordination.
+    pub fn lease_deadline_ms(&self, session: &str) -> Result<Option<i64>, DurableStorageError> {
+        Ok(self
+            .load()?
+            .leases
+            .get(session)
+            .map(|lease| lease.expires_at_millis))
+    }
+
+    /// Inspect the crash window without acquiring a lease or turning pending work indeterminate.
+    pub fn inspect(&self, session: &str) -> Result<(u64, PendingWork), DurableStorageError> {
+        match self.load()?.sessions.get(session) {
+            Some(s) => Ok((s.high_water(), s.pending(4096)?)),
+            None => Ok((0, PendingWork::default())),
         }
     }
 
@@ -209,123 +120,6 @@ fn fence(state: &Snapshot, resource: &str, token: u64) -> Result<(), DurableStor
     }
 }
 
-fn key_matches(key: &str, resource: &str) -> bool {
-    serde_json::from_str::<StoredKey>(key).is_ok_and(|key| key.resource == resource)
-}
-
-fn expire_operations(
-    state: &mut Snapshot,
-    resource: &str,
-    now: i64,
-    retention: i64,
-) -> Result<(), DurableStorageError> {
-    if retention <= 0 {
-        return Err(backend("operation retention must be positive"));
-    }
-    let cutoff = now.saturating_sub(retention);
-    let expired = state
-        .operations
-        .iter()
-        .filter_map(|(id, record)| {
-            let key = serde_json::from_str::<StoredKey>(id).ok()?;
-            let terminal = matches!(record.state, StoredOperationState::Terminal(_));
-            (key.resource == resource
-                && terminal
-                && record.recorded_at_millis.is_some_and(|time| time < cutoff))
-            .then(|| id.clone())
-        })
-        .collect::<Vec<_>>();
-    for id in expired {
-        state.operations.remove(&id);
-        state.pending_submissions.remove(&id);
-    }
-    Ok(())
-}
-
-fn update_pending(state: &mut Snapshot, entry: &JournalEntry) {
-    let kind = entry.envelope.get("type").and_then(Value::as_str);
-    let execution_id = entry.envelope["payload"]["execution_id"]
-        .as_str()
-        .map(str::to_owned);
-    let turn_id = entry.envelope["payload"]["turn_id"]
-        .as_str()
-        .map(str::to_owned);
-    let (Some(kind), Some(execution_id), Some(turn_id)) = (kind, execution_id, turn_id) else {
-        return;
-    };
-    let principal = entry.operation_principal.clone().unwrap_or_default();
-    let pending = state
-        .pending_executions
-        .entry(entry.session.clone())
-        .or_default();
-    match kind {
-        "USER_INPUT_ACCEPTED" => {
-            let item = StoredPendingExecution {
-                execution_id: execution_id.clone(),
-                turn_id: turn_id.clone(),
-                principal: principal.clone(),
-            };
-            if let Some(existing) = pending
-                .iter_mut()
-                .find(|item| item.execution_id == execution_id && item.turn_id == turn_id)
-            {
-                *existing = item;
-            } else {
-                pending.push(item);
-            }
-        }
-        "EXECUTION_OBSERVATION" => {
-            let observation = &entry.envelope["payload"]["observation"];
-            let terminal = observation["kind"].as_str() == Some("settled")
-                || (observation["kind"].as_str() == Some("lifecycle")
-                    && observation["phase"].as_str() == Some("settled"));
-            if terminal {
-                pending.retain(|item| item.execution_id != execution_id || item.turn_id != turn_id);
-            }
-        }
-        _ => {}
-    }
-    if pending.is_empty() {
-        state.pending_executions.remove(&entry.session);
-    }
-}
-
-fn append(state: &mut Snapshot, entry: JournalEntry) {
-    update_pending(state, &entry);
-    state
-        .high_water
-        .insert(entry.session.clone(), entry.sequence);
-    state
-        .entries
-        .entry(entry.session)
-        .or_default()
-        .push(StoredEntry {
-            sequence: entry.sequence,
-            envelope: entry.envelope,
-            operation_principal: entry.operation_principal,
-        });
-}
-
-fn restore_entries(
-    state: &Snapshot,
-    session: &str,
-) -> Result<Vec<JournalEntry>, DurableStorageError> {
-    state
-        .entries
-        .get(session)
-        .into_iter()
-        .flatten()
-        .map(|entry| {
-            Ok(JournalEntry {
-                session: session.to_owned(),
-                sequence: entry.sequence,
-                envelope: entry.envelope.clone(),
-                operation_principal: entry.operation_principal.clone(),
-            })
-        })
-        .collect()
-}
-
 impl DurableSessionJournal for DurableFixture {
     fn acquire<'a>(
         &'a self,
@@ -347,11 +141,9 @@ impl DurableSessionJournal for DurableFixture {
                         return Err(DurableStorageError::LeaseHeld);
                     }
                     if current.expires_at_millis > now && current.owner == owner {
-                        let mut renewed = current.restore();
+                        let mut renewed = current.clone();
                         renewed.expires_at_millis = expiry;
-                        state
-                            .leases
-                            .insert(resource.to_owned(), StoredLease::from(&renewed));
+                        state.leases.insert(resource.to_owned(), renewed.clone());
                         return Ok(renewed);
                     }
                 }
@@ -365,9 +157,7 @@ impl DurableSessionJournal for DurableFixture {
                     fencing_token: state.next_fence,
                     expires_at_millis: expiry,
                 };
-                state
-                    .leases
-                    .insert(resource.to_owned(), StoredLease::from(&lease));
+                state.leases.insert(resource.to_owned(), lease.clone());
                 Ok(lease)
             })
         })
@@ -395,385 +185,135 @@ impl DurableSessionJournal for DurableFixture {
         max_entries: usize,
         max_bytes: usize,
         max_operations: usize,
-        fencing_token: u64,
+        token: u64,
     ) -> BoxFuture<'a, Result<JournalRecovery, DurableStorageError>> {
         Box::pin(async move {
-            if max_entries == 0 || max_bytes == 0 || max_operations == 0 {
-                return Err(DurableStorageError::RecoveryLimit { max: 0 });
-            }
             self.update(|state| {
-                fence(state, session, fencing_token)?;
-                for (key, operation) in state
-                    .operations
-                    .iter_mut()
-                    .filter(|(key, _)| key_matches(key, session))
-                {
-                    if matches!(operation.state, StoredOperationState::InFlight) {
-                        operation.state = StoredOperationState::Indeterminate;
-                    }
-                    let _ = key;
-                }
-                let high_water = state.high_water.get(session).copied().unwrap_or(0);
-                let mut entries = restore_entries(state, session)?;
-                let mut kept = Vec::new();
-                let mut bytes = 0usize;
-                for entry in entries
-                    .drain(..)
-                    .rev()
-                    .take(max_entries)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                {
-                    let size = serde_json::to_vec(&entry.envelope).map_err(backend)?.len();
-                    if bytes.saturating_add(size) > max_bytes {
-                        if kept.is_empty() {
-                            return Err(DurableStorageError::RecoveryLimit { max: max_bytes });
-                        }
-                        break;
-                    }
-                    bytes += size;
-                    kept.push(entry);
-                }
-                let pending_executions = state
-                    .pending_executions
-                    .get(session)
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|item| PendingExecution {
-                        execution_id: item.execution_id,
-                        turn_id: item.turn_id,
-                        principal: item.principal,
-                    })
-                    .collect::<Vec<_>>();
-                if pending_executions.len() > max_operations {
-                    return Err(DurableStorageError::RecoveryLimit {
-                        max: max_operations,
-                    });
-                }
-                let pending_submissions = state
-                    .pending_submissions
-                    .iter()
-                    .filter(|(key, _)| key_matches(key, session))
-                    .map(|(key, item)| {
-                        Ok(PendingSubmission {
-                            key: serde_json::from_str::<StoredKey>(key)
-                                .map_err(backend)?
-                                .restore()?,
-                            fingerprint: Fingerprint::new(item.fingerprint.clone())
-                                .map_err(backend)?,
-                            turn_id: item.turn_id.clone(),
-                            input: item.input.clone(),
-                        })
-                    })
-                    .collect::<Result<Vec<_>, DurableStorageError>>()?;
-                if pending_submissions.len() > max_operations {
-                    return Err(DurableStorageError::RecoveryLimit {
-                        max: max_operations,
-                    });
-                }
-                Ok(JournalRecovery {
-                    high_water,
-                    entries: kept,
-                    pending_executions,
-                    pending_submissions,
-                })
+                fence(state, session, token)?;
+                state
+                    .sessions
+                    .entry(session.to_owned())
+                    .or_default()
+                    .recover(max_entries, max_bytes, max_operations)
             })
         })
     }
-
     fn pending_work<'a>(
         &'a self,
         session: &'a str,
         max_operations: usize,
-        fencing_token: u64,
-    ) -> BoxFuture<'a, Result<raep_ports::PendingWork, DurableStorageError>> {
+        token: u64,
+    ) -> BoxFuture<'a, Result<PendingWork, DurableStorageError>> {
         Box::pin(async move {
             let _transaction = self
                 .transaction
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let state = self.load()?;
-            fence(&state, session, fencing_token)?;
-            let executions = state
-                .pending_executions
-                .get(session)
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|item| PendingExecution {
-                    execution_id: item.execution_id,
-                    turn_id: item.turn_id,
-                    principal: item.principal,
-                })
-                .collect::<Vec<_>>();
-            let submissions = state
-                .pending_submissions
-                .iter()
-                .filter(|(key, _)| key_matches(key, session))
-                .map(|(key, item)| {
-                    Ok(PendingSubmission {
-                        key: serde_json::from_str::<StoredKey>(key)
-                            .map_err(backend)?
-                            .restore()?,
-                        fingerprint: Fingerprint::new(item.fingerprint.clone()).map_err(backend)?,
-                        turn_id: item.turn_id.clone(),
-                        input: item.input.clone(),
-                    })
-                })
-                .collect::<Result<Vec<_>, DurableStorageError>>()?;
-            if executions.len() > max_operations || submissions.len() > max_operations {
-                return Err(DurableStorageError::RecoveryLimit {
-                    max: max_operations,
-                });
+            fence(&state, session, token)?;
+            match state.sessions.get(session) {
+                Some(s) => s.pending(max_operations),
+                None => Ok(PendingWork::default()),
             }
-            Ok(raep_ports::PendingWork {
-                executions,
-                submissions,
-            })
         })
     }
-
     fn append<'a>(
         &'a self,
         entry: JournalEntry,
-        fencing_token: u64,
+        token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
         Box::pin(async move {
-            entry.validate()?;
-            self.update(|state| {
-                fence(state, &entry.session, fencing_token)?;
-                let expected = state
-                    .high_water
-                    .get(&entry.session)
-                    .copied()
-                    .unwrap_or(0)
-                    .checked_add(1)
-                    .ok_or_else(|| backend("sequence exhausted"))?;
-                if entry.sequence != expected {
-                    return Err(DurableStorageError::NonContiguous {
-                        sequence: entry.sequence,
-                        expected,
-                    });
-                }
-                append(state, entry);
-                Ok(())
-            })
+            self.update(|state| state.session(entry.session(), token)?.append(entry))
         })
     }
-
     fn append_and_settle_operation<'a>(
         &'a self,
         entry: JournalEntry,
         key: &'a OperationKey,
         fingerprint: &'a Fingerprint,
-        outcome: &'a Value,
-        recorded_at_millis: i64,
-        fencing_token: u64,
+        outcome: &'a Response,
+        now: i64,
+        token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
         Box::pin(async move {
-            entry.validate_operation(key)?;
-            let stored_key = StoredKey::from(key);
-            let stored_id = stored_key.id();
             self.update(|state| {
-                fence(state, key.resource(), fencing_token)?;
-                let expected = state
-                    .high_water
-                    .get(key.resource())
-                    .copied()
-                    .unwrap_or(0)
-                    .checked_add(1)
-                    .ok_or_else(|| backend("sequence exhausted"))?;
-                if entry.sequence != expected {
-                    return Err(DurableStorageError::NonContiguous {
-                        sequence: entry.sequence,
-                        expected,
-                    });
-                }
-                let operation = state
-                    .operations
-                    .get(&stored_id)
-                    .ok_or_else(|| backend("operation was not reserved"))?;
-                if operation.fingerprint != fingerprint.as_str() {
-                    return Err(backend("fingerprint mismatch"));
-                }
-                if entry.envelope.get("type").and_then(Value::as_str) == Some("USER_INPUT_ACCEPTED")
+                let session = state.session(entry.session(), token)?;
+                entry.validate_operation(key)?;
+                if matches!(outcome, Response::Accepted(_)) || entry.accepted_execution().is_some()
                 {
-                    let prepared = state
-                        .pending_submissions
-                        .get(&stored_id)
-                        .ok_or_else(|| backend("accepted event has no prepared submission"))?;
-                    if prepared.fingerprint != fingerprint.as_str() {
-                        return Err(backend("prepared submission fingerprint mismatch"));
-                    }
-                    entry.validate_submission(key, &prepared.turn_id)?;
+                    entry.validate_submission(key, outcome)?;
                 }
-                state.operations.insert(
-                    stored_id.clone(),
-                    StoredOperation {
-                        fingerprint: fingerprint.as_str().to_owned(),
-                        state: StoredOperationState::Terminal(outcome.clone()),
-                        recorded_at_millis: Some(recorded_at_millis),
-                    },
-                );
-                state.pending_submissions.remove(&stored_id);
-                append(state, entry);
-                Ok(())
-            })
+                session.settle(key, fingerprint, outcome, now)?;
+                session.append(entry)
+            })?;
+            after_commit(outcome);
+            Ok(())
         })
     }
-
     fn reserve_operation<'a>(
         &'a self,
         reservation: &'a OperationReservation,
-        fencing_token: u64,
+        token: u64,
     ) -> BoxFuture<'a, Result<DurableAdmission, DurableStorageError>> {
         Box::pin(async move {
-            let key = &reservation.key;
-            let fingerprint = &reservation.fingerprint;
-            let stored_key = StoredKey::from(key);
-            let stored_id = stored_key.id();
             self.update(|state| {
-                fence(state, key.resource(), fencing_token)?;
-                expire_operations(
-                    state,
-                    key.resource(),
-                    reservation.now_millis,
-                    reservation.retention_millis,
-                )?;
-                if let Some(record) = state.operations.get_mut(&stored_id) {
-                    if record.fingerprint != fingerprint.as_str() {
-                        return Ok(DurableAdmission::Conflict);
-                    }
-                    return Ok(match &record.state {
-                        StoredOperationState::InFlight => DurableAdmission::InFlight,
-                        StoredOperationState::Indeterminate
-                            if reservation.retry_with_stable_key =>
-                        {
-                            record.state = StoredOperationState::InFlight;
-                            DurableAdmission::Reserved
-                        }
-                        StoredOperationState::Indeterminate => DurableAdmission::Indeterminate,
-                        StoredOperationState::Terminal(outcome) => DurableAdmission::Replayed {
-                            outcome: outcome.clone(),
-                        },
-                    });
-                }
-                if state
-                    .operations
-                    .keys()
-                    .filter(|candidate| key_matches(candidate, key.resource()))
-                    .count()
-                    >= 4096
-                {
-                    return Err(DurableStorageError::Capacity { max: 4096 });
-                }
-                state.operations.insert(
-                    stored_id.clone(),
-                    StoredOperation {
-                        fingerprint: fingerprint.as_str().to_owned(),
-                        state: StoredOperationState::InFlight,
-                        recorded_at_millis: None,
-                    },
-                );
-                if let OperationIntent::Submission { turn_id, input } = &reservation.intent {
-                    state.pending_submissions.insert(
-                        stored_id,
-                        StoredSubmission {
-                            fingerprint: fingerprint.as_str().to_owned(),
-                            turn_id: turn_id.clone(),
-                            input: input.as_ref().clone(),
-                        },
-                    );
-                }
-                Ok(DurableAdmission::Reserved)
+                state
+                    .session(&reservation.session, token)?
+                    .reserve(reservation)
             })
         })
     }
-
     fn settle_operation<'a>(
         &'a self,
+        session: &'a SessionId,
         key: &'a OperationKey,
         fingerprint: &'a Fingerprint,
-        outcome: &'a Value,
-        recorded_at_millis: i64,
-        fencing_token: u64,
+        outcome: &'a Response,
+        now: i64,
+        token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
         Box::pin(async move {
-            let stored_key = StoredKey::from(key);
-            let stored_id = stored_key.id();
             self.update(|state| {
-                fence(state, key.resource(), fencing_token)?;
-                let operation = state
-                    .operations
-                    .get(&stored_id)
-                    .ok_or_else(|| backend("operation was not reserved"))?;
-                if operation.fingerprint != fingerprint.as_str() {
-                    return Err(backend("fingerprint mismatch"));
-                }
-                state.operations.insert(
-                    stored_id.clone(),
-                    StoredOperation {
-                        fingerprint: fingerprint.as_str().to_owned(),
-                        state: StoredOperationState::Terminal(outcome.clone()),
-                        recorded_at_millis: Some(recorded_at_millis),
-                    },
-                );
-                state.pending_submissions.remove(&stored_id);
-                Ok(())
-            })
+                state
+                    .session(session, token)?
+                    .settle(key, fingerprint, outcome, now)
+            })?;
+            after_commit(outcome);
+            Ok(())
         })
     }
-
     fn mark_operation_indeterminate<'a>(
         &'a self,
+        session: &'a SessionId,
         key: &'a OperationKey,
         fingerprint: &'a Fingerprint,
-        fencing_token: u64,
+        token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
         Box::pin(async move {
-            let stored_key = StoredKey::from(key);
-            let stored_id = stored_key.id();
-            self.update(|state| {
-                fence(state, key.resource(), fencing_token)?;
-                let operation = state
-                    .operations
-                    .get(&stored_id)
-                    .ok_or_else(|| backend("operation was not reserved"))?;
-                if operation.fingerprint != fingerprint.as_str() {
-                    return Err(backend("fingerprint mismatch"));
-                }
-                state.operations.insert(
-                    stored_id,
-                    StoredOperation {
-                        fingerprint: fingerprint.as_str().to_owned(),
-                        state: StoredOperationState::Indeterminate,
-                        recorded_at_millis: None,
-                    },
-                );
-                Ok(())
-            })
+            self.update(|state| state.session(session, token)?.interrupt(key, fingerprint))
         })
     }
-
     fn remove<'a>(
         &'a self,
         session: &'a str,
-        fencing_token: u64,
+        token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
         Box::pin(async move {
             self.update(|state| {
-                fence(state, session, fencing_token)?;
-                state.entries.remove(session);
-                state.high_water.remove(session);
-                state.pending_executions.remove(session);
-                state
-                    .pending_submissions
-                    .retain(|key, _| !key_matches(key, session));
-                state.operations.retain(|key, _| !key_matches(key, session));
+                fence(state, session, token)?;
+                state.sessions.remove(session);
                 Ok(())
             })
         })
+    }
+}
+
+// Only the subprocess exercising the response-loss window sets this variable.
+// update() has already synced the replacement and its parent directory.
+fn after_commit(outcome: &Response) {
+    if matches!(outcome, Response::Accepted(_))
+        && std::env::var("RAEP_TEST_EXIT_AFTER_COMMIT").as_deref() == Ok("1")
+    {
+        std::process::exit(87);
     }
 }
