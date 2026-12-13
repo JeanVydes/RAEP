@@ -1,35 +1,47 @@
 #!/usr/bin/env python3
-"""Validate the RAEP frame vectors and scenario examples against the schemas.
-
-Usage: pip install jsonschema referencing && python3 validate.py
-"""
-import json, sys
+"""Independently check the portable schema, offline resolution and both vector polarities."""
+import json
+from pathlib import Path
 from jsonschema import Draft202012Validator
-from referencing import Registry, Resource
-from referencing.jsonschema import DRAFT202012
+from referencing import Registry
 
-schemas = json.load(open("schemas.json"))
-vectors = json.load(open("vectors.json"))
-registry = Registry()
-by_id = {}
-for s in schemas:
-    by_id[s["$id"]] = s
-    registry = registry.with_resource(s["$id"], Resource.from_contents(s, default_specification=DRAFT202012))
-BASE = "https://raep.vyde.dev/v1/"
-frame = Draft202012Validator(by_id[BASE + "frame.json"], registry=registry)
-scenario = Draft202012Validator(by_id[BASE + "payloads/conformance_scenario.json"], registry=registry)
+ROOT = Path(__file__).resolve().parent
 
-failures = 0
-for v in vectors["frames"]:
-    errors = list(frame.iter_errors(v["frame"]))
-    valid = not errors
-    if valid != v["valid"]:
-        failures += 1
-        print("FAIL", v["id"], "expected valid =", v["valid"], [e.message for e in errors][:2])
-for s in vectors["scenarios"]:
-    errors = list(scenario.iter_errors(s))
-    if errors:
-        failures += 1
-        print("FAIL", s["id"], [e.message for e in errors][:2])
-print(len(vectors["frames"]), "frame vectors,", len(vectors["scenarios"]), "scenarios,", failures, "failures")
-sys.exit(1 if failures else 0)
+
+def check_references(root, value):
+    if isinstance(value, list):
+        for entry in value:
+            check_references(root, entry)
+    if isinstance(value, dict):
+        for key, entry in value.items():
+            if key in {"$ref", "$dynamicRef", "$recursiveRef"}:
+                if not isinstance(entry, str) or not entry.startswith("#/"):
+                    raise ValueError(f"nonlocal reference: {entry!r}")
+                target = root
+                for token in entry[2:].split("/"):
+                    target = target[token.replace("~1", "/").replace("~0", "~")]
+            check_references(root, entry)
+
+
+def validate(schema, vectors):
+    Draft202012Validator.check_schema(schema)
+    check_references(schema, schema)
+    validator = Draft202012Validator(schema, registry=Registry())
+    ids = set()
+    covered = set()
+    for vector in vectors:
+        name, valid = vector["id"], vector["valid"]
+        if not isinstance(name, str) or not name or name in ids or not isinstance(valid, bool):
+            raise ValueError(f"invalid or duplicate vector: {name!r}")
+        ids.add(name)
+        covered.add(valid)
+        if validator.is_valid(vector["frame"]) != valid:
+            raise ValueError(f"{name}: schema disagrees with expected validity {valid}")
+    if covered != {True, False}:
+        raise ValueError("both positive and negative frame vectors are required")
+    print(f"Draft 2020-12: {len(ids)} vectors, all references local")
+
+
+if __name__ == "__main__":
+    validate(*(json.loads((ROOT / name).read_text(encoding="utf-8"))
+               for name in ("schemas.json", "vectors.json")))

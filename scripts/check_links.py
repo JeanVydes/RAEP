@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check that relative links and anchors resolve across the repo Markdown."""
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -15,7 +16,7 @@ def anchors(text: str):
         m = re.match(r"#{1,6}\s+(.*)", line)
         if m:
             slug = re.sub(r"[^\w\s-]", "", m.group(1).lower().strip())
-            slug = re.sub(r"[\s_]+", "-", slug)
+            slug = re.sub(r"\s+", "-", slug)
             out.add(slug)
     # explicit links to section numbers like ## 16. Delivery... produce
     # slugs including leading numbers; GitHub keeps them.
@@ -24,17 +25,18 @@ def anchors(text: str):
 
 def main() -> int:
     failures = 0
-    files = list(ROOT.rglob("*.md"))
+    paths = subprocess.check_output([
+        "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md"
+    ], cwd=ROOT, text=True).split("\0")
+    files = [ROOT / path for path in sorted(set(paths) - {""}) if (ROOT / path).is_file()]
     for f in files:
-        if "target" in f.parts or ".git" in f.parts:
-            continue
         text = f.read_text(encoding="utf-8")
         for m in LINK_RE.finditer(text):
             path, _, frag = m.group(1) or "", m.group(2) or "", m.group(3) or ""
-            if not path or path.startswith(("http://", "https://")):
+            if path.startswith(("http://", "https://", "mailto:")):
                 continue
-            target = (f.parent / path).resolve()
-            if not target.exists():
+            target = (f.parent / path).resolve() if path else f
+            if not target.is_relative_to(ROOT) or not target.exists():
                 print(f"{f.relative_to(ROOT)}: broken link -> {path}")
                 failures += 1
                 continue

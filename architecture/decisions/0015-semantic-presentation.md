@@ -21,8 +21,8 @@ Any client type can render or ignore a view safely.
 
 ## Compatibility impact
 
-Additive: `presentation` profile.
+Negotiated optional mechanism. Operation discovery remains available without it.
 
 ## Verification
 
-`raep-types/tests/profiles.rs` presentation tests.
+Check that ignoring the view neither hides the operation nor removes authorization checks.

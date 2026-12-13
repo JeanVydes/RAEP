@@ -1,4 +1,7 @@
-# Benchmarks
+# Historical benchmarks: pre-2.0 protocol only
+
+These observations are not measurements of the current draft. In particular,
+changes to framing and admission prevent a direct comparison.
 
 ## Running
 
@@ -38,7 +41,7 @@ only protocol primitives and remains useful as a historical reference.
 There is no comparable pre-change `main` run for most workloads, so no
 performance improvement is inferred from this table.
 
-## Final candidate measurements
+## Historical durable-journal measurements
 
 The `durable_session_journal_reference` group exercises the public
 `DurableSessionJournal` contract through the `raep-memory` reference

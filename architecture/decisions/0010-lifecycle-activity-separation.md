@@ -21,8 +21,8 @@ Runtimes may report any internal activity without changing lifecycle; late event
 
 ## Compatibility impact
 
-Wire: `TURN_STATE_CHANGED.state` keeps existing names as a presentation; new activity frame is additive.
+Executions, not turns, identify work. Activities are independent observations.
 
 ## Verification
 
-`raep-types/tests/profiles.rs`.
+Exercise concurrent activities and rejection of transitions after settlement.

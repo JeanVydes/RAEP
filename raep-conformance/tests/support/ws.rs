@@ -1,61 +1,14 @@
 //! Shared loopback carrier for independent-peer and scenario tests.
-use futures_util::{SinkExt, StreamExt};
-use raep_client::{Carrier, Client, Processed};
+#[path = "carrier.rs"]
+mod carrier;
+use carrier::WebSocketCarrier;
+use raep_client::{Client, Processed};
 use raep_types::{
     AttachAccess, AttachRequest, ClientId, Envelope, Frame, FrameId, InvocationId, Negotiate,
     Request, Response, SessionTarget,
 };
 use std::{net::SocketAddr, time::Duration};
-use tokio_tungstenite::{
-    tungstenite::{client::IntoClientRequest, Message},
-    WebSocketStream,
-};
-
-type Socket = WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-#[derive(Debug, thiserror::Error)]
-#[error("WebSocket carrier failed: {0}")]
-pub(crate) struct CarrierError(String);
-
-pub(crate) struct WebSocketCarrier(Socket);
-
-impl Carrier for WebSocketCarrier {
-    type Error = CarrierError;
-
-    async fn send(&mut self, envelope: Frame) -> Result<(), Self::Error> {
-        let text =
-            serde_json::to_string(&envelope).map_err(|error| CarrierError(error.to_string()))?;
-        self.0
-            .send(Message::Text(text.into()))
-            .await
-            .map_err(|error| CarrierError(error.to_string()))
-    }
-    async fn recv(&mut self) -> Result<Option<Frame>, Self::Error> {
-        loop {
-            match self.0.next().await {
-                Some(Ok(Message::Text(text))) => {
-                    let envelope = serde_json::from_str(text.as_str())
-                        .map_err(|error| CarrierError(error.to_string()))?;
-                    return Ok(Some(envelope));
-                }
-                Some(Ok(Message::Close(_))) | None => return Ok(None),
-                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => continue,
-                Some(Ok(Message::Binary(_))) => {
-                    return Err(CarrierError(
-                        "binary frame is outside the text profile".into(),
-                    ))
-                }
-                Some(Err(error)) => return Err(CarrierError(error.to_string())),
-            }
-        }
-    }
-    async fn shutdown(&mut self) -> Result<(), Self::Error> {
-        self.0
-            .send(Message::Close(None))
-            .await
-            .map_err(|error| CarrierError(error.to_string()))
-    }
-}
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 pub(crate) async fn connect_carrier(address: SocketAddr) -> WebSocketCarrier {
     let mut request = format!("ws://{address}/raep/v2/ws")

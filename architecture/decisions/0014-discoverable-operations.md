@@ -8,7 +8,7 @@ Runtime-defined operations were only possible as vendor extension frames with ad
 
 ## Decision
 
-An operation descriptor (identity, namespace, version, schemas, resources, required capabilities, side effects, mode, cancellation, progress, idempotency) describes runtime operations. Descriptors are metadata, not authority; invocation goes through admission.
+An operation descriptor (identity, namespace, version, schemas, resources, required capabilities, side effects, mode, idempotency) describes runtime operations. Descriptors are metadata, not authority; invocation goes through admission.
 
 ## Alternatives considered
 
@@ -21,8 +21,8 @@ New operations need no core registry patch.
 
 ## Compatibility impact
 
-Additive: new descriptor and discovery payloads.
+Discover and invoke the exact contract version, not an inferred latest version.
 
 ## Verification
 
-`raep-types/tests/profiles.rs` descriptor tests.
+Check schema and output failures against the registration and invocation boundary.

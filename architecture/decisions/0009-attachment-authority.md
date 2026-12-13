@@ -25,4 +25,4 @@ No wire change. Rust: `raep-server::attachments`.
 
 ## Verification
 
-`raep-server/tests/protocol.rs` takeover tests.
+Exercise failed and successful replacements and retry with the displaced attachment.

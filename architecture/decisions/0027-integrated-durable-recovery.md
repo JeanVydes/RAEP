@@ -6,7 +6,7 @@
 
 Runtime execution, protocol event publication and durable admission are
 separate systems. A process can stop after the runtime accepts work but before
-RAEP records `USER_INPUT_ACCEPTED`. If the runtime cannot identify the retry,
+RAEP records the acceptance receipt. If the runtime cannot identify the retry,
 recovery may duplicate a side effect or leave an accepted execution
 unobservable. The protocol also needs durable replay, fencing, bounded
 retention and reconciliation without selecting a storage technology.
@@ -22,12 +22,12 @@ The contract makes these atomic boundaries explicit:
 
 1. Reserve one typed operation intent before invoking the runtime. Ordinary
    commands carry no recovery payload; submissions atomically carry their
-   exact bounded input and turn identity.
+   exact bounded input and invocation identity.
 2. Have the runtime accept a stable `OperationKey` and `Fingerprint` that are
    independent of storage. Runtime implementations must return the original
    execution identity for an exact retry without repeating the effect.
 3. Commit an operation-correlated event and replayable outcome in one journal
-   mutation. For `USER_INPUT_ACCEPTED`, this also retires the prepared
+   mutation. For an execution acceptance, this also retires the prepared
    submission and adds the pending execution to the recovery index.
 4. Append each event with its contiguous high-water mark and pending-execution
    index update atomically.

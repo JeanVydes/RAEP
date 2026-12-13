@@ -21,8 +21,8 @@ One place changes when a rule changes. Carriers keep only carrier mechanics.
 
 ## Compatibility impact
 
-No wire change. Rust: `raep_server::admission::AdmissionPipeline`.
+Internal admission decisions must be identical across bindings.
 
 ## Verification
 
-`raep-server/tests/protocol.rs` and scenario `idempotent-admission`.
+Exercise duplicate admission with identical content, then conflicting content, through the server boundary.

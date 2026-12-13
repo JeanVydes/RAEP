@@ -1,163 +1,251 @@
-use raep_conformance::scenarios::{run, Expectation, Scenario, ScenarioResult, Step};
-use raep_types::StandardFrameType;
+//! Exercise live attachment authority, retention and settlement via the public client.
+#[path = "support/auth.rs"]
+mod auth;
+#[path = "support/ws.rs"]
+mod ws;
 
-fn scenario(id: &str, steps: Vec<Step>) -> Scenario {
-    Scenario {
-        id: id.to_owned(),
-        title: id.to_owned(),
-        requires: None,
-        steps,
-    }
+use raep_client::Client;
+use raep_conformance::{
+    reference_runtime::ReferenceRuntime,
+    scenarios::{check_client_tool, check_replay, TraceError},
+};
+use raep_server::{ProtocolServer, ServerConfig};
+use raep_types::*;
+use std::{
+    net::SocketAddr,
+    num::NonZeroUsize,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::task::JoinSet;
+use ws::{attach, connect, connect_carrier, receive, request, response, Connection};
+
+async fn serve(host: &ReferenceRuntime, config: ServerConfig) -> (SocketAddr, JoinSet<()>) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    host.advance_to(i64::try_from(now).unwrap());
+    let server = ProtocolServer::with_runtime(config, host.binding()).unwrap();
+    let state = raep_http::shared_state(server, auth::AllowAlice, auth::Authenticator, 32).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, raep_http::router(state))
+            .await
+            .unwrap()
+    });
+    (address, tasks)
 }
 
-fn expect(id: &str, expectation: Expectation) -> Step {
-    Step::Expect(Box::leak(id.to_owned().into_boxed_str()), expectation)
+async fn call(client: &mut Connection, message: Request) -> Response {
+    let id = client.send(request(message)).await.unwrap();
+    response(client, id).await
 }
 
-#[test]
-fn replay_is_bounded_and_ordered() {
-    let result = run(&scenario(
-        "replay-order",
-        vec![
-            Step::RegisterConsumer("c1".to_owned()),
-            Step::Publish(StandardFrameType::SessionState),
-            Step::Publish(StandardFrameType::SessionState),
-            Step::Replay(0),
-            expect("two events replay", Expectation::ReplayLen(2)),
-        ],
-    ))
-    .unwrap();
-    assert_eq!(result, ScenarioResult::Pass);
+async fn create(client: &mut Connection) -> Attachment {
+    let target = SessionTarget::Create(AgentId::new("demo").unwrap());
+    let Response::Attached(binding) = call(client, Request::Attach(attach(target))).await else {
+        panic!("create was rejected")
+    };
+    binding
 }
 
-#[test]
-fn multi_observer_acknowledgement_preserves_replay() {
-    let result = run(&scenario(
-        "multi-observer-ack",
-        vec![
-            Step::RegisterConsumer("fast".to_owned()),
-            Step::RegisterConsumer("slow".to_owned()),
-            Step::Publish(StandardFrameType::SessionState),
-            Step::Publish(StandardFrameType::SessionState),
-            Step::Acknowledge("fast".to_owned(), 2),
-            // The slow observer still needs both events.
-            expect(
-                "retention is not destroyed by one ack",
-                Expectation::FirstRetained(Some(1)),
-            ),
-            Step::Acknowledge("slow".to_owned(), 2),
-            expect("all acknowledged", Expectation::FirstRetained(None)),
-        ],
-    ))
-    .unwrap();
-    assert_eq!(result, ScenarioResult::Pass);
+async fn observe(client: &mut Connection, session: &SessionId) -> Response {
+    let mut target = attach(SessionTarget::Existing(session.clone()));
+    target.access = AttachAccess::Observe;
+    call(client, Request::Attach(target)).await
 }
 
-#[test]
-fn a_retried_operation_is_admitted_once() {
-    // Sequential duplicates at the component level; genuine concurrency is
-    // covered by raep-core's registry tests and the black-box carrier tests.
-    let result = run(&scenario(
-        "idempotent-admission",
-        vec![
-            Step::Admit("principal-a".to_owned()),
-            Step::Admit("principal-a".to_owned()),
-            expect("the second is a duplicate", Expectation::Duplicate),
-            Step::Settle,
-            Step::Admit("principal-a".to_owned()),
-            expect("the settled outcome replays", Expectation::Replayed),
-        ],
-    ))
-    .unwrap();
-    assert_eq!(result, ScenarioResult::Pass);
+fn submission(binding: &Attachment) -> Request {
+    Request::Submit(SubmitRequest {
+        attachment: binding.attachment.clone(),
+        invocation: InvocationId::generate(),
+        message: Message {
+            id: MessageId::generate(),
+            content: Content::new(vec![ContentPart::Text("sample".into())]).unwrap(),
+        },
+    })
 }
 
-#[test]
-fn a_takeover_is_reserved_before_it_is_granted() {
-    let result = run(&scenario(
-        "controller-takeover",
-        vec![
-            Step::ReserveController("a1".to_owned()),
-            expect(
-                "the first attachment controls",
-                Expectation::Controller(Some("a1".to_owned())),
-            ),
-            Step::ReserveController("a2".to_owned()),
-            expect(
-                "the takeover replaced the controller",
-                Expectation::Controller(Some("a2".to_owned())),
-            ),
-            Step::CancelControllerReservation("a3".to_owned()),
-            expect(
-                "a cancelled takeover changes nothing",
-                Expectation::Controller(Some("a2".to_owned())),
-            ),
-        ],
-    ))
-    .unwrap();
-    assert_eq!(result, ScenarioResult::Pass);
+async fn event(client: &mut Connection) -> Envelope<Event> {
+    let received = receive(client).await;
+    client.confirm_processed(&received).unwrap();
+    let Frame::Event(envelope) = received.frame else {
+        panic!("event expected")
+    };
+    envelope
 }
 
-#[test]
-fn the_reference_runtime_produces_observable_work() {
-    let result = run(&scenario(
-        "reference-runtime",
-        vec![
-            Step::Submit("hello".to_owned()),
-            Step::Observe,
-            expect(
-                "first observation is a state",
-                Expectation::Observed("state"),
-            ),
-            Step::Observe,
-            expect("then a delta", Expectation::Observed("delta")),
-            Step::Observe,
-            expect("then a tool notice", Expectation::Observed("tool")),
-            Step::Observe,
-            expect("then a delta", Expectation::Observed("delta")),
-            Step::Observe,
-            expect("then settlement", Expectation::Observed("settled")),
-        ],
-    ))
-    .unwrap();
-    assert_eq!(result, ScenarioResult::Pass);
-}
-
-#[test]
-fn an_extension_operation_is_admitted_without_core_changes() {
-    let result = run(&scenario(
-        "extension-admission",
-        vec![
-            Step::AdmitExtension("X_acme_ops_v1".to_owned()),
-            Step::AdmitExtension("X_acme_ops_v1".to_owned()),
-            expect("a retried extension is a duplicate", Expectation::Duplicate),
-            Step::Settle,
-            Step::AdmitExtension("X_acme_ops_v1".to_owned()),
-            expect("its outcome replays", Expectation::Replayed),
-        ],
-    ))
-    .unwrap();
-    assert_eq!(result, ScenarioResult::Pass);
-}
-
-#[test]
-fn a_scenario_skips_when_the_capability_is_not_advertised() {
-    let mut scenario = scenario("skipped", Vec::new());
-    scenario.requires = Some("federation".to_owned());
-    assert_eq!(
-        run(&scenario).unwrap(),
-        ScenarioResult::Skip {
-            requires: "federation".to_owned()
+async fn through_settlement(client: &mut Connection) -> Vec<Envelope<Event>> {
+    let mut trace = Vec::new();
+    for _ in 0..32 {
+        let item = event(client).await;
+        let settled = item.message.is_terminal();
+        trace.push(item);
+        if settled {
+            return trace;
         }
-    );
+    }
+    panic!("fixture exceeded its observation bound without settling")
 }
 
-#[test]
-fn a_failed_expectation_is_reported_not_hidden() {
-    let result = run(&scenario(
-        "failing",
-        vec![expect("nothing was replayed", Expectation::ReplayLen(3))],
-    ))
-    .unwrap();
-    assert!(matches!(result, ScenarioResult::Fail { .. }));
+#[tokio::test]
+async fn one_observer_ack_cannot_trim_another_observers_replay() {
+    let host = ReferenceRuntime::new();
+    let (address, mut tasks) = serve(&host, ServerConfig::default()).await;
+    let mut writer = connect(address).await;
+    let mut slow = connect(address).await;
+    let binding = create(&mut writer).await;
+    assert!(matches!(
+        observe(&mut slow, &binding.session).await,
+        Response::Attached(_)
+    ));
+    let submit = submission(&binding);
+    let receipt = call(&mut writer, submit.clone()).await;
+    assert!(matches!(receipt, Response::Accepted(_)));
+    let live = through_settlement(&mut writer).await;
+    assert!(writer.acknowledge_confirmed(3).await.unwrap().is_some());
+    // The correlated retry is a barrier behind the writer's ACK.
+    assert_eq!(call(&mut writer, submit).await, receipt);
+    assert_eq!(host.execution_count(), 1);
+    let mut fresh = connect(address).await;
+    assert!(matches!(
+        observe(&mut fresh, &binding.session).await,
+        Response::Attached(_)
+    ));
+    let replay = through_settlement(&mut fresh).await;
+    check_replay(&live, &replay).unwrap();
+    assert_eq!(
+        check_replay(&live, replay.iter().skip(1)),
+        Err(TraceError::Replay)
+    );
+    check_replay(&live, &through_settlement(&mut slow).await).unwrap();
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn truncated_origin_rejects_takeover_without_revoking_the_current_controller() {
+    let host = ReferenceRuntime::new();
+    let mut config = ServerConfig::default();
+    config.replay.events = NonZeroUsize::new(8).unwrap();
+    let (address, mut tasks) = serve(&host, config).await;
+    let mut writer = connect(address).await;
+    let binding = create(&mut writer).await;
+    let mut last = None;
+    for _ in 0..3 {
+        assert!(matches!(
+            call(&mut writer, submission(&binding)).await,
+            Response::Accepted(_)
+        ));
+        let trace = through_settlement(&mut writer).await;
+        last = trace.last().map(|e| e.header.metadata.position.sequence);
+        writer.acknowledge_confirmed(3).await.unwrap();
+    }
+    let mut contender = connect(address).await;
+    let mut takeover = attach(SessionTarget::Existing(binding.session.clone()));
+    takeover.access = AttachAccess::ReplaceController {
+        expected: binding.attachment.clone(),
+    };
+    let Response::Rejected(error) = call(&mut contender, Request::Attach(takeover)).await else {
+        panic!("lost origin must not be treated as an empty replay")
+    };
+    assert_eq!(
+        error.code,
+        ErrorCode::Standard(StandardErrorCode::ReplayUnavailable)
+    );
+    let gap = error.replay_gap.unwrap();
+    assert_eq!(gap.stream, binding.stream);
+    assert_eq!(gap.high_water, last);
+    assert!(gap.earliest.is_none_or(|n| n.get() > 1));
+    assert!(matches!(
+        call(&mut writer, submission(&binding)).await,
+        Response::Accepted(_)
+    ));
+    tasks.shutdown().await;
+}
+
+async fn challenge(client: &mut Connection, trace: &mut Vec<Event>) -> (InteractionId, ToolCallId) {
+    for _ in 0..16 {
+        let item = event(client).await;
+        trace.push(item.message);
+        if let Some(Event::Interaction(Observed {
+            value: InteractionEvent::Opened(open),
+            ..
+        })) = trace.last()
+        {
+            let InteractionRequest::ClientTool(call) = &open.request else {
+                panic!("not a client tool")
+            };
+            return (open.id.clone(), call.id.clone());
+        }
+    }
+    panic!("no client tool requested")
+}
+
+fn answer(binding: &Attachment, id: &InteractionId, settlement: ToolSettlement) -> Request {
+    Request::RespondInteraction(InteractionResponse {
+        attachment: binding.attachment.clone(),
+        invocation: InvocationId::generate(),
+        interaction: id.clone(),
+        answer: InteractionAnswer::ClientTool(settlement),
+    })
+}
+
+#[tokio::test]
+async fn client_tool_reply_must_match_once_and_late_cancel_cannot_reopen_work() {
+    let host = ReferenceRuntime::client_tools();
+    let (address, mut tasks) = serve(&host, ServerConfig::default()).await;
+    let offer = Negotiate {
+        client: ClientId::generate(),
+        capabilities: vec![AdvertisedCapability::Known(StandardCapability::ClientTools)],
+    };
+    let mut client = Client::connect(connect_carrier(address).await, offer, 8)
+        .await
+        .unwrap();
+    let binding = create(&mut client).await;
+    let Response::Accepted(receipt) = call(&mut client, submission(&binding)).await else {
+        panic!("submit failed")
+    };
+    let mut trace = Vec::new();
+    let (id, tool) = challenge(&mut client, &mut trace).await;
+    let result = ToolResult::Success(
+        Content::new(vec![ContentPart::Text("computed by the client".into())]).unwrap(),
+    );
+    let wrong = ToolSettlement {
+        id: ToolCallId::generate(),
+        result: result.clone(),
+    };
+    assert!(matches!(
+        call(&mut client, answer(&binding, &id, wrong)).await,
+        Response::Rejected(_)
+    ));
+    let reply = ToolSettlement { id: tool, result };
+    let accepted = call(&mut client, answer(&binding, &id, reply.clone())).await;
+    assert_eq!(accepted, Response::InteractionReceived(id.clone()));
+    trace.extend(
+        through_settlement(&mut client)
+            .await
+            .into_iter()
+            .map(|event| event.message),
+    );
+    check_client_tool(&trace, &receipt.execution, &id, &reply).unwrap();
+    let cancel = Request::Cancel(CancelRequest {
+        attachment: binding.attachment,
+        invocation: InvocationId::generate(),
+        execution: receipt.execution,
+    });
+    let Response::Rejected(error) = call(&mut client, cancel).await else {
+        panic!("late cancel must fail")
+    };
+    assert!(matches!(
+        error.code,
+        ErrorCode::Standard(
+            StandardErrorCode::Conflict
+                | StandardErrorCode::InvalidPrecondition
+                | StandardErrorCode::NotFound
+        )
+    ));
+    assert_eq!(host.execution_count(), 1);
+    tasks.shutdown().await;
 }

@@ -8,7 +8,7 @@ Sequencing lived inside the connection-scoped `ProtocolServer` next to attachmen
 
 ## Decision
 
-Sequencing and publication are protocol responsibilities with their own owner per session (`SessionDelivery`), separate from runtime execution, attachments and receipts.
+Sequencing and publication are protocol responsibilities with their own owner per stream, separate from runtime execution, attachments and receipts.
 
 ## Alternatives considered
 
@@ -25,4 +25,4 @@ No wire change. Rust: `raep-server::delivery`.
 
 ## Verification
 
-`raep-server/tests/protocol.rs::sessions_have_independent_delivery_state`.
+Exercise independent sessions and a stalled receiver through the server.

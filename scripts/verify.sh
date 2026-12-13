@@ -46,14 +46,11 @@ cargo machete
 echo "== dependency graph"
 python3 scripts/check_dependencies.py --self-test
 
-echo "== spec: schemas and vectors"
+echo "== spec: generated wire schema and reference"
+cargo run --locked -p raep-types --example reference -- --check
+
+echo "== spec: independent vector validation"
 "$PY" validate.py
-
-echo "== spec: generated frame index is fresh"
-"$PY" scripts/generate_frame_index.py --check
-
-echo "== spec: registries agree"
-"$PY" scripts/registry_check.py
 
 echo "== spec: links"
 "$PY" scripts/check_links.py

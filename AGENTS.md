@@ -73,7 +73,7 @@ delivery. Never add a legacy alias, parallel handler or fallback flag.
 
 Every lifecycle declares its owner, named states, accepted events,
 transition preconditions, terminal outcomes, cancellation semantics, recovery
-semantics and stale-event behavior (see `architecture/execution.md`).
+semantics and stale-event behavior (see [execution semantics](rfc.md#7-execution-and-observation)).
 Do not reconstruct lifecycle from unrelated booleans, do not mix independent
 dimensions (see `ExecutionLifecycle` vs `ActivitySet`), and do not introduce
 typestate merely to raise compile-time complexity.
@@ -194,7 +194,7 @@ Resource exhaustion is not an ordinary backend error.
 Measure before optimizing. Distinguish request processing, admission,
 serialization, storage, sequencing, publication, fanout, network delivery and
 client processing. No speculative pooling or allocation schemes, and no
-claimed improvement without comparable measurements (`docs/implementation/progress.md`
+claimed improvement without comparable measurements (`docs/implementation/benchmarks.md`
 records them).
 
 ## 17. Public API

@@ -1,59 +1,19 @@
 # Ownership
 
-## Authoritative owners
+| Owner | Owns | Must not own |
+|---|---|---|
+| raep-types | Validated identities, interoperable messages, closed vocabularies and derivable metadata | Agent policy, transport I/O |
+| raep-core | Pure admission, ordering, replay and protocol algorithms | A runtime or storage engine |
+| raep-ports | Effect boundaries for runtime, authority and journal implementations | Agent strategy and persistence schema |
+| raep-server | Composition, admission, dispatch, attachment authority, settlement and publication | A second agent session model |
+| raep-client | Peer agreement, correlation, assembly, deduplication and continuity | Rendering or host policy |
+| raep-transport | Portable binding codecs | Protocol admission or authorization |
+| raep-http | WebSocket and HTTP/SSE binding to the same protocol path | A per-carrier semantic dispatcher |
+| raep-memory | Volatile reference storage | Durable guarantees |
+| raep-conformance | Reusable obligations and independent test peers | Production server dependencies |
+| Host | Private state, execution, authorization decisions, durable backend and external effects | A parallel copy of RAEP delivery |
 
-| Concept | Owner | Not the owner |
-| --- | --- | --- |
-| Wire envelope and payload shapes | `raep-types` | `raep-http`, `raep-client` |
-| Validated wire identifiers | `raep-types::ids` | domain aggregates |
-| Domain session/turn/job invariants | `raep-domain` | `raep-server` |
-| Sequence allocation | `raep-core::Sequencer` | server handlers |
-| Replay retention and consumer progress | `raep-core::ReplayWindow` | acknowledgement handlers |
-| Operation identity and admission records | `raep-core::IdempotencyRegistry` | HTTP routes |
-| Request fingerprint scope | `raep-server::idempotency` | extensions |
-| Attachment/controller authority | `raep-server::attachments` | runtime adapters |
-| Session stream composition | `raep-server::delivery` | `raep-http` |
-| Carrier mechanics | `raep-http`, `raep-transport` | protocol core |
-| Runtime execution state | The concrete runtime | RAEP |
-| Client projection and cursors | `raep-client` | server |
-
-## Mutation authorities
-
-One authority per mutable resource:
-
-- **Session aggregate:** the runtime, through `SessionAccess` /
-  `ExecutionControl`. RAEP keeps only protocol-side attachment and delivery
-  state keyed by the session.
-- **Session event sequence:** exactly one `SessionDelivery` per session.
-  There is never a second writer for the same stream.
-- **Controller attachment:** `AttachmentSet`, through a reservation that
-  must be granted; nothing else writes controller state.
-- **Operation outcome:** the reservation owner. A settled outcome is never
-  replaced.
-- **Consumer acknowledgement:** the consumer itself, monotonically.
-
-## Projections
-
-A projection may differ from its owner for serialization, privacy,
-compatibility or transport. Examples: the wire `TurnState` from the domain
-`TurnState` (`raep-application::mapping`), the HTTP error body from a
-`ServerError`, the client's `StreamTracker` state from the server's stream.
-A projection is never written back as authority.
-
-## Lifecycle owners
-
-| Lifecycle | Owner |
-| --- | --- |
-| Execution lifecycle | `raep-types::ExecutionLifecycle`, transitioned only by the runtime |
-| Activity set | `raep-types::ActivitySet`, runtime-reported |
-| Attachment | `raep-server::attachments` |
-| Operation admission | `raep-server::admission` |
-| Replay stream | `raep-server::delivery` |
-| Client stream generation | `raep-client::delivery` |
-| Session domain status | `raep-domain::Session` |
-
-## Enforcement
-
-`scripts/check_dependencies.py` reads `cargo metadata` and fails when a crate
-depends on a forbidden one. Ownership that can be checked by a compiler or a
-script is checked there; the rest is enforced by review against this document.
+A projection carries only what must cross its boundary. Attachment authority
+belongs to the server, execution truth to the runtime, stream sequencing to
+one publisher and receipt progress to the consumer. An observation changes
+none of those ownership assignments.
