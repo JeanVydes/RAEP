@@ -16,7 +16,7 @@ use axum::{
 use raep_ports::{Authentication, Authenticator, Authorizer};
 use raep_server::{dispatch::AdmissionBarrier, ConnectionContext};
 use raep_types::{
-    AttachmentId, Control, Envelope, Event, Frame, FrameId, ProtocolError, Request,
+    AttachMode, AttachmentId, Control, Envelope, Event, Frame, FrameId, ProtocolError, Request,
     Response as Reply, StandardErrorCode as Code,
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -63,6 +63,7 @@ async fn receive<A, U>(state: &Shared<A, U>, socket: &mut WebSocket) -> Result<F
 
 struct Stream<A, U> {
     _reader: Reader<A, U>,
+    projection_mode: AttachMode,
     pull: Option<AbortHandle>,
     origin: FrameId,
 }
@@ -168,6 +169,7 @@ where
                         id,
                         Stream {
                             _reader: reader,
+                            projection_mode: binding.mode.clone(),
                             pull: Some(pull),
                             origin: answer.header.metadata.request.clone(),
                         },
@@ -211,10 +213,18 @@ where
             if self.context.check_live(now()).is_err() {
                 return Ok(());
             }
-            self.state
-                .server
-                .attachment(&self.context, &id)
-                .map_err(|_| ())?;
+            let Ok(binding) = self.state.server.attachment(&self.context, &id) else {
+                // A concurrent detach invalidates this stream, not its siblings.
+                self.readers.remove(&id);
+                return Ok(());
+            };
+            let stream = self.readers.get_mut(&id).ok_or(())?;
+            if stream.projection_mode != binding.mode {
+                // Request fresh server projections from the last emitted
+                // position. Do not reveal a suffix authorized before takeover.
+                stream.projection_mode = binding.mode;
+                break;
+            }
             let position = event.header.metadata.position.clone();
             send(&self.state, socket, &Frame::Event(event)).await?;
             self.state
