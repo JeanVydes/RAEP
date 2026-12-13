@@ -8,7 +8,19 @@
 //! ([`crate::Authenticator`]); a capability is never a grant.
 
 use crate::{AdapterError, Authorization, BoxFuture};
-use raep_domain::Scope;
+use raep_types::{OperationContractId, Principal, ResourceRef, Scope};
+
+/// A decision is bound to a resource and, for extension calls, an exact contract.
+/// Neither a capability nor a descriptor is proof of permission.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScopeCheck {
+    /// Required scope for this action.
+    pub scope: Scope,
+    /// Actual resource, never inferred from an untrusted display name.
+    pub resource: ResourceRef,
+    /// Only extension operations carry a contract.
+    pub operation: Option<OperationContractId>,
+}
 
 /// Authorization port for sessions, tools and management operations.
 pub trait Authorizer {
@@ -18,7 +30,7 @@ pub trait Authorizer {
     /// Checks whether a principal has a required scope.
     fn authorize<'a>(
         &'a self,
-        principal: &'a str,
-        scope: &'a Scope,
+        principal: &'a Principal,
+        scope: &'a ScopeCheck,
     ) -> BoxFuture<'a, Result<Authorization, Self::Error>>;
 }

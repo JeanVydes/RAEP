@@ -1,40 +1,41 @@
-use raep_domain::{DomainEvent, DomainEventKind, EntityId, Scope, Session};
-use raep_memory::{MemoryArtifactStore, MemoryAuthorizer, MemorySessionStore};
-use raep_ports::{ArtifactStore, Authorization, Authorizer, SessionStore};
-
-#[test]
-fn memory_store_assigns_session_local_sequences() {
-    let id = EntityId::new("session").unwrap();
-    let store = MemorySessionStore::default();
-    let event = || {
-        DomainEvent::new(
-            1,
-            DomainEventKind::SessionCreated {
-                session_id: id.clone(),
-            },
-        )
-    };
-
-    store
-        .commit(Session::new(id.clone()), vec![event()])
-        .unwrap();
-    let events = store
-        .commit(Session::new(id.clone()), vec![event()])
-        .unwrap();
-
-    assert_eq!(store.events(&id).len(), 2);
-    assert_eq!(events[0].sequence(), 2);
-    assert_eq!(store.events_after(&id, 1, 10).unwrap().len(), 1);
-}
+use raep_memory::{MemoryArtifactStore, MemoryAuthorizer};
+use raep_ports::{ArtifactStore, Authorization, Authorizer, ScopeCheck};
 
 #[test]
 fn memory_authorizer_and_artifact_store_are_explicit_adapters() {
-    let scope = Scope::new("session:read").unwrap();
+    use raep_types::{
+        Principal, ResourceRef, Scope, SessionId, StandardScope, SubjectId, TenantId,
+    };
+    let principal = Principal {
+        subject: SubjectId::new("alice").unwrap(),
+        tenant: None,
+    };
+    let scope = ScopeCheck {
+        scope: Scope::Standard(StandardScope::Observe),
+        resource: ResourceRef::Session(SessionId::new("resource").unwrap()),
+        operation: None,
+    };
     let mut authorizer = MemoryAuthorizer::default();
-    authorizer.grant("alice", scope.clone());
-    let allowed = futures_lite::future::block_on(authorizer.authorize("alice", &scope)).unwrap();
+    authorizer.grant(principal.clone(), scope.clone());
+    let allowed = futures_lite::future::block_on(authorizer.authorize(&principal, &scope)).unwrap();
     assert_eq!(allowed, Authorization::Allowed);
 
+    let other = Principal {
+        tenant: Some(TenantId::new("other").unwrap()),
+        ..principal.clone()
+    };
+    assert!(matches!(
+        futures_lite::future::block_on(authorizer.authorize(&other, &scope)).unwrap(),
+        Authorization::Denied { .. }
+    ));
+    let elsewhere = ScopeCheck {
+        resource: ResourceRef::Session(SessionId::new("elsewhere").unwrap()),
+        ..scope
+    };
+    assert!(matches!(
+        futures_lite::future::block_on(authorizer.authorize(&principal, &elsewhere)).unwrap(),
+        Authorization::Denied { .. }
+    ));
     let mut artifacts = MemoryArtifactStore::default();
     let reference = futures_lite::future::block_on(artifacts.put("text/plain", b"hello")).unwrap();
     let read = futures_lite::future::block_on(artifacts.read(&reference.id, 0, 3))

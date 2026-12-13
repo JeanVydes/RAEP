@@ -9,6 +9,7 @@ version.workspace = true
 [dependencies]
 raep-core = { path = "../raep-core" }
 raep-types = { path = "../raep-types" }
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
