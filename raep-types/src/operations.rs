@@ -16,6 +16,13 @@ pub enum OperationResult {
         /// Whether the attachment was removed.
         detached: bool,
     },
+    /// A session was terminally closed by its controller.
+    SessionClose {
+        /// Reason emitted by this protocol command.
+        reason: SessionCloseReason,
+        /// Whether the host purged retained application data.
+        purged: bool,
+    },
     /// A delivery acknowledgement was applied.
     Acknowledged {
         /// Highest contiguous sequence accepted for this consumer.
@@ -59,6 +66,14 @@ pub enum OperationResult {
         execution_id: String,
         /// Runtime-confirmed initial steering milestone.
         state: crate::SteeringState,
+    },
+    /// A detached job cancellation completed and its terminal result was
+    /// atomically published as `JOB_FINISHED`.
+    JobCancellation {
+        /// Job identity within the addressed session.
+        job_id: String,
+        /// Retained terminal event payload.
+        result: crate::JobFinished,
     },
     /// A runtime operation was definitively rejected and is safe to replay as
     /// the same result without re-execution.
@@ -105,7 +120,6 @@ pub enum SessionConfigurationResult {
 
 /// Conditional session configuration request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SessionConfigure {
     /// Revision read by the caller; required to prevent lost updates.
     pub expected_revision: u64,
@@ -130,7 +144,6 @@ pub enum ConfigurationApply {
 
 /// The correlated envelope payload for `OPERATION_RESULT`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct OperationResultPayload {
     /// Operation-specific semantic result.
     pub result: OperationResult,
@@ -140,11 +153,41 @@ pub struct OperationResultPayload {
 }
 
 /// Request to cancel a detached job.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CancelJob {
+    /// Job identity within the addressed session.
+    pub job_id: String,
     /// Optional cancellation reason.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Grace period before the host escalates cancellation, if supported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grace_ms: Option<u64>,
+}
+
+/// Request to close the addressed session.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionClose {
+    /// Optional diagnostic reason supplied by the controller.
+    pub reason: Option<String>,
+    /// Whether retained application data should be purged.
+    pub purge: Option<bool>,
+}
+
+/// Standard reason carried by `SESSION_CLOSED`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionCloseReason {
+    /// Closed by an attached controller.
+    Client,
+    /// Closed after retention expired.
+    Ttl,
+    /// Closed because its retention window expired.
+    Retention,
+    /// Closed by host administration.
+    Admin,
+    /// Closed with its parent session.
+    ParentClosed,
 }
 
 /// A tool approval decision.

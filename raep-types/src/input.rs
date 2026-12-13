@@ -24,7 +24,6 @@ pub struct ContentPart {
 
 /// User input payload.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct UserInput {
     /// Plain text input. Exactly one of `prompt` and `content` is required.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -65,6 +65,34 @@ fn an_abandoned_operation_is_indeterminate_not_in_flight() {
 }
 
 #[test]
+fn only_an_explicit_stable_key_retry_reopens_an_indeterminate_operation() {
+    let mut registry = IdempotencyRegistry::<u32>::new(4).unwrap();
+    let request = fingerprint("content");
+    let operation = key("op");
+    let Admission::Reserved(first) = registry.admit(&operation, &request).unwrap() else {
+        panic!("reserves");
+    };
+    registry.abandon(first);
+    assert_eq!(
+        registry.admit(&operation, &request).unwrap(),
+        Admission::Indeterminate
+    );
+
+    let Admission::Reserved(retry) = registry.retry_indeterminate(&operation, &request).unwrap()
+    else {
+        panic!("explicit stable-key reconciliation reserves a new generation");
+    };
+    assert_eq!(registry.settle(&retry, 7, true, 10), Ok(()));
+    assert!(matches!(
+        registry.admit(&operation, &request).unwrap(),
+        Admission::Recorded {
+            state: AdmissionState::Completed,
+            outcome: 7
+        }
+    ));
+}
+
+#[test]
 fn a_dropped_reservation_is_indeterminate_and_evictable() {
     let mut registry = IdempotencyRegistry::<u32>::new(1).unwrap();
     let request = fingerprint("content");

@@ -129,6 +129,30 @@ impl AdmissionPipeline {
         }
     }
 
+    /// Reopens an indeterminate operation only when its runtime effect is
+    /// protected by the same stable key and fingerprint.
+    pub fn retry_indeterminate(
+        &mut self,
+        receipt: OperationReceipt,
+    ) -> Result<Decision, ServerError> {
+        let fingerprint = Fingerprint::new(receipt.fingerprint.clone()).map_err(|_| {
+            ServerError::InvalidFrame("the admitted fingerprint is not representable".to_owned())
+        })?;
+        match self
+            .registry
+            .retry_indeterminate(&receipt.key, &fingerprint)?
+        {
+            Admission::Reserved(reservation) => Ok(Decision::Execute(receipt, reservation)),
+            Admission::InFlight => Ok(Decision::Duplicate),
+            Admission::Conflict => Err(ServerError::IdempotencyConflict),
+            Admission::Recorded { outcome, .. } => Ok(Decision::Replay {
+                receipt,
+                outcome: Some(outcome.clone()),
+            }),
+            Admission::Indeterminate => Ok(Decision::Indeterminate { receipt }),
+        }
+    }
+
     /// Records the settled outcome of an admitted operation.
     ///
     /// `accepted` distinguishes a completed operation from a rejected one.

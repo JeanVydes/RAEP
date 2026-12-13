@@ -100,6 +100,8 @@ impl SessionAccess for WorkflowRuntime {
         &'a self,
         _session: &'a EntityId,
         _purge: bool,
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
         Box::pin(async { Ok(()) })
     }

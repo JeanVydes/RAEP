@@ -10,7 +10,7 @@
 use crate::auth::Identity;
 use crate::commands::{
     identity_now, operation_authorization_resource, operation_name, operation_scope,
-    request_session,
+    operation_scopes, request_session,
 };
 use crate::router::WEBSOCKET_PROTOCOL;
 use crate::state::{SharedState, MAX_REPLAY_BATCH_BYTES};
@@ -44,6 +44,9 @@ const MAX_IN_FLIGHT_COMMANDS: usize = 16;
 const MAX_IN_FLIGHT_CANCELLATIONS: usize = 4;
 const AUTHORIZATION_RECHECK: Duration = Duration::from_secs(15);
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(5);
+const AUTH_EXPIRING_WINDOW: Duration = Duration::from_secs(60);
+const AUTH_REFRESH_SAFETY_MARGIN: Duration = Duration::from_secs(5);
+const AUTH_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Negotiates authentication, the RAEP subprotocol, and upgrades.
 pub async fn upgrade<A, U>(
@@ -89,7 +92,7 @@ where
         .into_response()
 }
 
-async fn connection<A, U>(state: Arc<SharedState<A, U>>, socket: WebSocket, identity: Identity)
+async fn connection<A, U>(state: Arc<SharedState<A, U>>, socket: WebSocket, mut identity: Identity)
 where
     A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
     U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
@@ -130,11 +133,13 @@ where
         return;
     }
 
-    let caller = Authenticated {
+    let mut caller = Authenticated {
         principal: identity.principal().clone(),
         expires_at_millis: identity.expires_at_millis(),
     };
     let mut command_tasks = JoinSet::<CommandCompletion>::new();
+    let mut refresh_tasks = JoinSet::<RefreshCompletion>::new();
+    let mut refresh_pending = false;
     let mut active_commands = 0usize;
     let mut active_cancellations = 0usize;
     let mut admission_tail: Option<oneshot::Receiver<()>> = None;
@@ -147,13 +152,15 @@ where
     let mut attached_handle: Option<SessionHandle> = None;
     let mut seen = 0u64;
     let mut close_after_pending = false;
+    let mut deferred_close = None;
     let mut next_authorization_check = Instant::now() + AUTHORIZATION_RECHECK;
-    let expires_at = identity.expires_at_millis().map(|expires| {
-        let remaining = expires.saturating_sub(identity_now()).max(0) as u64;
-        Instant::now() + Duration::from_millis(remaining)
-    });
+    let mut expires_at = identity_expiry_deadline(&identity);
+    let mut auth_expiring_at = auth_expiring_deadline(&identity);
     loop {
         if close_after_pending && pending.is_empty() {
+            if let Some(close) = deferred_close.take() {
+                writer.request_close(close);
+            }
             break;
         }
 
@@ -177,8 +184,82 @@ where
                         writer.request_close(Message::Close(Some(CloseFrame { code: 4001, reason: "the credential expired".into() })));
                         break;
                     }
+                    if matches!(frame.kind, FrameType::Standard(StandardFrameType::AuthRefresh)) {
+                        if !frame.session_id.is_empty() {
+                            if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "INVALID_FRAME", "AUTH_REFRESH is connection-scoped", false)) { break; }
+                            continue;
+                        }
+                        if refresh_pending {
+                            if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "SESSION_BUSY", "a credential refresh is already being validated", true)) { break; }
+                            continue;
+                        }
+                        let refresh = match serde_json::from_value::<raep_types::AuthRefresh>(frame.payload.clone()) {
+                            Ok(refresh) if !refresh.token.is_empty() => refresh,
+                            _ => {
+                                if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "INVALID_FRAME", "AUTH_REFRESH requires a bearer token", false)) { break; }
+                                continue;
+                            }
+                        };
+                        refresh_pending = true;
+                        let task_state = state.clone();
+                        let task_session = attached_session.clone();
+                        let task_handle = attached_handle.clone();
+                        let task_attachment = attachment.clone();
+                        let task_generation = attachment_generation;
+                        let task_mode = mode.clone();
+                        refresh_tasks.spawn(async move {
+                            let refreshed = tokio::time::timeout(
+                                AUTH_REFRESH_TIMEOUT,
+                                task_state.refresh_credential(&refresh.token),
+                            )
+                            .await;
+                            let refreshed = match refreshed {
+                                Ok(Ok(identity)) => identity,
+                                Ok(Err(_)) => return RefreshCompletion { frame, result: Err(RefreshFailure::Unauthenticated) },
+                                Err(_) => return RefreshCompletion { frame, result: Err(RefreshFailure::Unavailable) },
+                            };
+                            if refreshed.is_expired(identity_now()) || refreshed.expires_at_millis().is_none() {
+                                return RefreshCompletion { frame, result: Err(RefreshFailure::Unauthenticated) };
+                            }
+                            if task_session.is_some() || task_handle.is_some() || task_attachment.is_some() || task_generation.is_some() || task_mode.is_some() {
+                                let (Some(session_id), Some(handle), Some(attachment), Some(generation), Some(mode)) = (
+                                    task_session.as_deref(),
+                                    task_handle.as_ref(),
+                                    task_attachment.as_ref(),
+                                    task_generation,
+                                    task_mode.as_ref(),
+                                ) else {
+                                    return RefreshCompletion { frame, result: Err(RefreshFailure::Revoked) };
+                                };
+                                if !attachment_generation_is_current(&refreshed, Some(handle), Some(attachment), Some(generation), Some(mode)) {
+                                    return RefreshCompletion { frame, result: Err(RefreshFailure::Revoked) };
+                                }
+                                let denial = revalidate_authority(
+                                    &task_state,
+                                    &refreshed,
+                                    Some(session_id),
+                                    Some(handle),
+                                    Some(attachment),
+                                    Some(generation),
+                                    Some(mode),
+                                ).await;
+                                if let Some(denial) = denial {
+                                    let code = denial.payload.get("code").and_then(Value::as_str).unwrap_or("FORBIDDEN");
+                                    let failure = if code == "UNAVAILABLE" { RefreshFailure::Unavailable } else { RefreshFailure::Revoked };
+                                    return RefreshCompletion { frame, result: Err(failure) };
+                                }
+                            }
+                            RefreshCompletion { frame, result: Ok(refreshed) }
+                        });
+                        continue;
+                    }
                     let is_attach = matches!(frame.kind, FrameType::Standard(StandardFrameType::SessionAttach));
-                    let is_cancel = matches!(frame.kind, FrameType::Standard(StandardFrameType::CancelTurn));
+                    let is_cancel = matches!(
+                        frame.kind,
+                        FrameType::Standard(
+                            StandardFrameType::CancelTurn | StandardFrameType::CancelJob
+                        )
+                    );
                     let resource = if is_attach && frame.session_id.is_empty() {
                         "new"
                     } else {
@@ -348,13 +429,20 @@ where
                             }
                         }
                         Ok(Outcome::Response { kind, payload }) => {
-                            let answer = answer_frame(
+                            let is_job_state = kind == StandardFrameType::JobState;
+                            let mut answer = answer_frame(
                                 &frame,
                                 FrameType::Standard(kind),
                                 payload,
                             );
+                            if is_job_state {
+                                if let Some(job_id) = answer.payload.get("job_id").and_then(Value::as_str) {
+                                    answer.job_id = raep_types::JobId::new(job_id.to_owned()).ok();
+                                }
+                            }
                             if queue_frame_result(&outbound, &mut pending, &answer).is_err() { break; }
                         }
+                        Ok(Outcome::EventPublished { .. }) => {}
                         Ok(Outcome::InFlight) => {
                             if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "SESSION_BUSY", "the operation is still running", true)) { break; }
                         }
@@ -379,6 +467,55 @@ where
                         }
                         Err(CommandFailure::Panicked) => {
                             if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "INTERNAL", "the supervised command failed", false)) { break; }
+                        }
+                    }
+                }
+                Some(Err(_)) | None => break,
+            },
+            completed = refresh_tasks.join_next(), if !refresh_tasks.is_empty() => match completed {
+                Some(Ok(completion)) => {
+                    refresh_pending = false;
+                    match completion.result {
+                        Ok(refreshed) => {
+                            let Some(expires_millis) = refreshed.expires_at_millis() else {
+                                if !queue_frame(&outbound, &mut pending, &correlated_error(&completion.frame, "UNAUTHENTICATED", "the refreshed credential has no expiry", false)) { break; }
+                                close_after_pending = true;
+                                deferred_close = Some(Message::Close(Some(CloseFrame { code: 4001, reason: "the credential could not be refreshed".into() })));
+                                continue;
+                            };
+                            identity = refreshed;
+                            caller = Authenticated {
+                                principal: identity.principal().clone(),
+                                expires_at_millis: Some(expires_millis),
+                            };
+                            expires_at = identity_expiry_deadline(&identity);
+                            auth_expiring_at = auth_expiring_deadline(&identity);
+                            let answer = answer_frame(
+                                &completion.frame,
+                                FrameType::Standard(StandardFrameType::AuthRefreshed),
+                                serde_json::json!({"expires_at": expires_millis}),
+                            );
+                            if queue_frame_result(&outbound, &mut pending, &answer).is_err() { break; }
+                        }
+                        Err(failure) => {
+                            if matches!(failure, RefreshFailure::Revoked) {
+                                writer.request_close(Message::Close(Some(CloseFrame {
+                                    code: 4003,
+                                    reason: "the refreshed credential no longer authorizes this attachment".into(),
+                                })));
+                                break;
+                            }
+                            pending.clear();
+                            let (code, message, close) = match failure {
+                                RefreshFailure::Unauthenticated => ("UNAUTHENTICATED", "the refreshed credential was rejected", Some(4001)),
+                                RefreshFailure::Unavailable => ("UNAVAILABLE", "the credential or policy could not be validated", None),
+                                RefreshFailure::Revoked => unreachable!("revoked refresh closed above"),
+                            };
+                            if !queue_frame(&outbound, &mut pending, &correlated_error(&completion.frame, code, message, close.is_none())) { break; }
+                            if let Some(code) = close {
+                                close_after_pending = true;
+                                deferred_close = Some(Message::Close(Some(CloseFrame { code, reason: message.into() })));
+                            }
                         }
                     }
                 }
@@ -506,6 +643,17 @@ where
                     break;
                 }
             },
+            _ = expiry_sleep(auth_expiring_at), if auth_expiring_at.is_some() => {
+                let Some(expires_millis) = identity.expires_at_millis() else { continue; };
+                let refresh_before = expires_millis.saturating_sub(AUTH_REFRESH_SAFETY_MARGIN.as_millis() as i64);
+                let expiring = Envelope::new(
+                    FrameType::Standard(StandardFrameType::AuthExpiring),
+                    serde_json::json!({"expires_at": expires_millis, "refresh_before": refresh_before}),
+                    identity_now(),
+                );
+                auth_expiring_at = None;
+                if !queue_frame(&outbound, &mut pending, &expiring) { break; }
+            },
             _ = expiry_sleep(expires_at) => {
                 writer.request_close(Message::Close(Some(CloseFrame { code: 4001, reason: "the credential expired".into() })));
                 break;
@@ -515,6 +663,7 @@ where
     }
     drop(outbound);
     command_tasks.abort_all();
+    refresh_tasks.abort_all();
     writer.finish().await;
     drop(subscription);
 }
@@ -534,6 +683,17 @@ struct CommandCompletion {
     is_attach: bool,
     is_cancel: bool,
     result: Result<Outcome, CommandFailure>,
+}
+
+struct RefreshCompletion {
+    frame: Envelope<Value>,
+    result: Result<Identity, RefreshFailure>,
+}
+
+enum RefreshFailure {
+    Unauthenticated,
+    Revoked,
+    Unavailable,
 }
 
 struct CommandContext {
@@ -615,29 +775,31 @@ where
                     false,
                 )
             })?;
-        let scope = operation_scope(operation, &authorization_resource).ok_or_else(|| {
+        let scopes = operation_scopes(operation, &authorization_resource).ok_or_else(|| {
             failure(
                 "INVALID_FRAME",
                 "invalid operation or resource scope".to_owned(),
                 false,
             )
         })?;
-        match tokio::time::timeout(
-            AUTHORIZATION_TIMEOUT,
-            state.authorizer().authorize(&identity.subject(), &scope),
-        )
-        .await
-        {
-            Ok(Ok(raep_ports::Authorization::Allowed)) => {}
-            Ok(Ok(raep_ports::Authorization::Denied { reason })) => {
-                return Err(failure("FORBIDDEN", reason, false));
-            }
-            Ok(Err(_)) | Err(_) => {
-                return Err(failure(
-                    "UNAVAILABLE",
-                    "the policy could not be evaluated".to_owned(),
-                    true,
-                ));
+        for scope in scopes {
+            match tokio::time::timeout(
+                AUTHORIZATION_TIMEOUT,
+                state.authorizer().authorize(&identity.subject(), &scope),
+            )
+            .await
+            {
+                Ok(Ok(raep_ports::Authorization::Allowed)) => {}
+                Ok(Ok(raep_ports::Authorization::Denied { reason })) => {
+                    return Err(failure("FORBIDDEN", reason, false));
+                }
+                Ok(Err(_)) | Err(_) => {
+                    return Err(failure(
+                        "UNAVAILABLE",
+                        "the policy could not be evaluated".to_owned(),
+                        true,
+                    ));
+                }
             }
         }
         if identity.is_expired(identity_now()) {
@@ -703,6 +865,7 @@ fn requires_ordered_admission(frame: &Envelope<Value>) -> bool {
                 | StandardFrameType::Ack
                 | StandardFrameType::UserInput
                 | StandardFrameType::CancelTurn
+                | StandardFrameType::CancelJob
                 | StandardFrameType::SessionConfigure
         )
     )
@@ -790,6 +953,21 @@ async fn expiry_sleep(expires_at: Option<Instant>) {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending::<()>().await,
     }
+}
+
+fn identity_expiry_deadline(identity: &Identity) -> Option<Instant> {
+    identity.expires_at_millis().map(|expires| {
+        let remaining = expires.saturating_sub(identity_now()).max(0) as u64;
+        Instant::now() + Duration::from_millis(remaining)
+    })
+}
+
+fn auth_expiring_deadline(identity: &Identity) -> Option<Instant> {
+    identity.expires_at_millis().map(|expires| {
+        let announce_at = expires.saturating_sub(AUTH_EXPIRING_WINDOW.as_millis() as i64);
+        let remaining = announce_at.saturating_sub(identity_now()).max(0) as u64;
+        Instant::now() + Duration::from_millis(remaining)
+    })
 }
 
 fn queue_frame(

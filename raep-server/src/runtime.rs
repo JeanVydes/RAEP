@@ -90,6 +90,8 @@ pub struct RuntimeCapabilities<S, E, O, H, C, J, P = Absent> {
     pub presentation: Option<Arc<P>>,
     /// Whether the runtime explicitly implements steering.
     steering_supported: bool,
+    /// Whether the runtime explicitly implements the complete Jobs profile.
+    jobs_supported: bool,
 }
 
 impl<S, E, O, H, C, J, P> Clone for RuntimeCapabilities<S, E, O, H, C, J, P> {
@@ -103,6 +105,7 @@ impl<S, E, O, H, C, J, P> Clone for RuntimeCapabilities<S, E, O, H, C, J, P> {
             jobs: self.jobs.clone(),
             presentation: self.presentation.clone(),
             steering_supported: self.steering_supported,
+            jobs_supported: self.jobs_supported,
         }
     }
 }
@@ -127,6 +130,7 @@ impl<S, E, O, H, C, J, P> RuntimeCapabilities<S, E, O, H, C, J, P> {
             jobs: jobs.map(Arc::new),
             presentation: presentation.map(Arc::new),
             steering_supported: false,
+            jobs_supported: false,
         }
     }
 }
@@ -142,6 +146,7 @@ impl<S, E, O, H, C, J, P> Default for RuntimeCapabilities<S, E, O, H, C, J, P> {
             jobs: None,
             presentation: None,
             steering_supported: false,
+            jobs_supported: false,
         }
     }
 }
@@ -165,7 +170,7 @@ impl<S, E, O, H, C, J, P> RuntimeCapabilities<S, E, O, H, C, J, P> {
         if self.configuration.is_some() {
             names.push("runtime.configuration");
         }
-        if self.jobs.is_some() {
+        if self.jobs_supported && self.jobs.is_some() {
             names.push("runtime.jobs");
         }
         if self.presentation.is_some() {
@@ -182,6 +187,11 @@ impl<S, E, O, H, C, J, P> RuntimeCapabilities<S, E, O, H, C, J, P> {
         self.steering_supported
     }
 
+    /// Returns whether the host declares the complete Jobs profile.
+    pub(crate) fn supports_jobs(&self) -> bool {
+        self.jobs_supported && self.jobs.is_some()
+    }
+
     /// Copies the dispatch capabilities into the core dispatcher view.
     /// Presentation is served as a read resource and is not needed by command
     /// dispatch.
@@ -195,6 +205,7 @@ impl<S, E, O, H, C, J, P> RuntimeCapabilities<S, E, O, H, C, J, P> {
             jobs: self.jobs.clone(),
             presentation: None,
             steering_supported: self.steering_supported,
+            jobs_supported: self.jobs_supported,
         }
     }
 
@@ -205,6 +216,18 @@ impl<S, E, O, H, C, J, P> RuntimeCapabilities<S, E, O, H, C, J, P> {
             return Err("steering requires an execution-control adapter");
         }
         self.steering_supported = true;
+        Ok(self)
+    }
+
+    /// Declares that the installed host job adapter implements the complete
+    /// RFC Jobs profile, including lifecycle/progress publication, retention,
+    /// limits, session-close behavior, and stable-key cancellation recovery.
+    /// RAEP delegates job execution and policy to that adapter.
+    pub fn with_jobs_support(mut self) -> Result<Self, &'static str> {
+        if self.jobs.is_none() {
+            return Err("Jobs support requires a JobControl adapter");
+        }
+        self.jobs_supported = true;
         Ok(self)
     }
 }
@@ -292,6 +315,8 @@ impl SessionAccess for Absent {
         &'a self,
         _session: &'a raep_domain::EntityId,
         _purge: bool,
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
         Self::unsupported()
     }
@@ -397,7 +422,7 @@ impl JobControl for Absent {
         _job: &'a raep_domain::EntityId,
         _from_index: u64,
         _limit: usize,
-    ) -> BoxFuture<'a, Result<Vec<raep_types::OutputChunk>, Self::Error>> {
+    ) -> BoxFuture<'a, Result<raep_ports::JobOutput, Self::Error>> {
         Self::unsupported()
     }
 
@@ -405,7 +430,11 @@ impl JobControl for Absent {
         &'a self,
         _resource: &'a raep_domain::EntityId,
         _job: &'a raep_domain::EntityId,
-    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        _reason: Option<&'a str>,
+        _grace_millis: u64,
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<raep_types::JobFinished, Self::Error>> {
         Self::unsupported()
     }
 

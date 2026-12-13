@@ -232,7 +232,7 @@ def python_client(url, token):
         )))
         unsupported = read_until(ws, lambda value: value.get("ref") == unsupported_id)
         assert unsupported["type"] == "ERROR", unsupported
-        assert unsupported["payload"]["code"] == "UNKNOWN_TYPE", unsupported
+        assert unsupported["payload"]["code"] == "CAPABILITY_REQUIRED", unsupported
 
         ack_id = "python-client-ack"
         ws.send(json.dumps(frame(
@@ -305,7 +305,7 @@ def python_server(port_file):
             if first["type"] == "SESSION_COMPACT":
                 ws.send(json.dumps(frame(
                     "ERROR", "python-unsupported-result", "session-1",
-                    {"code": "UNKNOWN_TYPE", "message": "unsupported operation", "retryable": False},
+                    {"code": "CAPABILITY_REQUIRED", "message": "compaction is not installed", "retryable": False},
                     reference=first["id"],
                 )))
                 ack = ws.receive()

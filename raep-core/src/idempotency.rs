@@ -383,6 +383,57 @@ impl<V> IdempotencyRegistry<V> {
         }))
     }
 
+    /// Reopens an indeterminate identity for an exact retry whose external
+    /// effect is independently idempotent under the same stable key.
+    ///
+    /// Callers must use this only after the side-effect owner guarantees that
+    /// repeating the request with the same key and fingerprint returns the
+    /// original result. Ordinary operations must use [`Self::admit`], which
+    /// never retries an indeterminate effect.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeliveryError::GenerationExhausted`] when no new reservation
+    /// generation can be allocated.
+    pub fn retry_indeterminate(
+        &mut self,
+        key: &OperationKey,
+        fingerprint: &Fingerprint,
+    ) -> Result<Admission<'_, V>, DeliveryError> {
+        let Some(entry) = self.entries.get(key) else {
+            return self.admit(key, fingerprint);
+        };
+        if entry.fingerprint != *fingerprint {
+            return Ok(Admission::Conflict);
+        }
+        let retryable = matches!(&entry.state, EntryState::Indeterminate)
+            || (matches!(&entry.state, EntryState::Reserved) && entry.reservation.is_abandoned());
+        if !retryable {
+            return self.lookup(key, fingerprint);
+        }
+
+        let generation = self
+            .generation
+            .checked_add(1)
+            .ok_or(DeliveryError::GenerationExhausted)?;
+        let reservation_state = ReservationState::new();
+        let entry = self
+            .entries
+            .get_mut(key)
+            .expect("the operation entry was checked above");
+        entry.generation = generation;
+        entry.reservation = Arc::clone(&reservation_state);
+        entry.state = EntryState::Reserved;
+        entry.recorded_at = 0;
+        self.generation = generation;
+        Ok(Admission::Reserved(Reservation {
+            key: key.clone(),
+            fingerprint: fingerprint.clone(),
+            generation,
+            state: reservation_state,
+        }))
+    }
+
     /// Classifies an admission for an already retained operation.
     fn lookup(
         &self,

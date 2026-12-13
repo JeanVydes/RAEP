@@ -1,7 +1,7 @@
 #![warn(missing_docs)]
 
-use raep_domain::{JobStatus, SessionStatus, TurnState};
-use raep_types::{JobState, SessionState, TurnState as WireTurnState};
+use raep_domain::{SessionStatus, TurnState};
+use raep_types::{SessionState, TurnState as WireTurnState};
 
 /// Maps a domain session status to its wire representation.
 pub fn session_state(status: SessionStatus) -> SessionState {
@@ -26,16 +26,5 @@ pub fn turn_state(state: TurnState) -> WireTurnState {
         TurnState::Completed => WireTurnState::Completed,
         TurnState::Failed => WireTurnState::Failed,
         TurnState::Cancelled => WireTurnState::Cancelled,
-    }
-}
-
-/// Maps a domain job status to its wire representation.
-pub fn job_state(status: JobStatus) -> JobState {
-    match status {
-        JobStatus::Running => JobState::Running,
-        JobStatus::Completed => JobState::Completed,
-        JobStatus::Failed => JobState::Failed,
-        JobStatus::Killed => JobState::Killed,
-        JobStatus::TimedOut => JobState::TimedOut,
     }
 }

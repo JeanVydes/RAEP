@@ -520,6 +520,7 @@ fn is_terminal_response(kind: &FrameType) -> bool {
                 | StandardFrameType::HistoryPage
                 | StandardFrameType::JobListResult
                 | StandardFrameType::JobState
+                | StandardFrameType::JobFinished
                 | StandardFrameType::ImportResult
         )
     )

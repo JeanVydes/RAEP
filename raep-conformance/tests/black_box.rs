@@ -105,6 +105,7 @@ struct FirstSubmitGateAuthorizer {
     first_submit_waiting: Arc<tokio::sync::Semaphore>,
     release_first_submit: Arc<tokio::sync::Semaphore>,
     later_submit_authorized: Arc<tokio::sync::Semaphore>,
+    first_control_seen: Arc<std::sync::atomic::AtomicBool>,
     first_submit_claimed: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -117,7 +118,13 @@ impl raep_ports::Authorizer for FirstSubmitGateAuthorizer {
         scope: &'a raep_domain::Scope,
     ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authorization, Self::Error>> {
         Box::pin(async move {
-            if scope.as_str().starts_with("execution.submit@") {
+            if scope.as_str() == "session:control" && scope.resource() == Some("session-1") {
+                if !self
+                    .first_control_seen
+                    .swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Ok(raep_ports::Authorization::Allowed);
+                }
                 if !self
                     .first_submit_claimed
                     .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -287,31 +294,20 @@ where
 }
 
 #[derive(Clone)]
-struct SlowConfiguration {
+struct SlowOperation {
     entered: Arc<Notify>,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl raep_ports::Configuration for SlowConfiguration {
-    type Error = raep_ports::RuntimeError;
-
-    fn effective<'a>(
+impl raep_ports::RuntimeOperationAccess for SlowOperation {
+    fn invoke<'a>(
         &'a self,
-        _session: &'a raep_domain::EntityId,
-    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::ConfigurationSnapshot, Self::Error>> {
-        Box::pin(async {
-            Ok(raep_ports::ConfigurationSnapshot {
-                value: serde_json::json!({}),
-                revision: 1,
-            })
-        })
-    }
-
-    fn apply<'a>(
-        &'a self,
-        _session: &'a raep_domain::EntityId,
-        _change: raep_ports::ConfigurationChange,
-    ) -> raep_ports::BoxFuture<'a, Result<raep_ports::ConfigurationOutcome, Self::Error>> {
+        _descriptor: &'a raep_types::OperationDescriptor,
+        _resource: &'a raep_domain::EntityId,
+        _input: serde_json::Value,
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> raep_ports::BoxFuture<'a, Result<serde_json::Value, raep_ports::RuntimeError>> {
         Box::pin(async move {
             struct CallDrop(Arc<std::sync::atomic::AtomicBool>);
             impl Drop for CallDrop {
@@ -322,7 +318,7 @@ impl raep_ports::Configuration for SlowConfiguration {
             let _drop = CallDrop(self.cancelled.clone());
             self.entered.notify_one();
             std::future::pending::<()>().await;
-            Ok(raep_ports::ConfigurationOutcome::Applied { revision: 2 })
+            Ok(serde_json::json!({"done": true}))
         })
     }
 }
@@ -342,7 +338,7 @@ impl raep_ports::ExecutionObservationPort for PendingObservations {
     }
 }
 
-async fn serve_with_slow_configuration(
+async fn serve_with_slow_registered_operation(
 ) -> (SocketAddr, Arc<Notify>, Arc<std::sync::atomic::AtomicBool>) {
     let reference = raep_conformance::reference_runtime::ReferenceRuntime::new();
     raep_ports::SessionAccess::create(&reference, "demo", "seed", "seed-fingerprint")
@@ -355,23 +351,42 @@ async fn serve_with_slow_configuration(
         raep_conformance::reference_runtime::ReferenceRuntime,
         PendingObservations,
         raep_server::runtime::Absent,
-        SlowConfiguration,
+        raep_server::runtime::Absent,
         raep_server::runtime::Absent,
     >::shared(
         Some(reference.clone()),
         Some(reference.clone()),
         Some(PendingObservations),
         None,
-        Some(SlowConfiguration {
-            entered: entered.clone(),
-            cancelled: cancelled.clone(),
-        }),
+        None,
         None,
         None,
     );
-    let server =
+    let mut server =
         raep_server::ProtocolServer::with_runtime(raep_server::ServerConfig::default(), runtime)
-            .expect("valid config");
+            .expect("valid config")
+            .with_operation_access(Arc::new(SlowOperation {
+                entered: entered.clone(),
+                cancelled: cancelled.clone(),
+            }));
+    server
+        .register_operation(raep_types::OperationDescriptor {
+            id: "acme.slow".to_owned(),
+            namespace: Some("acme".to_owned()),
+            version: "1".to_owned(),
+            title: "Slow test operation".to_owned(),
+            description: None,
+            input_schema: serde_json::json!({"type":"object"}),
+            output_schema: None,
+            resources: vec!["session".to_owned()],
+            requires: Vec::new(),
+            side_effect: raep_types::SideEffect::ReadOnly,
+            mode: raep_types::InvocationMode::Immediate,
+            cancellable: false,
+            progress: false,
+            idempotency: raep_types::Idempotency::RequestId,
+        })
+        .expect("register a real slow runtime operation");
     let state = raep_http::shared_state(server, TestAuthorizer, TestAuthenticator, 32)
         .expect("valid state");
     let app = raep_http::router(state);
@@ -638,7 +653,7 @@ async fn a_websocket_connection_executes_real_operations() {
     .await;
     let error = next_json(&mut socket).await;
     assert_eq!(error["type"], "ERROR");
-    assert_eq!(error["payload"]["code"], "UNKNOWN_TYPE");
+    assert_eq!(error["payload"]["code"], "CAPABILITY_REQUIRED");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -647,6 +662,7 @@ async fn websocket_admission_keeps_receive_order_when_authorization_finishes_out
         first_submit_waiting: Arc::new(tokio::sync::Semaphore::new(0)),
         release_first_submit: Arc::new(tokio::sync::Semaphore::new(0)),
         later_submit_authorized: Arc::new(tokio::sync::Semaphore::new(0)),
+        first_control_seen: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         first_submit_claimed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     let release = authorizer.release_first_submit.clone();
@@ -886,7 +902,7 @@ async fn a_revoked_websocket_stops_pending_replay_after_the_documented_check() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_and_close_remain_responsive_during_a_slow_runtime_call() {
-    let (address, entered, cancelled) = serve_with_slow_configuration().await;
+    let (address, entered, cancelled) = serve_with_slow_registered_operation().await;
     let mut socket = websocket(address, Some(CREDENTIAL)).await.expect("connect");
     assert_eq!(next_json(&mut socket).await["type"], "HELLO");
     send_json(
@@ -926,10 +942,10 @@ async fn cancellation_and_close_remain_responsive_during_a_slow_runtime_call() {
     send_json(
         &mut socket,
         &envelope(
-            "SESSION_CONFIGURE",
+            "acme.slow",
             "session-1",
-            "config-slow",
-            serde_json::json!({"expected_revision": 1, "override": {"temperature": 0.2}}),
+            "slow-operation",
+            serde_json::json!({"value": "hold the runtime task"}),
         ),
     )
     .await;
@@ -952,7 +968,7 @@ async fn cancellation_and_close_remain_responsive_during_a_slow_runtime_call() {
         next_operation_result(&mut socket, "ack-during-slow-runtime"),
     )
     .await
-    .expect("independent authorized ACK is not blocked by runtime configuration");
+    .expect("independent authorized ACK is not blocked by runtime execution");
     assert_eq!(acknowledged["payload"]["result"]["kind"], "acknowledged");
 
     let mut cancel = envelope(
@@ -968,7 +984,7 @@ async fn cancellation_and_close_remain_responsive_during_a_slow_runtime_call() {
         next_operation_result(&mut socket, "cancel-active-turn"),
     )
     .await
-    .expect("cancellation result is not blocked by configuration");
+    .expect("cancellation result is not blocked by runtime execution");
     assert_eq!(result["type"], "OPERATION_RESULT");
     assert_eq!(
         result["payload"]["result"]["kind"],
@@ -1424,10 +1440,10 @@ async fn http_errors_are_typed_not_false_successes() {
     .expect("request");
     assert_eq!(
         unsupported.status(),
-        reqwest::StatusCode::UNPROCESSABLE_ENTITY
+        reqwest::StatusCode::PRECONDITION_FAILED
     );
     let body: serde_json::Value = unsupported.json().await.expect("JSON body");
-    assert_eq!(body["error"]["code"], "UNKNOWN_TYPE");
+    assert_eq!(body["error"]["code"], "CAPABILITY_REQUIRED");
 
     let mismatched = post(
         envelope(

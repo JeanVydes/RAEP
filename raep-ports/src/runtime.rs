@@ -143,6 +143,23 @@ pub enum Recovery {
     DoNotRetry,
 }
 
+/// A definite or indeterminate failure category for a job operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JobControlFailure {
+    /// The addressed job does not exist or is not visible.
+    NotFound,
+    /// The job is terminal and cannot be cancelled.
+    NotRunning,
+    /// The caller is denied by host policy.
+    Denied,
+    /// The host temporarily cannot service the request.
+    Retryable,
+    /// The effect may have happened; reconcile using the stable operation key.
+    Reconcile,
+    /// A definite adapter rejection with no more specific protocol mapping.
+    Rejected,
+}
+
 /// What the runtime accepts as input for a session.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct InputCapabilities {
@@ -210,11 +227,16 @@ pub trait SessionAccess {
     /// Returns whether the session exists.
     fn exists<'a>(&'a self, session: &'a EntityId) -> BoxFuture<'a, Result<bool, Self::Error>>;
 
-    /// Closes a session. Closing an unknown session is a no-op.
+    /// Closes a session with a stable operation identity. Closing an unknown
+    /// session is a no-op. The host persists the `(key, fingerprint)` result
+    /// before returning so an exact retry after a process restart returns the
+    /// original result; reuse with different semantics is rejected.
     fn close<'a>(
         &'a self,
         session: &'a EntityId,
         purge: bool,
+        key: &'a raep_core::OperationKey,
+        fingerprint: &'a raep_core::Fingerprint,
     ) -> BoxFuture<'a, Result<(), Self::Error>>;
 }
 
@@ -420,6 +442,37 @@ pub trait JobControl {
     /// Adapter-specific failure.
     type Error: AdapterError;
 
+    /// Classifies a failure for protocol mapping.
+    ///
+    /// The default recognizes [`RuntimeError`] categories and otherwise uses
+    /// the adapter's recovery guarantee. Hosts may override this method when
+    /// their error type distinguishes missing jobs from other rejections.
+    fn classify_error(error: &Self::Error) -> JobControlFailure {
+        let recovery = error.recovery();
+        let error: &dyn std::error::Error = error;
+        if let Some(runtime) = error.downcast_ref::<RuntimeError>() {
+            return match runtime {
+                RuntimeError::NotFound => JobControlFailure::NotFound,
+                RuntimeError::Conflict { .. } => JobControlFailure::NotRunning,
+                RuntimeError::Denied { .. } => JobControlFailure::Denied,
+                RuntimeError::Failed {
+                    retryable: true, ..
+                } => JobControlFailure::Retryable,
+                RuntimeError::OutcomeUnknown { .. } => JobControlFailure::Reconcile,
+                RuntimeError::Unsupported
+                | RuntimeError::InvalidIdentifier
+                | RuntimeError::Failed {
+                    retryable: false, ..
+                } => JobControlFailure::Rejected,
+            };
+        }
+        match recovery {
+            Recovery::Retry => JobControlFailure::Retryable,
+            Recovery::Reconcile => JobControlFailure::Reconcile,
+            Recovery::DoNotRetry => JobControlFailure::Rejected,
+        }
+    }
+
     /// Returns a job's state.
     fn state<'a>(
         &'a self,
@@ -428,20 +481,36 @@ pub trait JobControl {
     ) -> BoxFuture<'a, Result<Option<JobState>, Self::Error>>;
 
     /// Reads retained output from an index.
+    ///
+    /// Results start at `from_index`, have strictly increasing job-wide
+    /// indexes, and never exceed `limit` items. Hosts bound each chunk so it
+    /// fits their negotiated frame limits.
     fn output<'a>(
         &'a self,
         resource: &'a EntityId,
         job: &'a EntityId,
         from_index: u64,
         limit: usize,
-    ) -> BoxFuture<'a, Result<Vec<OutputChunk>, Self::Error>>;
+    ) -> BoxFuture<'a, Result<JobOutput, Self::Error>>;
 
-    /// Requests cancellation.
+    /// Requests cancellation and returns the host-owned terminal event.
+    ///
+    /// The host owns process signaling, grace-period policy, output capture,
+    /// follow-up turn policy, and all job state. It must persist the result
+    /// under `(key, fingerprint)` before returning: an exact retry after a
+    /// timeout or process restart returns the same result without applying
+    /// cancellation twice, while key reuse with different input is rejected.
+    /// A successful result is terminal. A conflict for a job that cannot be
+    /// cancelled is reported as `RuntimeError::Conflict`.
     fn cancel<'a>(
         &'a self,
         resource: &'a EntityId,
         job: &'a EntityId,
-    ) -> BoxFuture<'a, Result<(), Self::Error>>;
+        reason: Option<&'a str>,
+        grace_millis: u64,
+        key: &'a raep_core::OperationKey,
+        fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<raep_types::JobFinished, Self::Error>>;
 
     /// Lists jobs matching a bounded query, newest first.
     ///
@@ -476,7 +545,7 @@ pub trait RuntimeOperationAccess: Send + Sync {
     ) -> BoxFuture<'a, Result<Value, RuntimeError>>;
 }
 
-/// A bounded query over a runtime's jobs.
+/// A bounded, session-scoped query over a runtime's jobs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct JobQuery {
     /// Session resource whose jobs may be observed.
@@ -496,4 +565,13 @@ pub struct JobSummary {
     pub state: JobState,
     /// Number of retained output chunks.
     pub output_chunks: u64,
+}
+
+/// A bounded output read result, including host retention expiry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum JobOutput {
+    /// Requested retained output, beginning at `from_index`.
+    Available(Vec<OutputChunk>),
+    /// The job exists, but its output retention period has elapsed.
+    Expired,
 }

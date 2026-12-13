@@ -1,7 +1,6 @@
-use raep_domain::{DomainEvent, DomainEventKind, EntityId, Job, JobStatus, Scope, Session};
-use raep_memory::{MemoryArtifactStore, MemoryAuthorizer, MemoryJobStore, MemorySessionStore};
-use raep_ports::{ArtifactStore, Authorization, Authorizer, JobStore, SessionStore};
-use raep_types::{JobResult, JobState, OutputChunk};
+use raep_domain::{DomainEvent, DomainEventKind, EntityId, Scope, Session};
+use raep_memory::{MemoryArtifactStore, MemoryAuthorizer, MemorySessionStore};
+use raep_ports::{ArtifactStore, Authorization, Authorizer, SessionStore};
 
 #[test]
 fn memory_store_assigns_session_local_sequences() {
@@ -26,33 +25,6 @@ fn memory_store_assigns_session_local_sequences() {
     assert_eq!(store.events(&id).len(), 2);
     assert_eq!(events[0].sequence(), 2);
     assert_eq!(store.events_after(&id, 1, 10).unwrap().len(), 1);
-}
-
-#[test]
-fn memory_job_store_retains_output_after_commit() {
-    let job_id = EntityId::new("job").unwrap();
-    let mut job = Job::new(job_id.clone(), EntityId::new("call").unwrap());
-    job.finish(JobStatus::Completed).unwrap();
-    let mut store = MemoryJobStore::default();
-    store
-        .commit(
-            job,
-            vec![OutputChunk {
-                stream: "stdout".to_owned(),
-                index: 0,
-                data: "done".to_owned(),
-            }],
-            Some(JobResult {
-                status: JobState::Completed,
-                exit_code: Some(0),
-                summary: "done".to_owned(),
-                output_truncated: false,
-                output_bytes_total: 4,
-            }),
-        )
-        .unwrap();
-    assert_eq!(store.output_after(&job_id, 0, 10).unwrap().len(), 0);
-    assert_eq!(store.output(&job_id).len(), 1);
 }
 
 #[test]

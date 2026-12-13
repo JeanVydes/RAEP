@@ -124,6 +124,7 @@ pub fn run_storage_conformance<'a>(
                 turn_id: "turn-1".to_owned(),
                 input: Box::new(input.clone()),
             },
+            retry_with_stable_key: false,
         };
         let reserved = journal
             .reserve_operation(&submission, token)
@@ -151,6 +152,7 @@ pub fn run_storage_conformance<'a>(
             now_millis: ADMISSION_NOW,
             retention_millis: RETENTION_MILLIS,
             intent: OperationIntent::Command,
+            retry_with_stable_key: false,
         };
         let conflict = journal
             .reserve_operation(&conflict_reservation, token)
@@ -222,6 +224,75 @@ pub fn run_storage_conformance<'a>(
             "accepted submission retirement",
             "the prepared input remained outstanding after its acceptance was committed",
         )?;
+
+        let stable_key = OperationKey::new("conformance-principal", &resource, "stable-command-1")
+            .map_err(|error| failure("stable-key recovery identity", error))?;
+        let stable_fingerprint = Fingerprint::new("stable-command-v1")
+            .map_err(|error| failure("stable-key recovery fingerprint", error))?;
+        let mut stable_request = OperationReservation {
+            key: stable_key.clone(),
+            fingerprint: stable_fingerprint.clone(),
+            now_millis: ADMISSION_NOW,
+            retention_millis: RETENTION_MILLIS,
+            intent: OperationIntent::Command,
+            retry_with_stable_key: false,
+        };
+        let stable_reserved = journal
+            .reserve_operation(&stable_request, token)
+            .await
+            .map_err(|error| failure("stable-key operation reservation", error))?;
+        expect(
+            stable_reserved == DurableAdmission::Reserved,
+            "stable-key operation reservation",
+            format!("expected Reserved, received {stable_reserved:?}"),
+        )?;
+        journal
+            .recover(&resource, 4, 64 * 1024, 8, token)
+            .await
+            .map_err(|error| failure("stable-key operation recovery", error))?;
+        let no_retry = journal
+            .reserve_operation(&stable_request, token)
+            .await
+            .map_err(|error| failure("non-idempotent recovery guard", error))?;
+        expect(
+            no_retry == DurableAdmission::Indeterminate,
+            "non-idempotent recovery guard",
+            format!("ordinary retry reopened an indeterminate operation: {no_retry:?}"),
+        )?;
+        stable_request.retry_with_stable_key = true;
+        let stable_retry = journal
+            .reserve_operation(&stable_request, token)
+            .await
+            .map_err(|error| failure("stable-key recovery reservation", error))?;
+        expect(
+            stable_retry == DurableAdmission::Reserved,
+            "stable-key recovery reservation",
+            format!("the exact stable-key retry was not reserved: {stable_retry:?}"),
+        )?;
+        let stable_outcome = json!({"closed": true});
+        journal
+            .settle_operation(
+                &stable_key,
+                &stable_fingerprint,
+                &stable_outcome,
+                ADMISSION_NOW + 1,
+                token,
+            )
+            .await
+            .map_err(|error| failure("stable-key result settlement", error))?;
+        let stable_replay = journal
+            .reserve_operation(&stable_request, token)
+            .await
+            .map_err(|error| failure("stable-key result replay", error))?;
+        expect(
+            stable_replay
+                == DurableAdmission::Replayed {
+                    outcome: stable_outcome,
+                },
+            "stable-key result replay",
+            format!("reconciled stable result did not replay: {stable_replay:?}"),
+        )?;
+
         let pending = journal
             .pending_work(&resource, 4, token)
             .await
@@ -278,6 +349,7 @@ pub fn run_storage_conformance<'a>(
             now_millis: ADMISSION_NOW,
             retention_millis: RETENTION_MILLIS,
             intent: OperationIntent::Command,
+            retry_with_stable_key: false,
         };
         let steering_reservation = journal
             .reserve_operation(&steering_request, token)
@@ -357,6 +429,7 @@ pub fn run_storage_conformance<'a>(
             now_millis: ADMISSION_NOW + RETENTION_MILLIS + 1,
             retention_millis: RETENTION_MILLIS,
             intent: OperationIntent::Command,
+            retry_with_stable_key: false,
         };
         let expired = journal
             .reserve_operation(&expired_reservation, token)

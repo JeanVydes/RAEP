@@ -155,12 +155,13 @@ data: {"version":"1.0","id":"01JB0000000000000000000040","seq":57,"type":"JOB_FI
 
 ### 4.6 Authentication Refresh
 
-Tokens can expire while a connection stays open. Before expiry the server sends `AUTH_EXPIRING` (`expires_at`, `refresh_before`). The client answers with `AUTH_REFRESH` (`token`), and the server replies `AUTH_REFRESHED` (`expires_at`) or `ERROR UNAUTHENTICATED` followed by close code `4001`.
+Tokens can expire while a connection stays open. At most 60 seconds before expiry the server sends `AUTH_EXPIRING` (`expires_at`, `refresh_before`). Both values are Unix epoch milliseconds; `refresh_before` is the server's recommended deadline, five seconds before `expires_at` when possible. The client answers with `AUTH_REFRESH` (`token`), and the server replies `AUTH_REFRESHED` (`expires_at`) or `ERROR UNAUTHENTICATED` followed by close code `4001`. WebSocket refresh is bounded to five seconds; an unavailable authenticator may return retryable `ERROR UNAVAILABLE` while the current credential remains valid.
 
 - Without a refresh, the server closes with `4001` at expiry. The client then reconnects and resumes (Section 16).
 - The server recomputes effective scopes from the new token. A scope the new token no longer grants stops applying at the next tool call; a running turn is not aborted for that reason alone.
-- Over SSE, the client sends `AUTH_REFRESH` through the commands endpoint, or simply sends a new `Authorization` header on any POST, which the server treats as a refresh.
+- Over SSE, the client sends `AUTH_REFRESH` through the commands endpoint and reconnects the event stream with the returned credential before the prior stream credential expires. A POST carrying a replacement `Authorization` header authenticates that command as the new identity; the existing stream remains bounded by the credential used to open it.
 - Servers MUST redact `AUTH_REFRESH.token` from logs and from replay buffers.
+- This reference carrier checks observation authority every 15 seconds and bounds a policy check to five seconds. Its maximum revocation detection window is 20 seconds, plus any single frame already handed to the underlying transport. Attachment-generation fencing is checked while draining every frame.
 - A long-lived SSE or WebSocket delivery MUST stop when its credential expires,
   its attachment generation is superseded, or its observation authority is
   revoked. Implementations MUST check authority while draining replay as well
@@ -263,7 +264,7 @@ Four facts are distinct and MUST NOT be treated as interchangeable: a capability
 | --- | --- | --- |
 | `transport.ws` | WebSocket binding | 4.1 |
 | `transport.sse` | SSE binding | 4.5 |
-| `jobs` | Background jobs | 14 |
+| `jobs` | Background jobs; advertised only when the complete Section 14 profile is implemented | 14 |
 | `approvals` | Human approval of tool calls | 13.3 |
 | `resume` | Ordered replay and resume | 16 |
 | `history` | `HISTORY_GET` | 16 |
@@ -986,6 +987,12 @@ An agent never answers `medium` or `high` risk requests, in any routing (Section
 
 ## 14. Background Jobs
 
+Background jobs are an optional profile. A server that does not advertise
+`jobs` MUST reject `CANCEL_JOB`, `JOB_GET` and `JOB_LIST` as unsupported. A
+server that advertises it implements the complete lifecycle, event, retention,
+limit, cancellation and session-close behavior below. The protocol does not
+prescribe how the host schedules or executes its jobs.
+
 ### 14.1 Lifecycle
 
 `RUNNING` -> one of `COMPLETED`, `FAILED`, `KILLED`, `TIMED_OUT`.
@@ -1280,6 +1287,7 @@ These codes are carried by `ERROR` frames, by the `error` member of `TURN_STATE_
 | `UNKNOWN_TYPE` | no | Unrecognised client event type |
 | `UNSUPPORTED_VERSION` | no | Wire version not supported |
 | `CAPABILITY_REQUIRED` | no | A required capability is missing |
+| `ATTACHMENT_REQUIRED` | no | The operation requires a current attachment identity and generation |
 | `UNAUTHENTICATED` | no | Missing, invalid or expired credentials |
 | `FORBIDDEN` | no | Authenticated, but not allowed on this session or in this role |
 | `SCOPE_DENIED` | no | The token or agent lacks a named scope (`details.scope`) |
@@ -1304,11 +1312,14 @@ These codes are carried by `ERROR` frames, by the `error` member of `TURN_STATE_
 | `PROVIDER_RATE_LIMITED` | yes | Upstream LLM rate limit |
 | `SANDBOX_LIMIT_EXCEEDED` | no | CPU, memory, time, output or job-count cap |
 | `REPLAY_UNAVAILABLE` | no | Resume window lost |
+| `OUTCOME_NOT_RETAINED` | no | The idempotent operation is known, but its result is outside retention |
 | `BUNDLE_INVALID` | no | Bundle corrupt: hash mismatch, missing file or malformed manifest |
 | `BUNDLE_SIGNATURE_INVALID` | no | Signature missing where required, invalid or from an untrusted issuer |
 | `BUNDLE_VERSION_UNSUPPORTED` | no | Unknown `bundle_version` |
 | `IMPORT_NOT_FOUND` | no | Unknown or expired `import_id` or `export_id` |
 | `NOT_FOUND` | no | Unknown or foreign HTTP resource (`details.resource`) |
+| `INVALID_CURSOR` | no | The history cursor is stale, malformed or belongs to another session |
+| `STALE_REVISION` | no | The requested presentation revision is no longer retained |
 | `IDEMPOTENCY_CONFLICT` | no | An `Idempotency-Key` was reused with a different body |
 | `QUOTA_EXCEEDED` | yes | A tenant quota is exhausted (`details.dimension`, `retry_after_ms`) |
 | `APPROVAL_REQUIRED` | no | A run needed approval and `on_approval` was `fail` |
@@ -1415,6 +1426,11 @@ RAEP treats the bearer token as opaque, but the server MUST derive from it: `ten
 ### 25.2 Scopes and Roles
 
 Scopes are strings. The same namespace names what a token may do and what an agent may do; effective authority is always the intersection (Section 7).
+
+Authorization evaluates the named scope against the addressed resource as a
+separate value. Implementations MUST NOT create operation-specific scope names
+that replace the registry below; the resource binding does not alter the
+registered scope string.
 
 | Scope | Allows |
 | --- | --- |

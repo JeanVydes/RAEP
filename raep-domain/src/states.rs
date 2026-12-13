@@ -39,35 +39,3 @@ pub enum TurnState {
     /// The turn was cancelled.
     Cancelled,
 }
-
-/// Lifecycle of a detached background job.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum JobStatus {
-    /// The job is executing.
-    Running,
-    /// The job completed successfully.
-    Completed,
-    /// The job failed.
-    Failed,
-    /// The job was terminated.
-    Killed,
-    /// The job exceeded its configured timeout.
-    TimedOut,
-}
-
-impl JobStatus {
-    /// Returns whether the job can no longer change state.
-    pub fn is_terminal(self) -> bool {
-        !matches!(self, Self::Running)
-    }
-
-    pub(crate) fn can_transition_to(self, next: Self) -> bool {
-        matches!(
-            (self, next),
-            (
-                Self::Running,
-                Self::Completed | Self::Failed | Self::Killed | Self::TimedOut
-            )
-        )
-    }
-}

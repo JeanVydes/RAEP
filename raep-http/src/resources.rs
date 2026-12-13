@@ -209,7 +209,7 @@ where
             ),
             HistoryPageOutcome::ItemTooLarge { .. } => error(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                "INVALID_FRAME",
+                "PAYLOAD_TOO_LARGE",
                 "the item exceeds the byte limit",
             ),
             HistoryPageOutcome::ArchivedHistoryUnsupported => error(
@@ -428,7 +428,7 @@ where
     if body.len() > crate::commands::MAX_COMMAND_BYTES {
         return error(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "INVALID_FRAME",
+            "PAYLOAD_TOO_LARGE",
             "the configuration request exceeds the frame limit",
         );
     }
@@ -552,6 +552,11 @@ where
             Json(json!({"type": kind, "payload": payload})),
         )
             .into_response(),
+        Ok(raep_server::dispatch::Outcome::EventPublished { .. }) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+            "this resource does not accept event-producing operations",
+        ),
         Ok(raep_server::dispatch::Outcome::Replayed {
             outcome: Some(outcome),
         }) => crate::commands::operation_response(outcome, true),

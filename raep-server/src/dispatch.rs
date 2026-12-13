@@ -95,6 +95,11 @@ pub enum Outcome {
         /// Response payload.
         payload: Value,
     },
+    /// A sequenced correlated event was published and is the operation answer.
+    EventPublished {
+        /// Published terminal event type.
+        kind: StandardFrameType,
+    },
     /// The operation was admitted earlier and its outcome is indeterminate.
     Indeterminate,
 }
@@ -154,7 +159,7 @@ pub fn is_supported_operation(
     kind: &FrameType,
     operations: &raep_types::OperationCatalog,
     has_invocation_port: bool,
-    has_jobs: bool,
+    has_jobs_support: bool,
 ) -> bool {
     matches!(
         kind,
@@ -164,13 +169,17 @@ pub fn is_supported_operation(
                 | StandardFrameType::Ack
                 | StandardFrameType::UserInput
                 | StandardFrameType::CancelTurn
-                | StandardFrameType::SessionConfigure
         )
-    ) || (has_jobs
+    ) || (has_jobs_support
         && matches!(
             kind,
-            FrameType::Standard(StandardFrameType::JobGet | StandardFrameType::JobList)
+            FrameType::Standard(
+                StandardFrameType::JobGet
+                    | StandardFrameType::JobList
+                    | StandardFrameType::CancelJob
+            )
         ))
+        || matches!(kind, FrameType::Standard(StandardFrameType::SessionClose))
         || match kind {
             // A descriptor is executable only when the host has installed its
             // invocation port as well.
@@ -224,8 +233,10 @@ impl SessionHandle {
     async fn reconcile_durable_decision(
         &self,
         decision: Decision,
+        retry_with_stable_key: bool,
     ) -> Result<Decision, ServerError> {
-        self.reconcile_durable_operation(decision, None).await
+        self.reconcile_durable_operation(decision, None, retry_with_stable_key)
+            .await
     }
 
     async fn reconcile_durable_submission_decision(
@@ -234,7 +245,7 @@ impl SessionHandle {
         turn_id: &str,
         input: &raep_types::UserInput,
     ) -> Result<Decision, ServerError> {
-        self.reconcile_durable_operation(decision, Some((turn_id, input)))
+        self.reconcile_durable_operation(decision, Some((turn_id, input)), false)
             .await
     }
 
@@ -242,9 +253,15 @@ impl SessionHandle {
         &self,
         decision: Decision,
         submission: Option<(&str, &raep_types::UserInput)>,
+        retry_with_stable_key: bool,
     ) -> Result<Decision, ServerError> {
         let Some(journal) = self.journal.as_ref() else {
-            return Ok(decision);
+            return match decision {
+                Decision::Indeterminate { receipt } if retry_with_stable_key => {
+                    self.lock().admission_mut().retry_indeterminate(receipt)
+                }
+                other => Ok(other),
+            };
         };
         let (receipt, reservation) = match decision {
             Decision::Execute(receipt, reservation) => (receipt, Some(reservation)),
@@ -268,6 +285,7 @@ impl SessionHandle {
             now_millis: super::current_timestamp_millis(),
             retention_millis: self.idempotency_retention_millis,
             intent,
+            retry_with_stable_key,
         };
         let durable = match self.storage_fence(receipt.key.resource()).await {
             Ok(fence) => journal.reserve_operation(&durable_reservation, fence).await,
@@ -276,6 +294,9 @@ impl SessionHandle {
         match durable {
             Ok(raep_ports::DurableAdmission::Reserved) => match reservation {
                 Some(reservation) => Ok(Decision::Execute(receipt, reservation)),
+                None if retry_with_stable_key => {
+                    self.lock().admission_mut().retry_indeterminate(receipt)
+                }
                 None => Ok(Decision::Indeterminate { receipt }),
             },
             Ok(raep_ports::DurableAdmission::InFlight) => {
@@ -463,10 +484,23 @@ impl SessionHandle {
         let has_invocation_port = runtime
             .as_ref()
             .is_some_and(|runtime| runtime.operation_access.is_some());
-        let has_jobs = runtime
+        let has_jobs_support = runtime
             .as_ref()
-            .is_some_and(|runtime| runtime.capabilities.jobs.is_some());
-        if !is_supported_operation(&frame.kind, operations, has_invocation_port, has_jobs) {
+            .is_some_and(|runtime| runtime.capabilities.supports_jobs());
+        if !is_supported_operation(
+            &frame.kind,
+            operations,
+            has_invocation_port,
+            has_jobs_support,
+        ) {
+            if let Some(capability) = missing_capability_for_operation(&frame.kind) {
+                return Err(ServerError::CapabilityRequired(capability.to_owned()));
+            }
+            if matches!(frame.kind, FrameType::Standard(_)) {
+                return Err(ServerError::InvalidFrame(
+                    "the standard frame is not a client operation".to_owned(),
+                ));
+            }
             return Err(ServerError::UnsupportedOperation(operation_name(
                 &frame.kind,
             )));
@@ -509,6 +543,14 @@ impl SessionHandle {
             }
         } else if !is_attach {
             return Err(ServerError::NotAuthorizedAttachment);
+        }
+        if self.lock().attachments().is_closed()
+            && !matches!(
+                frame.kind,
+                FrameType::Standard(StandardFrameType::SessionClose)
+            )
+        {
+            return Err(ServerError::SessionClosed);
         }
         match &frame.kind {
             FrameType::Standard(StandardFrameType::SessionAttach) => {
@@ -577,13 +619,34 @@ impl SessionHandle {
                 )
                 .await
             }
+            FrameType::Standard(StandardFrameType::SessionClose) => {
+                self.dispatch_close_session(
+                    frame,
+                    caller,
+                    attachment,
+                    mode,
+                    &resource,
+                    now_millis,
+                    &mut admission_barrier,
+                    runtime,
+                )
+                .await
+            }
             FrameType::Standard(StandardFrameType::JobGet | StandardFrameType::JobList) => {
                 self.dispatch_job_read(frame, &resource, runtime).await
             }
             FrameType::Standard(StandardFrameType::CancelJob) => {
-                Err(ServerError::UnsupportedOperation(
-                    "CANCEL_JOB requires idempotent job settlement".to_owned(),
-                ))
+                self.dispatch_cancel_job(
+                    frame,
+                    caller,
+                    attachment,
+                    mode,
+                    &resource,
+                    now_millis,
+                    &mut admission_barrier,
+                    runtime,
+                )
+                .await
             }
             FrameType::Extension(_) => {
                 self.dispatch_extension(
@@ -629,7 +692,6 @@ impl SessionHandle {
         match &frame.kind {
             FrameType::Standard(StandardFrameType::JobGet) => {
                 #[derive(serde::Deserialize)]
-                #[serde(deny_unknown_fields)]
                 struct RequestPayload {
                     job_id: String,
                     #[serde(default)]
@@ -643,7 +705,7 @@ impl SessionHandle {
                 let Some(status) = jobs
                     .state(&resource_id, &job_id)
                     .await
-                    .map_err(job_adapter_error)?
+                    .map_err(|error| job_read_error::<J>(error))?
                 else {
                     return Err(ServerError::JobNotFound);
                 };
@@ -652,10 +714,17 @@ impl SessionHandle {
                 let chunks = jobs
                     .output(&resource_id, &job_id, request.from_index, MAX_OUTPUT_CHUNKS)
                     .await
-                    .map_err(job_adapter_error)?;
+                    .map_err(|error| job_read_error::<J>(error))?;
+                let chunks = match chunks {
+                    raep_ports::JobOutput::Available(chunks) => chunks,
+                    raep_ports::JobOutput::Expired => return Err(ServerError::JobOutputExpired),
+                };
                 if chunks.len() > MAX_OUTPUT_CHUNKS
-                    || chunks.windows(2).any(|pair| pair[0].index > pair[1].index)
+                    || chunks.windows(2).any(|pair| pair[0].index >= pair[1].index)
                     || chunks.iter().any(|chunk| chunk.index < request.from_index)
+                    || chunks
+                        .iter()
+                        .any(|chunk| chunk.data.len() > MAX_OUTPUT_BYTES)
                 {
                     return Err(ServerError::InvalidState(
                         "the job adapter violated its bounded ordered output contract".to_owned(),
@@ -687,7 +756,6 @@ impl SessionHandle {
             }
             FrameType::Standard(StandardFrameType::JobList) => {
                 #[derive(serde::Deserialize)]
-                #[serde(deny_unknown_fields)]
                 struct RequestPayload {
                     #[serde(default)]
                     status: Vec<raep_types::JobState>,
@@ -725,7 +793,7 @@ impl SessionHandle {
                         limit: Some(request.limit),
                     })
                     .await
-                    .map_err(job_adapter_error)?;
+                    .map_err(|error| job_read_error::<J>(error))?;
                 if listed.len() > usize::try_from(request.limit).unwrap_or(usize::MAX) {
                     return Err(ServerError::InvalidState(
                         "the job adapter exceeded the requested list bound".to_owned(),
@@ -748,6 +816,290 @@ impl SessionHandle {
             _ => Err(ServerError::UnsupportedOperation(operation_name(
                 &frame.kind,
             ))),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_cancel_job<S, E, O, H, C, J>(
+        &mut self,
+        frame: &Envelope<Value>,
+        caller: &Authenticated,
+        attachment: Option<&AttachmentId>,
+        mode: Option<AttachMode>,
+        resource: &str,
+        now_millis: i64,
+        admission_barrier: &mut Option<AdmissionBarrier>,
+        runtime: Option<Runtime<'_, S, E, O, H, C, J>>,
+    ) -> Result<Outcome, ServerError>
+    where
+        S: SessionAccess,
+        E: ExecutionControl,
+        O: ExecutionObservationPort,
+        H: HistoryAccess,
+        C: Configuration,
+        J: JobControl,
+    {
+        if mode != Some(AttachMode::Controller) {
+            return Err(ServerError::NotAuthorizedAttachment);
+        }
+        let request: raep_types::CancelJob = serde_json::from_value(frame.payload.clone())
+            .map_err(|error| {
+                ServerError::InvalidFrame(format!("invalid CANCEL_JOB payload: {error}"))
+            })?;
+        if request
+            .reason
+            .as_ref()
+            .is_some_and(|reason| reason.chars().count() > 256)
+        {
+            return Err(ServerError::InvalidFrame(
+                "CANCEL_JOB reason exceeds 256 characters".to_owned(),
+            ));
+        }
+        let job_id = entity_id(&request.job_id)?;
+        let wire_job_id = raep_types::JobId::new(request.job_id.clone())
+            .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
+        let grace_millis = request.grace_ms.unwrap_or(5_000);
+        let subject = caller.subject_key();
+        let order = std::sync::Arc::clone(&self.admission_order);
+        let order_guard = order.lock_owned().await;
+        let decision = {
+            let mut session = self.lock();
+            let Some(attachment) = attachment.cloned() else {
+                return Err(ServerError::NotAuthorizedAttachment);
+            };
+            if !session.attachments().holds_control(&attachment) {
+                return Err(ServerError::NotAuthorizedAttachment);
+            }
+            session.admission_mut().admit(frame, &subject, resource)?
+        };
+        drop(order_guard);
+        let decision = self.reconcile_durable_decision(decision, true).await?;
+        if let Some(barrier) = admission_barrier.as_mut() {
+            barrier.release();
+        }
+        match decision {
+            Decision::Execute(receipt, reservation) => {
+                let fingerprint = raep_core::Fingerprint::new(receipt.fingerprint.clone())
+                    .map_err(|_| {
+                        ServerError::InvalidState("the admitted fingerprint is invalid".to_owned())
+                    })?;
+                let runtime_result = match runtime {
+                    Some(runtime) => match runtime.capabilities.jobs.as_ref() {
+                        Some(jobs) if runtime.capabilities.supports_jobs() => Some(
+                            jobs.cancel(
+                                &entity_id(resource)?,
+                                &job_id,
+                                request.reason.as_deref(),
+                                grace_millis,
+                                &receipt.key,
+                                &fingerprint,
+                            )
+                            .await,
+                        ),
+                        _ => None,
+                    },
+                    None => None,
+                };
+                match runtime_result {
+                    Some(Ok(result)) if result.status != raep_types::JobState::Running => {
+                        let payload = serde_json::to_value(&result)
+                            .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
+                        let outcome = OperationResult::JobCancellation {
+                            job_id: job_id.as_str().to_owned(),
+                            result,
+                        };
+                        self.publish_operation_event(
+                            resource,
+                            StandardFrameType::JobFinished,
+                            payload,
+                            None,
+                            Some(wire_job_id),
+                            &receipt,
+                            &reservation,
+                            outcome,
+                            now_millis,
+                        )
+                        .await
+                    }
+                    Some(Ok(_)) => {
+                        let _ = self.abandon_operation(&receipt, reservation).await;
+                        Ok(Outcome::Indeterminate)
+                    }
+                    Some(Err(error)) => match J::classify_error(&error) {
+                        raep_ports::JobControlFailure::Reconcile => {
+                            let _ = self.abandon_operation(&receipt, reservation).await;
+                            Ok(Outcome::Indeterminate)
+                        }
+                        raep_ports::JobControlFailure::NotFound => {
+                            let outcome = job_rejection("JOB_NOT_FOUND", error.to_string(), false);
+                            self.settle_result(&receipt, &reservation, outcome, false, now_millis)
+                                .await
+                        }
+                        raep_ports::JobControlFailure::NotRunning => {
+                            let outcome =
+                                job_rejection("JOB_NOT_RUNNING", error.to_string(), false);
+                            self.settle_result(&receipt, &reservation, outcome, false, now_millis)
+                                .await
+                        }
+                        raep_ports::JobControlFailure::Denied => {
+                            let outcome = job_rejection("FORBIDDEN", error.to_string(), false);
+                            self.settle_result(&receipt, &reservation, outcome, false, now_millis)
+                                .await
+                        }
+                        raep_ports::JobControlFailure::Retryable => {
+                            let outcome = job_rejection("UNAVAILABLE", error.to_string(), true);
+                            self.settle_result(&receipt, &reservation, outcome, false, now_millis)
+                                .await
+                        }
+                        raep_ports::JobControlFailure::Rejected => {
+                            let outcome = job_rejection("INTERNAL", error.to_string(), false);
+                            self.settle_result(&receipt, &reservation, outcome, false, now_millis)
+                                .await
+                        }
+                    },
+                    None => {
+                        let outcome = job_rejection(
+                            "CAPABILITY_REQUIRED",
+                            "runtime.jobs is not installed".to_owned(),
+                            false,
+                        );
+                        self.settle_result(&receipt, &reservation, outcome, false, now_millis)
+                            .await
+                    }
+                }
+            }
+            Decision::Duplicate => Ok(Outcome::InFlight),
+            Decision::Replay { outcome, .. } => Ok(Outcome::Replayed {
+                outcome: decode_operation_result(outcome)?,
+            }),
+            Decision::Indeterminate { .. } => Ok(Outcome::Indeterminate),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_close_session<S, E, O, H, C, J>(
+        &mut self,
+        frame: &Envelope<Value>,
+        caller: &Authenticated,
+        attachment: Option<&AttachmentId>,
+        mode: Option<AttachMode>,
+        resource: &str,
+        now_millis: i64,
+        admission_barrier: &mut Option<AdmissionBarrier>,
+        runtime: Option<Runtime<'_, S, E, O, H, C, J>>,
+    ) -> Result<Outcome, ServerError>
+    where
+        S: SessionAccess,
+        E: ExecutionControl,
+        O: ExecutionObservationPort,
+        H: HistoryAccess,
+        C: Configuration,
+        J: JobControl,
+    {
+        if mode != Some(AttachMode::Controller) {
+            return Err(ServerError::NotAuthorizedAttachment);
+        }
+        let request: raep_types::SessionClose = serde_json::from_value(frame.payload.clone())
+            .map_err(|error| {
+                ServerError::InvalidFrame(format!("invalid SESSION_CLOSE payload: {error}"))
+            })?;
+        if request
+            .reason
+            .as_ref()
+            .is_some_and(|reason| reason.chars().count() > 256)
+        {
+            return Err(ServerError::InvalidFrame(
+                "SESSION_CLOSE reason exceeds 256 characters".to_owned(),
+            ));
+        }
+        let purge = request.purge.unwrap_or(false);
+        let subject = caller.subject_key();
+        let order = std::sync::Arc::clone(&self.admission_order);
+        let order_guard = order.lock_owned().await;
+        let decision = {
+            let mut session = self.lock();
+            let Some(attachment) = attachment.cloned() else {
+                return Err(ServerError::NotAuthorizedAttachment);
+            };
+            if !session.attachments().holds_control(&attachment) {
+                return Err(ServerError::NotAuthorizedAttachment);
+            }
+            session.admission_mut().admit(frame, &subject, resource)?
+        };
+        drop(order_guard);
+        let decision = self.reconcile_durable_decision(decision, true).await?;
+        if let Some(barrier) = admission_barrier.as_mut() {
+            barrier.release();
+        }
+        match decision {
+            Decision::Execute(receipt, reservation) => {
+                if !self.lock().attachments_mut().begin_close() {
+                    let outcome = job_rejection(
+                        "SESSION_CLOSED",
+                        "the session is already closing or closed".to_owned(),
+                        false,
+                    );
+                    return self
+                        .settle_result(&receipt, &reservation, outcome, false, now_millis)
+                        .await;
+                }
+                let fingerprint = raep_core::Fingerprint::new(receipt.fingerprint.clone())
+                    .map_err(|_| {
+                        ServerError::InvalidState("the admitted fingerprint is invalid".to_owned())
+                    })?;
+                let close_result = match runtime {
+                    Some(runtime) => match runtime.capabilities.sessions.as_ref() {
+                        Some(sessions) => Some(
+                            sessions
+                                .close(&entity_id(resource)?, purge, &receipt.key, &fingerprint)
+                                .await,
+                        ),
+                        None => Some(Ok(())),
+                    },
+                    None => Some(Ok(())),
+                };
+                match close_result.unwrap_or(Ok(())) {
+                    Ok(()) => {
+                        let reason = raep_types::SessionCloseReason::Client;
+                        let outcome = OperationResult::SessionClose {
+                            reason,
+                            purged: purge,
+                        };
+                        let published = self
+                            .publish_operation_event(
+                                resource,
+                                StandardFrameType::SessionClosed,
+                                json!({ "reason": reason }),
+                                None,
+                                None,
+                                &receipt,
+                                &reservation,
+                                outcome,
+                                now_millis,
+                            )
+                            .await;
+                        if matches!(published, Ok(Outcome::EventPublished { .. })) {
+                            self.lock().attachments_mut().close();
+                        }
+                        published
+                    }
+                    Err(error) => {
+                        if let Some(outcome) = runtime_rejection(&error) {
+                            self.lock().attachments_mut().cancel_close();
+                            self.settle_result(&receipt, &reservation, outcome, false, now_millis)
+                                .await
+                        } else {
+                            let _ = self.abandon_operation(&receipt, reservation).await;
+                            Ok(Outcome::Indeterminate)
+                        }
+                    }
+                }
+            }
+            Decision::Duplicate => Ok(Outcome::InFlight),
+            Decision::Replay { outcome, .. } => Ok(Outcome::Replayed {
+                outcome: decode_operation_result(outcome)?,
+            }),
+            Decision::Indeterminate { .. } => Ok(Outcome::Indeterminate),
         }
     }
 
@@ -937,7 +1289,7 @@ impl SessionHandle {
             (decision, turn_id)
         };
         drop(order_guard);
-        let decision = self.reconcile_durable_decision(decision).await?;
+        let decision = self.reconcile_durable_decision(decision, false).await?;
         if let Some(barrier) = admission_barrier.as_mut() {
             barrier.release();
         }
@@ -948,8 +1300,8 @@ impl SessionHandle {
                     Ok(execution_id) => execution_id,
                     Err(_) => {
                         let outcome = OperationResult::Rejected {
-                            code: "TURN_NOT_ACTIVE".to_owned(),
-                            message: "the turn has no active runtime execution".to_owned(),
+                            code: "TURN_NOT_FOUND".to_owned(),
+                            message: "the turn is not known to this session".to_owned(),
                             retryable: false,
                         };
                         return self
@@ -979,7 +1331,7 @@ impl SessionHandle {
                             .await
                     }
                     Some(Err(error)) => {
-                        if let Some(outcome) = runtime_rejection(&error) {
+                        if let Some(outcome) = runtime_cancel_rejection(&error) {
                             drop(session);
                             self.settle_result(&receipt, &reservation, outcome, false, now_millis)
                                 .await
@@ -1061,6 +1413,16 @@ impl SessionHandle {
         }
         match decision {
             Decision::Execute(receipt, reservation) => {
+                if self.lock().has_execution_turn(&turn_id, &subject) {
+                    let outcome = OperationResult::Rejected {
+                        code: "DUPLICATE_TURN".to_owned(),
+                        message: "the turn identifier is already in use".to_owned(),
+                        retryable: false,
+                    };
+                    return self
+                        .settle_result(&receipt, &reservation, outcome, false, now_millis)
+                        .await;
+                }
                 if input.queue_policy == Some(raep_types::QueuePolicy::Steer) {
                     let active = self.lock().active_execution_for(&subject)?;
                     if let Some((active_turn, execution_id)) = active {
@@ -1115,6 +1477,7 @@ impl SessionHandle {
                                         StandardFrameType::SteeringUpdate,
                                         payload,
                                         Some(active_turn),
+                                        None,
                                         &receipt,
                                         &reservation,
                                         outcome,
@@ -1281,7 +1644,7 @@ impl SessionHandle {
             session.admission_mut().admit(frame, &subject, resource)?
         };
         drop(order_guard);
-        let decision = self.reconcile_durable_decision(decision).await?;
+        let decision = self.reconcile_durable_decision(decision, false).await?;
         if let Some(barrier) = admission_barrier.as_mut() {
             barrier.release();
         }
@@ -1411,7 +1774,7 @@ impl SessionHandle {
             session.admission_mut().admit(frame, &subject, resource)?
         };
         drop(order_guard);
-        let decision = self.reconcile_durable_decision(decision).await?;
+        let decision = self.reconcile_durable_decision(decision, true).await?;
         if let Some(barrier) = admission_barrier.as_mut() {
             barrier.release();
         }
@@ -1540,8 +1903,8 @@ fn decode_operation_result(outcome: Option<Value>) -> Result<Option<OperationRes
 pub(crate) fn runtime_rejection(error: &impl raep_ports::AdapterError) -> Option<OperationResult> {
     let (code, retryable) = match error.recovery() {
         raep_ports::Recovery::Reconcile => return None,
-        raep_ports::Recovery::Retry => ("RUNTIME_UNAVAILABLE", true),
-        raep_ports::Recovery::DoNotRetry => ("RUNTIME_REJECTED", false),
+        raep_ports::Recovery::Retry => ("UNAVAILABLE", true),
+        raep_ports::Recovery::DoNotRetry => ("INTERNAL", false),
     };
     let message = error.to_string().chars().take(512).collect();
     Some(OperationResult::Rejected {
@@ -1551,10 +1914,75 @@ pub(crate) fn runtime_rejection(error: &impl raep_ports::AdapterError) -> Option
     })
 }
 
+fn runtime_cancel_rejection(error: &impl raep_ports::AdapterError) -> Option<OperationResult> {
+    let recovery = error.recovery();
+    let message = error.to_string();
+    let dyn_error: &dyn std::error::Error = error;
+    if let Some(runtime) = dyn_error.downcast_ref::<raep_ports::RuntimeError>() {
+        return match runtime {
+            raep_ports::RuntimeError::NotFound => {
+                Some(job_rejection("TURN_NOT_FOUND", message, false))
+            }
+            raep_ports::RuntimeError::Conflict { .. } => {
+                Some(job_rejection("TURN_NOT_ACTIVE", message, false))
+            }
+            raep_ports::RuntimeError::Denied { .. } => {
+                Some(job_rejection("FORBIDDEN", message, false))
+            }
+            raep_ports::RuntimeError::Failed {
+                retryable: true, ..
+            } => Some(job_rejection("UNAVAILABLE", message, true)),
+            raep_ports::RuntimeError::Failed {
+                retryable: false, ..
+            }
+            | raep_ports::RuntimeError::Unsupported
+            | raep_ports::RuntimeError::InvalidIdentifier => {
+                Some(job_rejection("INTERNAL", message, false))
+            }
+            raep_ports::RuntimeError::OutcomeUnknown { .. } => None,
+        };
+    }
+    let (code, retryable) = match recovery {
+        raep_ports::Recovery::Reconcile => return None,
+        raep_ports::Recovery::Retry => ("UNAVAILABLE", true),
+        raep_ports::Recovery::DoNotRetry => ("INTERNAL", false),
+    };
+    Some(job_rejection(code, message, retryable))
+}
+
 fn operation_name(kind: &FrameType) -> String {
     match kind {
         FrameType::Standard(kind) => format!("{kind:?}"),
         FrameType::Extension(name) => name.clone(),
+    }
+}
+
+/// Returns the RFC capability that gates a recognized optional operation.
+/// The dispatcher uses this to report `CAPABILITY_REQUIRED` when a profile is
+/// absent, rather than misclassifying the known operation as an unknown type.
+fn missing_capability_for_operation(kind: &FrameType) -> Option<&'static str> {
+    let FrameType::Standard(kind) = kind else {
+        return None;
+    };
+    match kind {
+        StandardFrameType::SessionConfigure => Some("reconfigure"),
+        StandardFrameType::SessionExport => Some("export"),
+        StandardFrameType::SessionImport | StandardFrameType::ImportCommitRequest => Some("import"),
+        StandardFrameType::SessionFork => Some("fork"),
+        StandardFrameType::SessionRewind => Some("rewind"),
+        StandardFrameType::SessionCompact | StandardFrameType::ContextPin => Some("compaction"),
+        StandardFrameType::InputStreamStart
+        | StandardFrameType::InputStreamData
+        | StandardFrameType::InputStreamEnd => Some("input.stream"),
+        StandardFrameType::CancelJob | StandardFrameType::JobGet | StandardFrameType::JobList => {
+            Some("jobs")
+        }
+        StandardFrameType::ToolApprovalResponse => Some("approvals"),
+        StandardFrameType::ClientToolResult => Some("client_tools"),
+        StandardFrameType::HistoryGet => Some("history"),
+        StandardFrameType::PresenceUpdate => Some("collaboration"),
+        StandardFrameType::DelegatorControl | StandardFrameType::Handoff => Some("delegation"),
+        _ => None,
     }
 }
 
@@ -1572,9 +2000,28 @@ fn job_adapter_error(error: impl raep_ports::AdapterError) -> ServerError {
     ServerError::Runtime(format!("job adapter failure: {error}"))
 }
 
+fn job_read_error<J: JobControl>(error: J::Error) -> ServerError {
+    match J::classify_error(&error) {
+        raep_ports::JobControlFailure::NotFound => ServerError::JobNotFound,
+        raep_ports::JobControlFailure::Denied => ServerError::Forbidden(error.to_string()),
+        raep_ports::JobControlFailure::NotRunning
+        | raep_ports::JobControlFailure::Retryable
+        | raep_ports::JobControlFailure::Reconcile
+        | raep_ports::JobControlFailure::Rejected => job_adapter_error(error),
+    }
+}
+
+fn job_rejection(code: &str, message: String, retryable: bool) -> OperationResult {
+    OperationResult::Rejected {
+        code: code.to_owned(),
+        message: message.chars().take(512).collect(),
+        retryable,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_supported_operation;
+    use super::{is_supported_operation, missing_capability_for_operation};
     use raep_types::{FrameType, OperationCatalog, StandardFrameType};
 
     #[test]
@@ -1586,7 +2033,7 @@ mod tests {
             StandardFrameType::Ack,
             StandardFrameType::UserInput,
             StandardFrameType::CancelTurn,
-            StandardFrameType::SessionConfigure,
+            StandardFrameType::SessionClose,
         ] {
             assert!(is_supported_operation(
                 &FrameType::Standard(kind),
@@ -1600,6 +2047,7 @@ mod tests {
             StandardFrameType::JobGet,
             StandardFrameType::JobList,
             StandardFrameType::CancelJob,
+            StandardFrameType::SessionConfigure,
         ] {
             assert!(!is_supported_operation(
                 &FrameType::Standard(kind),
@@ -1608,7 +2056,11 @@ mod tests {
                 false,
             ));
         }
-        for kind in [StandardFrameType::JobGet, StandardFrameType::JobList] {
+        for kind in [
+            StandardFrameType::JobGet,
+            StandardFrameType::JobList,
+            StandardFrameType::CancelJob,
+        ] {
             assert!(is_supported_operation(
                 &FrameType::Standard(kind),
                 &catalog,
@@ -1616,5 +2068,19 @@ mod tests {
                 true,
             ));
         }
+        assert!(is_supported_operation(
+            &FrameType::Standard(StandardFrameType::SessionClose),
+            &catalog,
+            false,
+            false,
+        ));
+        assert_eq!(
+            missing_capability_for_operation(&FrameType::Standard(StandardFrameType::CancelJob)),
+            Some("jobs")
+        );
+        assert_eq!(
+            missing_capability_for_operation(&FrameType::Standard(StandardFrameType::SessionFork)),
+            Some("fork")
+        );
     }
 }

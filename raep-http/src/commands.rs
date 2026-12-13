@@ -20,7 +20,7 @@ use raep_server::dispatch::{Authenticated, Outcome, Request};
 use raep_server::ServerError;
 use raep_types::{Envelope, FrameType, StandardFrameType};
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 /// Maximum inbound command body, in bytes.
 pub const MAX_COMMAND_BYTES: usize = 1024 * 1024;
@@ -39,9 +39,72 @@ where
     if body.len() > MAX_COMMAND_BYTES {
         return error_response(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "INVALID_FRAME",
+            "PAYLOAD_TOO_LARGE",
             "the command exceeds the frame limit",
         );
+    }
+    let mut frame: Envelope<Value> = match serde_json::from_slice(&body) {
+        Ok(frame) => frame,
+        Err(error) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "INVALID_FRAME",
+                &format!("the body is not a RAEP envelope: {error}"),
+            )
+        }
+    };
+    if matches!(
+        frame.kind,
+        FrameType::Standard(StandardFrameType::AuthRefresh)
+    ) {
+        let refresh = match serde_json::from_value::<raep_types::AuthRefresh>(frame.payload.clone())
+        {
+            Ok(refresh) if !refresh.token.is_empty() => refresh,
+            _ => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_FRAME",
+                    "AUTH_REFRESH requires a bearer token",
+                )
+            }
+        };
+        let identity = match tokio::time::timeout(
+            Duration::from_secs(5),
+            state.refresh_credential(&refresh.token),
+        )
+        .await
+        {
+            Ok(Ok(identity)) if !identity.is_expired(identity_now()) => identity,
+            Ok(Ok(_)) | Ok(Err(_)) => {
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "UNAUTHENTICATED",
+                    "the refreshed credential was rejected",
+                )
+            }
+            Err(_) => {
+                return error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "UNAVAILABLE",
+                    "the authenticator did not respond in time",
+                )
+            }
+        };
+        let Some(expires_at) = identity.expires_at_millis() else {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "UNAUTHENTICATED",
+                "the refreshed credential has no expiry",
+            );
+        };
+        let mut answer = Envelope::new(
+            FrameType::Standard(StandardFrameType::AuthRefreshed),
+            json!({"expires_at": expires_at}),
+            identity_now(),
+        );
+        answer.reference = Some(frame.id.clone());
+        answer.session_id = std::mem::take(&mut frame.session_id);
+        return (StatusCode::OK, Json(answer)).into_response();
     }
     let identity = match state
         .authenticate_header(
@@ -68,16 +131,6 @@ where
             "the credential expired",
         );
     }
-    let frame: Envelope<Value> = match serde_json::from_slice(&body) {
-        Ok(frame) => frame,
-        Err(error) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "INVALID_FRAME",
-                &format!("the body is not a RAEP envelope: {error}"),
-            )
-        }
-    };
     // The session in the path is the addressed resource; a frame that names
     // another session is rejected, never merged into this one.
     let resource = if session_id == "new" {
@@ -182,6 +235,11 @@ where
             Json(json!({"type": kind, "payload": payload})),
         )
             .into_response(),
+        Ok(Outcome::EventPublished { kind }) => (
+            StatusCode::ACCEPTED,
+            Json(json!({"accepted": true, "event": kind, "job_id": frame.payload.get("job_id")})),
+        )
+            .into_response(),
         Ok(Outcome::InFlight) => error_response(
             StatusCode::CONFLICT,
             "SESSION_BUSY",
@@ -259,7 +317,8 @@ pub(crate) fn operation_response(outcome: raep_types::OperationResult, replayed:
             "CAPABILITY_REQUIRED" | "UNKNOWN_TYPE" => StatusCode::UNPROCESSABLE_ENTITY,
             "FORBIDDEN" => StatusCode::FORBIDDEN,
             "UNAUTHENTICATED" => StatusCode::UNAUTHORIZED,
-            "SESSION_BUSY" | "IDEMPOTENCY_CONFLICT" => StatusCode::CONFLICT,
+            "SESSION_BUSY" | "IDEMPOTENCY_CONFLICT" | "JOB_NOT_RUNNING" => StatusCode::CONFLICT,
+            "JOB_NOT_FOUND" => StatusCode::NOT_FOUND,
             "UNAVAILABLE" => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         },
@@ -286,10 +345,15 @@ pub(crate) fn operation_response(outcome: raep_types::OperationResult, replayed:
 
 pub(crate) fn operation_name(frame: &Envelope<Value>) -> &str {
     match &frame.kind {
-        FrameType::Standard(StandardFrameType::SessionAttach) if frame.session_id.is_empty() => {
-            "session.create"
+        FrameType::Standard(StandardFrameType::SessionAttach) => {
+            let mode = frame.payload.get("mode").and_then(Value::as_str);
+            match (frame.session_id.is_empty(), mode == Some("observer")) {
+                (true, false) => "session.create.controller",
+                (true, true) => "session.create.observer",
+                (false, false) => "session.attach.controller",
+                (false, true) => "session.attach.observer",
+            }
         }
-        FrameType::Standard(StandardFrameType::SessionAttach) => "session.attach",
         FrameType::Standard(StandardFrameType::SessionDetach) => "session.detach",
         FrameType::Standard(StandardFrameType::Ack) => "session.ack",
         FrameType::Standard(StandardFrameType::UserInput) => "execution.submit",
@@ -324,7 +388,7 @@ pub(crate) fn operation_authorization_resource(
     }
 }
 
-/// Builds the canonical, validated authorization scope used by both carriers.
+/// Builds the canonical RFC scope and resource check used by both carriers.
 pub(crate) fn operation_scope(operation: &str, resource: &str) -> Option<raep_domain::Scope> {
     if operation.is_empty()
         || operation.contains('@')
@@ -335,7 +399,36 @@ pub(crate) fn operation_scope(operation: &str, resource: &str) -> Option<raep_do
     {
         return None;
     }
-    raep_domain::Scope::new(format!("{operation}@{resource}")).ok()
+    let name = match operation {
+        "session.create.controller" | "session.attach.controller" => "session:control",
+        "session.create.observer" | "session.attach.observer" => "session:attach",
+        "session.detach" | "session.ack" | "session.observe" | "session.read" | "history.read"
+        | "job.read" | "job.list" | "session:attach" => "session:attach",
+        "session.manage" => "session:manage",
+        "session.share" => "session:share",
+        "session.export" => "session:export",
+        "session.import" => "session:import",
+        "session.fork" => "session:fork",
+        "session.rewind" => "session:rewind",
+        "execution.submit" | "execution.cancel" | "session.configure" | "job.cancel" => {
+            "session:control"
+        }
+        // Runtime-defined operations inherit the controller's session grant;
+        // descriptors remain metadata and do not create authority.
+        _ => "session:control",
+    };
+    raep_domain::Scope::for_resource(name, resource).ok()
+}
+
+/// Returns every RFC scope required for one operation. Creation through
+/// `SESSION_ATTACH` additionally requires `session:create` after the
+/// controller or observer scope selected by its requested mode.
+pub(crate) fn operation_scopes(operation: &str, resource: &str) -> Option<Vec<raep_domain::Scope>> {
+    let mut scopes = vec![operation_scope(operation, resource)?];
+    if operation.starts_with("session.create.") {
+        scopes.push(raep_domain::Scope::for_resource("session:create", resource).ok()?);
+    }
+    Some(scopes)
 }
 
 /// Applies canonical per-operation authorization for every carrier.
@@ -349,30 +442,37 @@ where
     A: raep_ports::Authorizer,
     U: raep_ports::Authenticator,
 {
-    let scope = operation_scope(operation, resource).ok_or_else(|| {
+    let scopes = operation_scopes(operation, resource).ok_or_else(|| {
         Box::new(error_response(
             StatusCode::BAD_REQUEST,
             "INVALID_FRAME",
             "invalid operation or resource scope",
         ))
     })?;
-    match state
-        .authorizer()
-        .authorize(&identity.subject(), &scope)
-        .await
-    {
-        Ok(raep_ports::Authorization::Allowed) => Ok(()),
-        Ok(raep_ports::Authorization::Denied { reason }) => Err(Box::new(error_response(
-            StatusCode::FORBIDDEN,
-            "FORBIDDEN",
-            &reason,
-        ))),
-        Err(_) => Err(Box::new(error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "UNAVAILABLE",
-            "the policy could not be evaluated",
-        ))),
+    for scope in scopes {
+        match state
+            .authorizer()
+            .authorize(&identity.subject(), &scope)
+            .await
+        {
+            Ok(raep_ports::Authorization::Allowed) => {}
+            Ok(raep_ports::Authorization::Denied { reason }) => {
+                return Err(Box::new(error_response(
+                    StatusCode::FORBIDDEN,
+                    "FORBIDDEN",
+                    &reason,
+                )));
+            }
+            Err(_) => {
+                return Err(Box::new(error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "UNAVAILABLE",
+                    "the policy could not be evaluated",
+                )));
+            }
+        }
     }
+    Ok(())
 }
 
 /// Looks a session up in the directory and releases the directory lock before
@@ -415,15 +515,18 @@ pub fn server_error_response(error: &ServerError) -> Response {
         ServerError::OperationInFlight => StatusCode::CONFLICT,
         ServerError::NotAccepting | ServerError::Journal(_) => StatusCode::SERVICE_UNAVAILABLE,
         ServerError::SessionNotFound => StatusCode::NOT_FOUND,
+        ServerError::SessionClosed => StatusCode::GONE,
+        ServerError::TurnNotFound => StatusCode::NOT_FOUND,
         ServerError::JobNotFound => StatusCode::NOT_FOUND,
+        ServerError::JobNotRunning => StatusCode::CONFLICT,
+        ServerError::JobOutputExpired => StatusCode::GONE,
         ServerError::SessionLimit { .. } => StatusCode::SERVICE_UNAVAILABLE,
         ServerError::CapabilityRequired(_) => StatusCode::PRECONDITION_FAILED,
         ServerError::OperationHandlerMissing => StatusCode::PRECONDITION_FAILED,
         ServerError::Forbidden(_) | ServerError::NotAuthorizedAttachment => StatusCode::FORBIDDEN,
         ServerError::Unauthenticated | ServerError::Expired => StatusCode::UNAUTHORIZED,
-        ServerError::OutcomeNotRetained | ServerError::Runtime(_) => {
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
+        ServerError::OutcomeNotRetained => StatusCode::GONE,
+        ServerError::Runtime(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     error_response(status, error.wire_code(), &error.to_string())
 }
@@ -443,4 +546,48 @@ pub fn identity_now() -> i64 {
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod authorization_scope_tests {
+    use super::{operation_authorization_resource, operation_name, operation_scopes};
+    use raep_types::{Envelope, FrameType, StandardFrameType};
+    use serde_json::json;
+
+    #[test]
+    fn attach_authority_uses_requested_mode_and_creation_requires_both_scopes() {
+        let mut attach = Envelope::new(
+            FrameType::Standard(StandardFrameType::SessionAttach),
+            json!({"agent_id":"demo", "mode":"controller"}),
+            1,
+        );
+        let resource = operation_authorization_resource(&attach, "new").unwrap();
+        assert_eq!(resource, "agent:demo");
+        let scopes = operation_scopes(operation_name(&attach), &resource).unwrap();
+        assert_eq!(scopes.len(), 2);
+        assert_eq!(scopes[0].as_str(), "session:control");
+        assert_eq!(scopes[1].as_str(), "session:create");
+
+        attach.payload["mode"] = json!("observer");
+        let scopes = operation_scopes(operation_name(&attach), &resource).unwrap();
+        assert_eq!(scopes[0].as_str(), "session:attach");
+        assert_eq!(scopes[1].as_str(), "session:create");
+    }
+
+    #[test]
+    fn existing_session_attach_uses_control_for_controller_only() {
+        let mut attach = Envelope::new(
+            FrameType::Standard(StandardFrameType::SessionAttach),
+            json!({"agent_id":"demo", "mode":"controller"}),
+            1,
+        );
+        attach.session_id = "session-1".to_owned();
+        let scopes = operation_scopes(operation_name(&attach), "session-1").unwrap();
+        assert_eq!(scopes.len(), 1);
+        assert_eq!(scopes[0].as_str(), "session:control");
+
+        attach.payload["mode"] = json!("observer");
+        let scopes = operation_scopes(operation_name(&attach), "session-1").unwrap();
+        assert_eq!(scopes[0].as_str(), "session:attach");
+    }
 }

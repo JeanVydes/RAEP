@@ -81,7 +81,6 @@ pub struct ApproverRouting {
 
 /// Server request for a controller or approval policy to decide a tool call.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ToolApprovalRequest {
     /// Unique server-generated approval identity.
     pub approval_id: String,
@@ -171,19 +170,31 @@ pub enum JobState {
     TimedOut,
 }
 
-/// Result of a detached job.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct JobResult {
+/// Terminal event payload returned after a detached job finishes.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct JobFinished {
     /// Final job state.
     pub status: JobState,
     /// Process exit code, when one exists.
     pub exit_code: Option<i32>,
+    /// Signal that ended the process, when applicable.
+    pub signal: Option<String>,
     /// Safe human-readable summary.
     pub summary: String,
+    /// Bounded tail of combined retained stdout and stderr.
+    pub output_snapshot: String,
     /// Whether retained output was truncated.
     pub output_truncated: bool,
     /// Total output bytes produced.
     pub output_bytes_total: u64,
+    /// Duration from job start to termination in milliseconds.
+    pub duration_ms: u64,
+    /// Whether the host started a follow-up turn.
+    pub triggered_new_turn: bool,
+    /// Follow-up turn identity, if one was started.
+    pub new_turn_id: Option<String>,
+    /// Active turn that received the result, if any.
+    pub injected_into_turn_id: Option<String>,
 }
 
 /// A bounded chunk of job output.

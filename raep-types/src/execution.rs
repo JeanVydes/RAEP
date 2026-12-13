@@ -225,7 +225,6 @@ pub enum OutputChannel {
 
 /// Wire payload for one sequenced `EXECUTION_OBSERVATION` event.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ExecutionObservationPayload {
     /// Runtime execution identity.
     pub execution_id: String,

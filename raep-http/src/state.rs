@@ -135,6 +135,24 @@ impl<A, U> SharedState<A, U> {
             .map(Identity::from_authentication)
             .map_err(CredentialError::Adapter)
     }
+
+    /// Refreshes a bearer credential and returns its verified identity.
+    ///
+    /// The token is passed directly to the configured authenticator and is
+    /// never retained by shared carrier state.
+    pub async fn refresh_credential(
+        &self,
+        credential: &str,
+    ) -> Result<Identity, CredentialError<U::Error>>
+    where
+        U: raep_ports::Authenticator,
+    {
+        self.authenticator
+            .refresh(credential)
+            .await
+            .map(Identity::from_authentication)
+            .map_err(CredentialError::Adapter)
+    }
 }
 
 /// Session-scoped synchronization handles.

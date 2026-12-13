@@ -19,7 +19,7 @@ use raep_ports::{
 };
 use raep_types::{ExecutionLifecycle, ExecutionOutcome, UserInput};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use thiserror::Error;
 
@@ -32,9 +32,18 @@ pub enum ReferenceFailure {
     /// A session creation key was reused with different semantics.
     #[error("session creation key was reused for another agent")]
     CreationConflict,
+    /// A session close key was reused with different semantics.
+    #[error("session close key was reused for different close parameters")]
+    CloseConflict,
     /// An execution key was reused with different request semantics.
     #[error("execution key was reused for another request")]
     ExecutionConflict,
+    /// A requested job does not exist.
+    #[error("the job was not found")]
+    JobNotFound,
+    /// A requested job has already reached a terminal state.
+    #[error("the job is not running")]
+    JobNotRunning,
     /// A domain invariant rejected the value.
     #[error(transparent)]
     Domain(#[from] DomainError),
@@ -70,6 +79,7 @@ pub struct ReferenceRuntime {
 struct ReferenceState {
     sessions: BTreeMap<String, Vec<raep_types::PageItem>>,
     session_creations: BTreeMap<String, (String, String, EntityId)>,
+    session_closures: BTreeMap<(String, String), (String, bool)>,
     executions: BTreeMap<String, Vec<ScriptedStep>>,
     idempotent_submissions: BTreeMap<String, (String, ExecutionId)>,
     configuration: BTreeMap<String, Value>,
@@ -77,6 +87,8 @@ struct ReferenceState {
     deferred_configuration: BTreeMap<String, Value>,
     views: BTreeMap<String, (u64, raep_types::View)>,
     jobs: BTreeMap<(String, String), (raep_types::JobState, Vec<raep_types::OutputChunk>)>,
+    expired_job_output: BTreeSet<(String, String)>,
+    job_cancellations: BTreeMap<(String, String, String), (String, raep_types::JobFinished)>,
     next: u64,
 }
 
@@ -217,10 +229,26 @@ impl SessionAccess for ReferenceRuntime {
     fn close<'a>(
         &'a self,
         session: &'a EntityId,
-        _purge: bool,
+        purge: bool,
+        key: &'a raep_core::OperationKey,
+        fingerprint: &'a raep_core::Fingerprint,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
         Box::pin(async move {
-            self.lock_state().sessions.remove(session.as_str());
+            let mut state = self.lock_state();
+            let record_key = (session.as_str().to_owned(), key.to_string());
+            if let Some((existing_fingerprint, existing_purge)) =
+                state.session_closures.get(&record_key)
+            {
+                return if existing_fingerprint == fingerprint.as_str() && *existing_purge == purge {
+                    Ok(())
+                } else {
+                    Err(ReferenceFailure::CloseConflict)
+                };
+            }
+            state.sessions.remove(session.as_str());
+            state
+                .session_closures
+                .insert(record_key, (fingerprint.as_str().to_owned(), purge));
             Ok(())
         })
     }
@@ -558,8 +586,16 @@ impl ReferenceRuntime {
         if state.jobs.contains_key(&key) {
             return Err(ReferenceFailure::Exhausted);
         }
-        state.jobs.insert(key, (job_state, output));
+        state.jobs.insert(key.clone(), (job_state, output));
+        state.expired_job_output.remove(&key);
         Ok(())
+    }
+
+    /// Marks retained output as expired for one job.
+    pub fn expire_job_output(&mut self, resource: &str, job_id: &str) {
+        self.lock_state()
+            .expired_job_output
+            .insert((resource.to_owned(), job_id.to_owned()));
     }
 
     /// Publishes a view for a resource at a revision.
@@ -586,6 +622,18 @@ impl ReferenceRuntime {
 impl raep_ports::JobControl for ReferenceRuntime {
     type Error = ReferenceFailure;
 
+    fn classify_error(error: &Self::Error) -> raep_ports::JobControlFailure {
+        match error {
+            ReferenceFailure::JobNotFound => raep_ports::JobControlFailure::NotFound,
+            ReferenceFailure::JobNotRunning => raep_ports::JobControlFailure::NotRunning,
+            _ => match error.recovery() {
+                raep_ports::Recovery::Retry => raep_ports::JobControlFailure::Retryable,
+                raep_ports::Recovery::Reconcile => raep_ports::JobControlFailure::Reconcile,
+                raep_ports::Recovery::DoNotRetry => raep_ports::JobControlFailure::Rejected,
+            },
+        }
+    }
+
     fn state<'a>(
         &'a self,
         resource: &'a EntityId,
@@ -606,20 +654,28 @@ impl raep_ports::JobControl for ReferenceRuntime {
         job: &'a EntityId,
         from_index: u64,
         limit: usize,
-    ) -> BoxFuture<'a, Result<Vec<raep_types::OutputChunk>, Self::Error>> {
+    ) -> BoxFuture<'a, Result<raep_ports::JobOutput, Self::Error>> {
         Box::pin(async move {
             let state = self.lock_state();
+            if state
+                .expired_job_output
+                .contains(&(resource.as_str().to_owned(), job.as_str().to_owned()))
+            {
+                return Ok(raep_ports::JobOutput::Expired);
+            }
             let chunks = state
                 .jobs
                 .get(&(resource.as_str().to_owned(), job.as_str().to_owned()))
                 .map(|(_, chunks)| chunks.as_slice())
                 .unwrap_or_default();
-            Ok(chunks
-                .iter()
-                .filter(|chunk| chunk.index >= from_index)
-                .take(limit)
-                .cloned()
-                .collect())
+            Ok(raep_ports::JobOutput::Available(
+                chunks
+                    .iter()
+                    .filter(|chunk| chunk.index >= from_index)
+                    .take(limit)
+                    .cloned()
+                    .collect(),
+            ))
         })
     }
 
@@ -627,20 +683,77 @@ impl raep_ports::JobControl for ReferenceRuntime {
         &'a self,
         resource: &'a EntityId,
         job: &'a EntityId,
-    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        _reason: Option<&'a str>,
+        _grace_millis: u64,
+        key: &'a raep_core::OperationKey,
+        fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<raep_types::JobFinished, Self::Error>> {
         Box::pin(async move {
-            match self
-                .lock_state()
+            let mut state = self.lock_state();
+            let cancellation_key = (
+                resource.as_str().to_owned(),
+                job.as_str().to_owned(),
+                key.to_string(),
+            );
+            if let Some((old_fingerprint, result)) = state.job_cancellations.get(&cancellation_key)
+            {
+                return if old_fingerprint == fingerprint.as_str() {
+                    Ok(result.clone())
+                } else {
+                    Err(ReferenceFailure::Exhausted)
+                };
+            }
+            let Some((current, chunks)) = state
+                .jobs
+                .get(&(resource.as_str().to_owned(), job.as_str().to_owned()))
+                .cloned()
+            else {
+                return Err(ReferenceFailure::JobNotFound);
+            };
+            if current != raep_types::JobState::Running {
+                return Err(ReferenceFailure::JobNotRunning);
+            }
+            let output = chunks
+                .iter()
+                .map(|chunk| chunk.data.as_str())
+                .collect::<Vec<_>>()
+                .join("");
+            let output_bytes_total = chunks.iter().fold(0_u64, |total, chunk| {
+                total.saturating_add(u64::try_from(chunk.data.len()).unwrap_or(u64::MAX))
+            });
+            let output_snapshot = if output.len() > 16 * 1024 {
+                let mut start = output.len() - 16 * 1024;
+                while !output.is_char_boundary(start) {
+                    start += 1;
+                }
+                output[start..].to_owned()
+            } else {
+                output
+            };
+            let result = raep_types::JobFinished {
+                status: raep_types::JobState::Killed,
+                exit_code: None,
+                signal: Some("SIGTERM".to_owned()),
+                summary: "job cancelled".to_owned(),
+                output_snapshot,
+                output_truncated: output_bytes_total > 16 * 1024,
+                output_bytes_total,
+                duration_ms: 0,
+                triggered_new_turn: false,
+                new_turn_id: None,
+                injected_into_turn_id: None,
+            };
+            if let Some((status, _)) = state
                 .jobs
                 .get_mut(&(resource.as_str().to_owned(), job.as_str().to_owned()))
             {
-                Some((state, _)) if *state == raep_types::JobState::Running => {
-                    *state = raep_types::JobState::Killed;
-                    Ok(())
-                }
-                Some(_) => Err(ReferenceFailure::Exhausted),
-                None => Err(ReferenceFailure::Exhausted),
+                *status = raep_types::JobState::Killed;
             }
+            state.job_cancellations.insert(
+                cancellation_key,
+                (fingerprint.as_str().to_owned(), result.clone()),
+            );
+            Ok(result)
         })
     }
 

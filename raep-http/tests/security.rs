@@ -70,7 +70,7 @@ fn a_missing_or_malformed_credential_is_rejected() {
 fn a_forged_client_identity_is_not_a_principal() {
     // The frame claims to be alice; the credential says mallory.
     let mut policy = StaticAuthorizer::new();
-    policy.grant("alice", "command", "session-1");
+    policy.grant("alice", "session:control", "session-1");
     let claimed = identity("alice").subject();
     // The server derives identity from the credential, never from the frame.
     let credential = Identity::from_authentication(
@@ -85,7 +85,7 @@ fn a_forged_client_identity_is_not_a_principal() {
         block_on(raep_ports::Authorizer::authorize(
             &policy,
             &claimed,
-            &raep_domain::Scope::new("command@session-1").unwrap()
+            &raep_domain::Scope::for_resource("session:control", "session-1").unwrap()
         )),
         Ok(raep_ports::Authorization::Allowed)
     );
@@ -93,7 +93,7 @@ fn a_forged_client_identity_is_not_a_principal() {
         block_on(raep_ports::Authorizer::authorize(
             &policy,
             &credential,
-            &raep_domain::Scope::new("command@session-1").unwrap()
+            &raep_domain::Scope::for_resource("session:control", "session-1").unwrap()
         )),
         Ok(raep_ports::Authorization::Denied { .. })
     ));
@@ -116,13 +116,13 @@ fn an_expired_credential_is_refused_before_authorization() {
 #[test]
 fn unauthorized_attachment_and_history_are_denied() {
     let mut policy = StaticAuthorizer::new();
-    policy.grant("alice", "observe", "session-1");
+    policy.grant("alice", "session:attach", "session-1");
     let alice = identity("alice").subject();
     assert_eq!(
         block_on(raep_ports::Authorizer::authorize(
             &policy,
             &alice,
-            &raep_domain::Scope::new("observe@session-1").unwrap()
+            &raep_domain::Scope::for_resource("session:attach", "session-1").unwrap()
         )),
         Ok(raep_ports::Authorization::Allowed)
     );
@@ -130,7 +130,7 @@ fn unauthorized_attachment_and_history_are_denied() {
         block_on(raep_ports::Authorizer::authorize(
             &policy,
             &alice,
-            &raep_domain::Scope::new("observe@session-2").unwrap()
+            &raep_domain::Scope::for_resource("session:attach", "session-2").unwrap()
         )),
         Ok(raep_ports::Authorization::Denied { .. })
     ));
@@ -138,7 +138,7 @@ fn unauthorized_attachment_and_history_are_denied() {
         block_on(raep_ports::Authorizer::authorize(
             &policy,
             &alice,
-            &raep_domain::Scope::new("control@session-1").unwrap()
+            &raep_domain::Scope::for_resource("session:control", "session-1").unwrap()
         )),
         Ok(raep_ports::Authorization::Denied { .. })
     ));
@@ -149,13 +149,13 @@ fn a_relationship_is_not_a_grant() {
     // A parent-child relationship does not by itself authorize the parent's
     // client to control the child.
     let mut policy = StaticAuthorizer::new();
-    policy.grant("parent-user", "observe", "parent-session");
+    policy.grant("parent-user", "session:attach", "parent-session");
     let user = identity("parent-user").subject();
     assert!(matches!(
         block_on(raep_ports::Authorizer::authorize(
             &policy,
             &user,
-            &raep_domain::Scope::new("control@child-session").unwrap()
+            &raep_domain::Scope::for_resource("session:control", "child-session").unwrap()
         )),
         Ok(raep_ports::Authorization::Denied { .. })
     ));
@@ -169,7 +169,7 @@ fn a_foreign_resource_answers_not_found_not_forbidden() {
     let decision = block_on(raep_ports::Authorizer::authorize(
         &policy,
         &identity("anyone").subject(),
-        &raep_domain::Scope::new("observe@other-tenants-session").unwrap(),
+        &raep_domain::Scope::for_resource("session:attach", "other-tenants-session").unwrap(),
     ))
     .unwrap();
     assert!(matches!(decision, raep_ports::Authorization::Denied { .. }));

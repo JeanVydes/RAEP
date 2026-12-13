@@ -19,6 +19,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tower::ServiceExt;
 
 #[derive(Clone)]
@@ -42,6 +43,202 @@ impl raep_ports::Authenticator for Auth {
     ) -> BoxFuture<'a, Result<raep_ports::Authentication, Self::Error>> {
         self.authenticate(credential)
     }
+}
+
+#[derive(Clone)]
+struct RefreshAuth;
+
+impl raep_ports::Authenticator for RefreshAuth {
+    type Error = AuthError;
+
+    fn authenticate<'a>(
+        &'a self,
+        _credential: &'a str,
+    ) -> BoxFuture<'a, Result<raep_ports::Authentication, Self::Error>> {
+        Box::pin(async { Err(AuthError::Invalid) })
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        credential: &'a str,
+    ) -> BoxFuture<'a, Result<raep_ports::Authentication, Self::Error>> {
+        Box::pin(async move {
+            if credential != "replacement-token" {
+                return Err(AuthError::Invalid);
+            }
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system time follows the epoch")
+                .as_millis() as i64;
+            Ok(raep_ports::Authentication {
+                principal: Principal::new("alice", None, json!({})),
+                expires_at_millis: Some(now + 120_000),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn sse_command_endpoint_refreshes_credentials_without_echoing_the_token() {
+    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
+    let app = router::router(
+        router::shared_state(server, StaticAuthorizer::default(), RefreshAuth, 8).unwrap(),
+    );
+    let mut request_frame = Envelope::new(
+        FrameType::Standard(StandardFrameType::AuthRefresh),
+        json!({"token":"replacement-token"}),
+        1,
+    );
+    request_frame.id = FrameId::new("refresh-1").unwrap();
+    let response = app
+        .oneshot(
+            Request::post("/raep/v1/sessions/session-1/commands")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&request_frame).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 100_000).await.unwrap();
+    let answer: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(answer["type"], "AUTH_REFRESHED");
+    assert_eq!(answer["ref"], "refresh-1");
+    assert!(answer["payload"]["expires_at"].as_i64().is_some());
+    assert!(!String::from_utf8_lossy(&body).contains("replacement-token"));
+}
+
+#[derive(Clone)]
+struct WebSocketRefreshAuth;
+
+impl raep_ports::Authenticator for WebSocketRefreshAuth {
+    type Error = AuthError;
+
+    fn authenticate<'a>(
+        &'a self,
+        credential: &'a str,
+    ) -> BoxFuture<'a, Result<raep_ports::Authentication, Self::Error>> {
+        Box::pin(async move {
+            if credential != "old-token" {
+                return Err(AuthError::Invalid);
+            }
+            Ok(raep_ports::Authentication {
+                principal: Principal::new("alice", None, json!({})),
+                expires_at_millis: Some(auth_test_now() + 30_000),
+            })
+        })
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        credential: &'a str,
+    ) -> BoxFuture<'a, Result<raep_ports::Authentication, Self::Error>> {
+        Box::pin(async move {
+            if credential != "replacement-token" {
+                return Err(AuthError::Invalid);
+            }
+            Ok(raep_ports::Authentication {
+                principal: Principal::new("alice", None, json!({})),
+                expires_at_millis: Some(auth_test_now() + 120_000),
+            })
+        })
+    }
+}
+
+fn auth_test_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time follows the epoch")
+        .as_millis() as i64
+}
+
+#[tokio::test]
+async fn websocket_announces_expiry_and_refreshes_with_a_correlated_response() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{client::IntoClientRequest, http::HeaderValue, Message},
+    };
+
+    let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
+    let app = router::router(
+        router::shared_state(server, StaticAuthorizer::default(), WebSocketRefreshAuth, 8).unwrap(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let mut request = format!("ws://{address}/raep/v1/ws")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "authorization",
+        HeaderValue::from_static("Bearer old-token"),
+    );
+    request.headers_mut().insert(
+        "sec-websocket-protocol",
+        HeaderValue::from_static("raep.v1"),
+    );
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    let hello: Value = match socket.next().await.unwrap().unwrap() {
+        Message::Text(text) => serde_json::from_str(&text).unwrap(),
+        other => panic!("expected HELLO text frame, got {other:?}"),
+    };
+    assert_eq!(hello["type"], "HELLO");
+    let expiring: Value = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match socket.next().await.unwrap().unwrap() {
+                Message::Text(text) => {
+                    let frame: Value = serde_json::from_str(&text).unwrap();
+                    if frame["type"] == "AUTH_EXPIRING" {
+                        break frame;
+                    }
+                }
+                other => panic!("expected AUTH_EXPIRING text frame, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(expiring["payload"]["refresh_before"].as_i64().is_some());
+
+    let mut refresh = Envelope::new(
+        FrameType::Standard(StandardFrameType::AuthRefresh),
+        json!({"token":"replacement-token"}),
+        auth_test_now(),
+    );
+    refresh.id = FrameId::new("ws-refresh-1").unwrap();
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&refresh).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+    let answer: Value = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match socket.next().await.unwrap().unwrap() {
+                Message::Text(text) => {
+                    let frame: Value = serde_json::from_str(&text).unwrap();
+                    if frame["type"] == "AUTH_REFRESHED" {
+                        break frame;
+                    }
+                }
+                other => panic!("expected AUTH_REFRESHED text frame, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(answer["ref"], "ws-refresh-1");
+    assert!(
+        answer["payload"]["expires_at"].as_i64().unwrap()
+            > expiring["payload"]["expires_at"].as_i64().unwrap()
+    );
+    assert!(!answer.to_string().contains("replacement-token"));
+    let _ = socket.close(None).await;
+    server_task.abort();
 }
 
 struct Runtime {
@@ -109,9 +306,9 @@ fn app(
     let steer_calls = Arc::new(AtomicUsize::new(0));
     let subject = Principal::new("alice", None, json!({})).subject_key();
     let mut policy = StaticAuthorizer::new();
-    policy.grant(subject.clone(), "session.attach", "session-1");
-    policy.grant(subject.clone(), "execution.submit", "session-1");
-    policy.grant(subject, "execution.submit", "unknown-session");
+    policy.grant(subject.clone(), "session:attach", "session-1");
+    policy.grant(subject.clone(), "session:control", "session-1");
+    policy.grant(subject, "session:control", "unknown-session");
     let runtime = RuntimeCapabilities::<Absent, Runtime, Absent, Absent, Absent, Absent>::shared(
         None,
         Some(Runtime {
@@ -137,8 +334,8 @@ fn steering_uses_the_active_execution_and_is_idempotent() {
     let steer_calls = Arc::new(AtomicUsize::new(0));
     let subject = Principal::new("alice", None, json!({})).subject_key();
     let mut policy = StaticAuthorizer::new();
-    policy.grant(subject.clone(), "session.attach", "session-1");
-    policy.grant(subject, "execution.submit", "session-1");
+    policy.grant(subject.clone(), "session:attach", "session-1");
+    policy.grant(subject, "session:control", "session-1");
     let runtime = RuntimeCapabilities::<Absent, Runtime, Absent, Absent, Absent, Absent>::shared(
         None,
         Some(Runtime {
@@ -384,7 +581,7 @@ impl raep_ports::HistoryAccess for FixedHistory {
 fn paginated_history_uses_the_installed_runtime_port() {
     let subject = Principal::new("alice", None, json!({})).subject_key();
     let mut policy = StaticAuthorizer::new();
-    policy.grant(subject, "history.read", "session-1");
+    policy.grant(subject, "session:attach", "session-1");
     let runtime =
         RuntimeCapabilities::<Absent, Absent, Absent, FixedHistory, Absent, Absent>::shared(
             None,
@@ -474,10 +671,10 @@ fn discoverable_operation_has_a_real_handler_and_replays_its_result() {
     let calls = Arc::new(AtomicUsize::new(0));
     let subject = Principal::new("alice", None, json!({})).subject_key();
     let mut policy = StaticAuthorizer::new();
-    policy.grant(subject, "session.attach", "session-1");
+    policy.grant(subject, "session:attach", "session-1");
     policy.grant(
         Principal::new("alice", None, json!({})).subject_key(),
-        "acme.echo",
+        "session:control",
         "session-1",
     );
     let runtime = RuntimeCapabilities::<Absent, Absent, Absent, Absent, Absent, Absent>::default();

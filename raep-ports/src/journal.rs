@@ -158,6 +158,13 @@ pub struct OperationReservation {
     pub retention_millis: i64,
     /// Recovery data for a user input, absent for other operations.
     pub intent: OperationIntent,
+    /// Whether an exact retry may reclaim an indeterminate record because the
+    /// caller will repeat an external operation under the same stable key.
+    ///
+    /// Implementations must transition the matching indeterminate record back
+    /// to in-flight atomically with the supplied fencing token. The caller
+    /// sets this only for runtime ports that promise cross-restart idempotency.
+    pub retry_with_stable_key: bool,
 }
 
 /// Typed recovery information associated with an admitted operation.
@@ -283,7 +290,10 @@ pub enum DurableStorageError {
 ///   must never be evicted to make room.
 /// - `recover` marks unfinished operations indeterminate under the supplied
 ///   fence; pending submissions remain available for stable-key runtime
-///   reconciliation until a terminal outcome is committed.
+///   reconciliation until a terminal outcome is committed. An exact retry
+///   may reclaim an indeterminate operation only when the reservation marks
+///   `retry_with_stable_key` and the runtime port guarantees the same stable
+///   identity and fingerprint.
 /// - Every mutation validates the supplied fencing token in the same atomic
 ///   operation as its state change.
 pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {

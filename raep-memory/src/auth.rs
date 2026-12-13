@@ -26,10 +26,14 @@ impl Authorizer for MemoryAuthorizer {
         principal: &'a str,
         scope: &'a Scope,
     ) -> raep_ports::BoxFuture<'a, Result<Authorization, Self::Error>> {
-        let allowed = self
-            .grants
-            .get(principal)
-            .is_some_and(|scopes| scopes.iter().any(|granted| granted == scope));
+        let allowed = self.grants.get(principal).is_some_and(|scopes| {
+            scopes.iter().any(|granted| {
+                granted.as_str() == scope.as_str()
+                    && granted
+                        .resource()
+                        .is_none_or(|resource| Some(resource) == scope.resource())
+            })
+        });
         Box::pin(async move {
             Ok(if allowed {
                 Authorization::Allowed

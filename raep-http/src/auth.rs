@@ -131,7 +131,7 @@ impl StaticAuthorizer {
         Self::default()
     }
 
-    /// Grants one operation on one resource to one principal.
+    /// Grants one named scope on one resource to one principal.
     pub fn grant(
         &mut self,
         principal: impl Into<String>,
@@ -155,18 +155,14 @@ impl raep_ports::Authorizer for StaticAuthorizer {
         principal: &'a str,
         scope: &'a raep_domain::Scope,
     ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authorization, Self::Error>> {
-        // The carrier encodes the resource into the scope text as
-        // `<operation>@<resource>`; an exact grant must match both.
-        let (operation, resource) = scope
-            .as_str()
-            .split_once('@')
-            .unwrap_or((scope.as_str(), ""));
+        let required_scope = scope.as_str();
+        let resource = scope.resource().unwrap_or("");
         let allowed = self
             .grants
             .iter()
             .any(|(granted_principal, granted, granted_resource)| {
                 matches(granted_principal, principal)
-                    && matches(granted, operation)
+                    && matches(granted, required_scope)
                     && matches(granted_resource, resource)
             });
         Box::pin(async move {

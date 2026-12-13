@@ -5,11 +5,11 @@
 //! reference runtime and the public dispatch entry.
 
 use raep_conformance::reference_runtime::ReferenceRuntime;
-use raep_ports::{BoxFuture, ExecutionId, HistoryAccess};
+use raep_ports::{BoxFuture, ExecutionId, HistoryAccess, SessionAccess};
 use raep_server::attachments::AttachmentId;
 use raep_server::dispatch::{Authenticated, Outcome, Request, Runtime};
 use raep_server::runtime::{Absent, RuntimeCapabilities};
-use raep_server::{ProtocolServer, ServerConfig};
+use raep_server::{CarrierProtocolServer, ProtocolServer, ServerConfig};
 use raep_types::{AttachMode, Envelope, FrameType, StandardFrameType, UserInput};
 use serde_json::json;
 use std::sync::{
@@ -795,20 +795,52 @@ fn job_listing_is_bounded_and_honours_its_filter() {
     );
     let job_two = raep_domain::EntityId::new("job-2").unwrap();
     assert_eq!(
-        block_on(runtime.output(&resource, &job_two, 0, 1))
-            .unwrap()
-            .len(),
-        1
+        block_on(runtime.output(&resource, &job_two, 0, 1)).unwrap(),
+        raep_ports::JobOutput::Available(vec![OutputChunk {
+            stream: "stdout".to_owned(),
+            index: 0,
+            data: "one".to_owned(),
+        }])
     );
 
     // Cancellation is a real transition, and cancelling a finished job is a
     // conflict, not a silent success.
-    block_on(runtime.cancel(&resource, &job_one)).unwrap();
+    let cancel_key = raep_core::OperationKey::new("alice", "session-1", "cancel-1").unwrap();
+    let cancel_fingerprint = raep_core::Fingerprint::new("cancel-fp-1").unwrap();
+    let cancelled = block_on(runtime.cancel(
+        &resource,
+        &job_one,
+        Some("test cancellation"),
+        5_000,
+        &cancel_key,
+        &cancel_fingerprint,
+    ))
+    .unwrap();
+    let retried = block_on(runtime.cancel(
+        &resource,
+        &job_one,
+        Some("test cancellation"),
+        5_000,
+        &cancel_key,
+        &cancel_fingerprint,
+    ))
+    .unwrap();
+    assert_eq!(retried, cancelled);
+    assert_eq!(cancelled.status, JobState::Killed);
     assert_eq!(
         block_on(runtime.state(&resource, &job_one)).unwrap(),
         Some(JobState::Killed)
     );
-    assert!(block_on(runtime.cancel(&resource, &job_two)).is_err());
+    let completed_job_key = raep_core::OperationKey::new("alice", "session-1", "cancel-2").unwrap();
+    assert!(block_on(runtime.cancel(
+        &resource,
+        &job_two,
+        None,
+        5_000,
+        &completed_job_key,
+        &raep_core::Fingerprint::new("cancel-fp-2").unwrap(),
+    ))
+    .is_err());
     let other_resource = raep_domain::EntityId::new("session-2").unwrap();
     assert_eq!(
         block_on(runtime.state(&other_resource, &job_one)).unwrap(),
@@ -821,7 +853,7 @@ async fn job_read_operations_are_session_scoped_and_use_standard_response_frames
     use raep_server::CarrierProtocolServer;
     use raep_types::{JobState, OutputChunk};
 
-    let jobs = ReferenceRuntime::new();
+    let mut jobs = ReferenceRuntime::new();
     jobs.clone()
         .record_job(
             "session-1",
@@ -841,7 +873,9 @@ async fn job_read_operations_are_session_scoped_and_use_standard_response_frames
         Absent,
         Absent,
         ReferenceRuntime,
-    >::shared(None, None, None, None, None, Some(jobs), None);
+    >::shared(None, None, None, None, None, Some(jobs.clone()), None)
+    .with_jobs_support()
+    .unwrap();
     let server = ProtocolServer::with_runtime(ServerConfig::default(), capabilities).unwrap();
     let caller = caller();
     let attachment = AttachmentId::new("job-attach").unwrap();
@@ -916,5 +950,283 @@ async fn job_read_operations_are_session_scoped_and_use_standard_response_frames
             kind: StandardFrameType::JobListResult,
             ref payload,
         } if payload["jobs"].as_array().is_some_and(|jobs| jobs.len() == 1)
+    ));
+
+    jobs.expire_job_output("session-1", "job-1");
+    let mut expired_get = frame(StandardFrameType::JobGet, "session-1", "job-output-expired");
+    expired_get.payload = json!({"job_id":"job-1", "from_index":0});
+    let expired = server
+        .dispatch(
+            &mut handle,
+            Request {
+                frame: &expired_get,
+                caller: &caller,
+                attachment: Some(&attachment),
+                attachment_generation: Some(generation),
+                mode: Some(AttachMode::Observer),
+                now_millis: 4,
+            },
+            None,
+        )
+        .await;
+    assert!(matches!(
+        expired,
+        Err(raep_server::ServerError::JobOutputExpired)
+    ));
+}
+
+#[tokio::test]
+async fn cancel_job_is_idempotent_and_publishes_a_correlated_terminal_event() {
+    use raep_server::CarrierProtocolServer;
+    use raep_types::{FrameType, JobState};
+
+    let jobs = ReferenceRuntime::new();
+    jobs.clone()
+        .record_job("session-1", "job-1", JobState::Running, Vec::new())
+        .unwrap();
+    let capabilities = RuntimeCapabilities::<
+        Absent,
+        Absent,
+        Absent,
+        Absent,
+        Absent,
+        ReferenceRuntime,
+    >::shared(None, None, None, None, None, Some(jobs), None)
+    .with_jobs_support()
+    .unwrap();
+    let server = ProtocolServer::with_runtime(ServerConfig::default(), capabilities).unwrap();
+    assert!(server
+        .capabilities()
+        .iter()
+        .any(|capability| capability == "jobs"));
+    let caller = caller();
+    let attachment = AttachmentId::new("job-controller").unwrap();
+    let mut handle = server.session("session-1").unwrap();
+    let mut attach = frame(
+        StandardFrameType::SessionAttach,
+        "session-1",
+        "job-controller",
+    );
+    attach.payload = json!({"agent_id":"demo", "mode":"controller"});
+    let attached = server
+        .dispatch(
+            &mut handle,
+            Request {
+                frame: &attach,
+                caller: &caller,
+                attachment: Some(&attachment),
+                attachment_generation: None,
+                mode: Some(AttachMode::Controller),
+                now_millis: 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let generation = match attached {
+        Outcome::Attached { generation, .. } => generation,
+        other => panic!("unexpected attachment outcome: {other:?}"),
+    };
+    let mut cancel = frame(StandardFrameType::CancelJob, "session-1", "cancel-job-1");
+    cancel.payload = json!({"job_id":"job-1", "reason":"test", "grace_ms":0});
+    let published = server
+        .dispatch(
+            &mut handle,
+            Request {
+                frame: &cancel,
+                caller: &caller,
+                attachment: Some(&attachment),
+                attachment_generation: Some(generation),
+                mode: Some(AttachMode::Controller),
+                now_millis: 2,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        published,
+        Outcome::EventPublished {
+            kind: StandardFrameType::JobFinished,
+        }
+    );
+    let event = handle
+        .events_after(0, 10, 1024 * 1024)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(
+        event.kind,
+        FrameType::Standard(StandardFrameType::JobFinished)
+    );
+    assert_eq!(event.reference, Some(cancel.id.clone()));
+    assert_eq!(event.job_id.as_ref().map(|job| job.as_str()), Some("job-1"));
+    assert_eq!(event.payload["status"], "KILLED");
+
+    let replayed = server
+        .dispatch(
+            &mut handle,
+            Request {
+                frame: &cancel,
+                caller: &caller,
+                attachment: Some(&attachment),
+                attachment_generation: Some(generation),
+                mode: Some(AttachMode::Controller),
+                now_millis: 3,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        replayed,
+        Outcome::Replayed {
+            outcome: Some(raep_types::OperationResult::JobCancellation { .. })
+        }
+    ));
+}
+
+#[tokio::test]
+async fn an_installed_job_port_is_not_advertised_or_invocable_without_the_profile_claim() {
+    use raep_server::CarrierProtocolServer;
+
+    let capabilities =
+        RuntimeCapabilities::<Absent, Absent, Absent, Absent, Absent, ReferenceRuntime>::shared(
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(ReferenceRuntime::new()),
+            None,
+        );
+    let mut config = ServerConfig::default();
+    config.capabilities.push("jobs".to_owned());
+    let server = ProtocolServer::with_runtime(config, capabilities).unwrap();
+    assert!(!server
+        .capabilities()
+        .iter()
+        .any(|capability| capability == "jobs"));
+
+    let caller = caller();
+    let mut handle = server.session("session-1").unwrap();
+    let mut list = frame(StandardFrameType::JobList, "session-1", "jobs-unclaimed");
+    list.payload = json!({"limit":10});
+    let result = server
+        .dispatch(
+            &mut handle,
+            Request {
+                frame: &list,
+                caller: &caller,
+                attachment: None,
+                attachment_generation: None,
+                mode: None,
+                now_millis: 1,
+            },
+            None,
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(raep_server::ServerError::CapabilityRequired(capability)) if capability == "jobs"
+    ));
+}
+
+#[tokio::test]
+async fn session_close_uses_the_host_port_and_publishes_a_replayable_terminal_event() {
+    let host = ReferenceRuntime::new();
+    host.create("demo", "close-test-create", "close-test-session-v1")
+        .await
+        .unwrap();
+    let capabilities = RuntimeCapabilities::<
+        ReferenceRuntime,
+        Absent,
+        Absent,
+        Absent,
+        Absent,
+        Absent,
+    >::shared(Some(host.clone()), None, None, None, None, None, None);
+    let server = ProtocolServer::with_runtime(ServerConfig::default(), capabilities).unwrap();
+    let caller = caller();
+    let mut handle = server.session("session-1").unwrap();
+    let attach_id = controller_attachment();
+    let attach = frame(StandardFrameType::SessionAttach, "session-1", "attach-1");
+    let attached = server
+        .dispatch(
+            &mut handle,
+            Request {
+                frame: &attach,
+                caller: &caller,
+                attachment: Some(&attach_id),
+                attachment_generation: None,
+                mode: Some(AttachMode::Controller),
+                now_millis: 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let generation = match attached {
+        Outcome::Attached { generation, .. } => generation,
+        other => panic!("unexpected attach result: {other:?}"),
+    };
+
+    let mut close = frame(StandardFrameType::SessionClose, "session-1", "close-1");
+    close.payload = json!({"reason":"client", "purge":true});
+    let request = || Request {
+        frame: &close,
+        caller: &caller,
+        attachment: Some(&attach_id),
+        attachment_generation: Some(generation),
+        mode: Some(AttachMode::Controller),
+        now_millis: 2,
+    };
+    let closed = server.dispatch(&mut handle, request(), None).await.unwrap();
+    assert!(matches!(
+        closed,
+        Outcome::EventPublished {
+            kind: StandardFrameType::SessionClosed
+        }
+    ));
+    let events = handle.events_after(0, 8, 32 * 1024).unwrap();
+    assert!(events.iter().any(|event| {
+        event.kind == FrameType::Standard(StandardFrameType::SessionClosed)
+            && event
+                .reference
+                .as_ref()
+                .is_some_and(|reference| reference.as_str() == "close-1")
+            && event.payload["reason"] == "client"
+    }));
+
+    let replayed = server.dispatch(&mut handle, request(), None).await.unwrap();
+    assert!(matches!(
+        replayed,
+        Outcome::Replayed {
+            outcome: Some(raep_types::OperationResult::SessionClose { purged: true, .. })
+        }
+    ));
+
+    let detach = frame(
+        StandardFrameType::SessionDetach,
+        "session-1",
+        "detach-after-close",
+    );
+    let result = server
+        .dispatch(
+            &mut handle,
+            Request {
+                frame: &detach,
+                caller: &caller,
+                attachment: Some(&attach_id),
+                attachment_generation: Some(generation),
+                mode: Some(AttachMode::Controller),
+                now_millis: 3,
+            },
+            None,
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(raep_server::ServerError::SessionClosed)
     ));
 }

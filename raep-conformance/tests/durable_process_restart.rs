@@ -14,6 +14,7 @@ const STAGE: &str = "RAEP_DURABLE_PROCESS_STAGE";
 const DATABASE: &str = "RAEP_DURABLE_PROCESS_DATABASE";
 const RUNTIME_FILE: &str = "RAEP_DURABLE_PROCESS_RUNTIME";
 const TOKEN: &str = "durable-process-token";
+static PROCESS_RESTART_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct RuntimeState {
@@ -107,17 +108,17 @@ impl raep_ports::SessionAccess for FileRuntime {
     fn close<'a>(
         &'a self,
         session: &'a raep_domain::EntityId,
-        purge: bool,
+        _purge: bool,
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
         Box::pin(async move {
-            if purge {
-                let mut state = self
-                    .state
-                    .lock()
-                    .map_err(|error| Self::runtime_error(error.to_string()))?;
-                state.sessions.remove(session.as_str());
-                self.persist(&state).map_err(Self::runtime_error)?;
-            }
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|error| Self::runtime_error(error.to_string()))?;
+            state.sessions.remove(session.as_str());
+            self.persist(&state).map_err(Self::runtime_error)?;
             Ok(())
         })
     }
@@ -638,6 +639,9 @@ async fn durable_process_child() {
 
 #[test]
 fn a_new_operating_system_process_replays_and_reconciles_durable_work() {
+    let _process_test_guard = PROCESS_RESTART_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
@@ -674,6 +678,9 @@ fn a_new_operating_system_process_replays_and_reconciles_durable_work() {
 
 #[test]
 fn restart_recovers_runtime_acceptance_before_the_accepted_event_was_journaled() {
+    let _process_test_guard = PROCESS_RESTART_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")

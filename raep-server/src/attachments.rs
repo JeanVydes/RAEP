@@ -140,6 +140,7 @@ impl Attachment {
 pub struct AttachmentSet {
     max_attachments: usize,
     closed: bool,
+    closing: bool,
     attachments: BTreeMap<AttachmentId, Attachment>,
     controller: Option<AttachmentId>,
     pending: Option<Pending>,
@@ -158,6 +159,7 @@ impl AttachmentSet {
         Self {
             max_attachments: max_attachments.max(1),
             closed: false,
+            closing: false,
             attachments: BTreeMap::new(),
             controller: None,
             pending: None,
@@ -169,12 +171,30 @@ impl AttachmentSet {
     /// control is released.
     pub fn close(&mut self) {
         self.closed = true;
+        self.closing = false;
         self.pending = None;
+    }
+
+    /// Reserves the terminal close transition while the host runtime closes
+    /// its session. New attachments and mutations are rejected meanwhile.
+    pub fn begin_close(&mut self) -> bool {
+        if self.closed || self.closing {
+            return false;
+        }
+        self.closing = true;
+        true
+    }
+
+    /// Reopens the protocol session after the host definitely rejected close.
+    pub fn cancel_close(&mut self) {
+        if !self.closed {
+            self.closing = false;
+        }
     }
 
     /// Returns whether the session is closed.
     pub fn is_closed(&self) -> bool {
-        self.closed
+        self.closed || self.closing
     }
 
     /// Returns the current controller.
@@ -224,7 +244,7 @@ impl AttachmentSet {
     }
 
     fn open(&mut self, attachment: Attachment) -> Result<(), AttachmentError> {
-        if self.closed {
+        if self.closed || self.closing {
             return Err(AttachmentError::SessionClosed);
         }
         if self.attachments.contains_key(&attachment.id) {
@@ -264,7 +284,7 @@ impl AttachmentSet {
         principal: impl Into<String>,
         takeover: bool,
     ) -> Result<Reservation, AttachmentError> {
-        if self.closed {
+        if self.closed || self.closing {
             return Err(AttachmentError::SessionClosed);
         }
         if self.pending.is_some() {
@@ -325,7 +345,7 @@ impl AttachmentSet {
         if pending.id != reservation.attachment.id || pending.generation != reservation.generation {
             return Err(AttachmentError::StaleReservation);
         }
-        if self.closed {
+        if self.closed || self.closing {
             return Err(AttachmentError::SessionClosed);
         }
         // Validate the replacement before mutating anything.

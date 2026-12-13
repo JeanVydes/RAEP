@@ -238,6 +238,27 @@ fn related_events_do_not_consume_the_terminal_request_correlation() {
     assert_eq!(client.pending(), 0);
 }
 
+#[test]
+fn job_finished_event_resolves_the_cancel_request_correlation() {
+    let (mut client, inbound) = connected();
+    let id = block_on(client.send(request("cancel-job"))).unwrap();
+    let mut finished = sequenced(1, json!({"status":"KILLED"}));
+    finished.kind = FrameType::Standard(StandardFrameType::JobFinished);
+    finished.reference = Some(id.clone());
+    finished.job_id = Some(raep_types::JobId::new("job-1").unwrap());
+    inbound.push(finished);
+
+    let event = block_on(client.receive()).unwrap().unwrap();
+    assert_eq!(
+        event.correlation,
+        Correlated::Answer {
+            request: id,
+            answer: event.frame.id.clone(),
+        }
+    );
+    assert_eq!(client.pending(), 0);
+}
+
 fn sequenced(sequence: u64, payload: Value) -> Envelope<Value> {
     let mut frame = Envelope::new(
         FrameType::Standard(StandardFrameType::SessionState),

@@ -123,9 +123,21 @@ pub enum ServerError {
     /// The addressed session is not tracked by this server.
     #[error("the session was not found")]
     SessionNotFound,
+    /// The addressed session has closed or is closing.
+    #[error("the session is closed")]
+    SessionClosed,
+    /// The addressed turn identity is unknown in this session.
+    #[error("the turn was not found")]
+    TurnNotFound,
     /// The addressed job does not exist within the authorized session.
     #[error("the job was not found")]
     JobNotFound,
+    /// The addressed job is already terminal and cannot be cancelled.
+    #[error("the job is not running")]
+    JobNotRunning,
+    /// The job exists, but its retained output has expired.
+    #[error("the retained job output has expired")]
+    JobOutputExpired,
     /// The session directory reached its configured bound.
     #[error("at most {max} sessions can be tracked")]
     SessionLimit {
@@ -170,13 +182,17 @@ impl ServerError {
             Self::UnsupportedOperation(_) => "UNKNOWN_TYPE",
             Self::IdempotencyConflict => "IDEMPOTENCY_CONFLICT",
             Self::OperationInFlight => "SESSION_BUSY",
-            Self::OutcomeNotRetained => "INTERNAL",
+            Self::OutcomeNotRetained => "OUTCOME_NOT_RETAINED",
             // A delivery rejection is the caller's frame being wrong (a future
             // ACK, a hole, an unknown consumer), not a server fault.
             Self::Delivery(_) => "INVALID_FRAME",
             Self::NotAccepting => "UNAVAILABLE",
             Self::SessionNotFound => "SESSION_NOT_FOUND",
+            Self::SessionClosed => "SESSION_CLOSED",
+            Self::TurnNotFound => "TURN_NOT_FOUND",
             Self::JobNotFound => "JOB_NOT_FOUND",
+            Self::JobNotRunning => "JOB_NOT_RUNNING",
+            Self::JobOutputExpired => "JOB_OUTPUT_EXPIRED",
             Self::SessionLimit { .. } => "UNAVAILABLE",
             Self::CapabilityRequired(_) => "CAPABILITY_REQUIRED",
             Self::OperationHandlerMissing => "CAPABILITY_REQUIRED",
@@ -291,7 +307,14 @@ impl SessionState {
             .get(turn_id)
             .filter(|(_, owner)| owner == principal)
             .map(|(execution, _)| execution.clone())
-            .ok_or(ServerError::SessionNotFound)
+            .ok_or(ServerError::TurnNotFound)
+    }
+
+    /// Returns whether this principal has already used one turn identity.
+    pub fn has_execution_turn(&self, turn_id: &str, principal: &str) -> bool {
+        self.executions
+            .get(turn_id)
+            .is_some_and(|(_, owner)| owner == principal)
     }
 
     /// Returns the single active execution owned by a principal in this
@@ -430,6 +453,17 @@ fn runtime_failure(error: impl std::fmt::Display) -> raep_ports::RuntimeError {
         message: error.to_string(),
         retryable: false,
     }
+}
+
+fn session_cleanup_identity(
+    session: &raep_domain::EntityId,
+    request_id: &str,
+) -> Result<(raep_core::OperationKey, raep_core::Fingerprint), ServerError> {
+    let key = raep_core::OperationKey::new("raep:internal-cleanup", session.as_str(), request_id)
+        .map_err(|error| ServerError::InvalidState(error.to_string()))?;
+    let fingerprint = raep_core::Fingerprint::new("session-cleanup-v1")
+        .map_err(|error| ServerError::InvalidState(error.to_string()))?;
+    Ok((key, fingerprint))
 }
 
 async fn publish_observation_failure(
@@ -852,6 +886,7 @@ impl SessionHandle {
         kind: StandardFrameType,
         payload: Value,
         turn_id: Option<raep_types::TurnId>,
+        job_id: Option<raep_types::JobId>,
         receipt: &crate::admission::OperationReceipt,
         reservation: &raep_core::Reservation,
         outcome: raep_types::OperationResult,
@@ -883,7 +918,12 @@ impl SessionHandle {
                 "the session resource generation was replaced".to_owned(),
             ));
         }
-        let event = self.lock().delivery_mut().prepare_correlated(
+        let event_only = matches!(
+            kind,
+            StandardFrameType::JobFinished | StandardFrameType::SessionClosed
+        );
+        let event_kind = kind.clone();
+        let mut event = self.lock().delivery_mut().prepare_correlated(
             session_id,
             kind,
             payload,
@@ -891,6 +931,7 @@ impl SessionHandle {
             Some(reference),
             timestamp,
         )?;
+        event.job_id = job_id;
         if let Some(journal) = self.journal.as_ref() {
             let sequence = event.seq.ok_or_else(|| {
                 ServerError::InvalidState("operation event has no sequence".to_owned())
@@ -929,7 +970,11 @@ impl SessionHandle {
             .settle(reservation, outcome_value, true, timestamp)?;
         self.lock().delivery_mut().publish(event)?;
         self.notify_delivery();
-        Ok(crate::dispatch::Outcome::Executed { outcome })
+        if event_only {
+            Ok(crate::dispatch::Outcome::EventPublished { kind: event_kind })
+        } else {
+            Ok(crate::dispatch::Outcome::Executed { outcome })
+        }
     }
 
     pub(crate) async fn publish_event_with_principal(
@@ -1121,7 +1166,13 @@ where
         config.capabilities.retain(|name| {
             !matches!(
                 name.as_str(),
-                "history.item_pagination" | "presentation" | "usage" | "steering" | "operations"
+                "history.item_pagination"
+                    | "presentation"
+                    | "usage"
+                    | "steering"
+                    | "jobs"
+                    | "reconfigure"
+                    | "operations"
             )
         });
         if config.replay_capacity == 0
@@ -1177,6 +1228,7 @@ where
             (runtime.presentation.is_some(), "presentation"),
             (runtime.observation.is_some(), "usage"),
             (runtime.supports_steering(), "steering"),
+            (runtime.supports_jobs(), "jobs"),
         ] {
             if present
                 && !server
@@ -1970,7 +2022,13 @@ where
                     let created_session = match ProtocolServer::session(self, created.as_str()) {
                         Ok(session) => session,
                         Err(error) => {
-                            if sessions.close(&created, false).await.is_err() {
+                            let (cleanup_key, cleanup_fingerprint) =
+                                session_cleanup_identity(&created, original_frame.id.as_str())?;
+                            if sessions
+                                .close(&created, false, &cleanup_key, &cleanup_fingerprint)
+                                .await
+                                .is_err()
+                            {
                                 return Err(ServerError::Runtime(
                                     "the new runtime session could not be registered or closed"
                                         .to_owned(),
@@ -2067,11 +2125,11 @@ where
                         });
                     }
                     result => {
-                        let close = self
-                            .runtime
-                            .sessions
-                            .as_ref()
-                            .map(|sessions| sessions.close(created, false));
+                        let (cleanup_key, cleanup_fingerprint) =
+                            session_cleanup_identity(created, original_frame.id.as_str())?;
+                        let close = self.runtime.sessions.as_ref().map(|sessions| {
+                            sessions.close(created, false, &cleanup_key, &cleanup_fingerprint)
+                        });
                         self.retire_session(created.as_str()).await?;
                         if let Some(close) = close {
                             if close.await.is_err() {

@@ -1,6 +1,6 @@
 #![warn(missing_docs)]
 
-use crate::{JobStatus, TurnState};
+use crate::TurnState;
 use thiserror::Error;
 
 /// A domain identifier with no wire or storage assumptions.
@@ -43,18 +43,13 @@ pub enum DomainError {
         /// State requested by the caller.
         to: TurnState,
     },
-    /// A background job transition is not valid from its current state.
-    #[error("invalid job transition from {from:?} to {to:?}")]
-    InvalidJobTransition {
-        /// State before the attempted transition.
-        from: JobStatus,
-        /// State requested by the caller.
-        to: JobStatus,
-    },
 }
 /// A permission scope used by authorization policies.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct Scope(String);
+pub struct Scope {
+    name: String,
+    resource: Option<String>,
+}
 
 impl Scope {
     /// Creates a non-empty scope.
@@ -63,11 +58,41 @@ impl Scope {
         if value.is_empty() || value.chars().count() > 128 {
             return Err(DomainError::InvalidIdentifier);
         }
-        Ok(Self(value))
+        Ok(Self {
+            name: value,
+            resource: None,
+        })
+    }
+
+    /// Creates a scope check for one resource without folding the resource
+    /// identifier into the RFC scope name.
+    pub fn for_resource(
+        value: impl Into<String>,
+        resource: impl Into<String>,
+    ) -> Result<Self, DomainError> {
+        let value = value.into();
+        let resource = resource.into();
+        if value.is_empty()
+            || value.chars().count() > 128
+            || resource.is_empty()
+            || resource.chars().count() > 128
+        {
+            return Err(DomainError::InvalidIdentifier);
+        }
+        Ok(Self {
+            name: value,
+            resource: Some(resource),
+        })
     }
 
     /// Returns the scope text.
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.name
+    }
+
+    /// Returns the resource being authorized, if this is a resource-scoped
+    /// check.
+    pub fn resource(&self) -> Option<&str> {
+        self.resource.as_deref()
     }
 }

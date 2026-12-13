@@ -1,6 +1,6 @@
 use raep_types::{
-    Ack, Envelope, FrameType, PayloadError, QueuePolicy, StandardFrameType, ToolDescriptor,
-    TurnState, TurnStateChanged, Usage, UserInput, WIRE_VERSION,
+    Ack, CancelJob, Envelope, FrameType, PayloadError, QueuePolicy, StandardFrameType,
+    ToolDescriptor, TurnState, TurnStateChanged, Usage, UserInput, WIRE_VERSION,
 };
 use serde_json::json;
 
@@ -111,4 +111,15 @@ fn queue_policy_accepts_steer_and_round_trips() {
         serde_json::to_string(&steer).expect("steer encodes"),
         "\"steer\""
     );
+}
+
+#[test]
+fn known_wire_payloads_ignore_additive_unknown_fields() {
+    let cancel: CancelJob = serde_json::from_value(json!({
+        "job_id": "job-1",
+        "reason": "stop",
+        "future_optional_field": true
+    }))
+    .expect("unknown additive payload fields are ignored");
+    assert_eq!(cancel.job_id, "job-1");
 }

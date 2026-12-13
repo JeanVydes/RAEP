@@ -26,6 +26,10 @@ ROOT = Path(__file__).resolve().parent.parent
 RFC = (ROOT / "rfc.md").read_text(encoding="utf-8")
 FRAME_TYPES = (ROOT / "raep-types" / "src" / "handshake.rs").read_text(encoding="utf-8")
 SERVER = (ROOT / "raep-server" / "src" / "lib.rs").read_text(encoding="utf-8")
+SERVER_SOURCES = "\n".join(
+    path.read_text(encoding="utf-8")
+    for path in (ROOT / "raep-server" / "src").rglob("*.rs")
+)
 HTTP_SOURCES = "\n".join(
     path.read_text(encoding="utf-8") for path in (ROOT / "raep-http" / "src").glob("*.rs")
 )
@@ -61,7 +65,6 @@ UNSUPPORTED_CAPABILITIES = {
     "reconfigure",
     "resume",
     "history",
-    "jobs",
 }
 
 # The reference server advertises these only when its executable port is
@@ -71,7 +74,88 @@ CONDITIONAL_CAPABILITIES = {
     "presentation": "runtime.presentation.is_some()",
     "usage": "runtime.observation.is_some()",
     "steering": "runtime.supports_steering",
+    "jobs": "runtime.supports_jobs",
     "operations": "self.operation_access",
+}
+
+# Section 30 Core is mandatory even when optional profiles are omitted.
+CORE_WIRE_ERRORS = {
+    "INVALID_FRAME",
+    "UNKNOWN_TYPE",
+    "UNSUPPORTED_VERSION",
+    "CAPABILITY_REQUIRED",
+    "ATTACHMENT_REQUIRED",
+    "UNAUTHENTICATED",
+    "FORBIDDEN",
+    "SESSION_NOT_FOUND",
+    "SESSION_CLOSED",
+    "SESSION_BUSY",
+    "DUPLICATE_TURN",
+    "TURN_NOT_FOUND",
+    "TURN_NOT_ACTIVE",
+    "PAYLOAD_TOO_LARGE",
+    "IDEMPOTENCY_CONFLICT",
+    "INTERNAL",
+    "UNAVAILABLE",
+}
+CORE_SCOPES = {"session:create", "session:attach", "session:control"}
+
+# These error codes belong to capability-specific profiles or host/runtime
+# outcomes. A Core-only host may not produce them, so their absence is an
+# explicit implementation choice rather than an unclassified registry gap.
+OPTIONAL_PROFILE_ERRORS = {
+    "AGENT_NOT_FOUND",
+    "AGENT_OVERRIDE_DENIED",
+    "APPROVAL_NOT_PENDING",
+    "APPROVAL_REQUIRED",
+    "BUDGET_EXCEEDED",
+    "BUNDLE_INVALID",
+    "BUNDLE_SIGNATURE_INVALID",
+    "BUNDLE_VERSION_UNSUPPORTED",
+    "IMPORT_NOT_FOUND",
+    "INVALID_CURSOR",
+    "NOT_FOUND",
+    "OUTPUT_SCHEMA_INVALID",
+    "PROVIDER_ERROR",
+    "PROVIDER_RATE_LIMITED",
+    "QUOTA_EXCEEDED",
+    "RATE_LIMITED",
+    "REWIND_BLOCKED",
+    "SANDBOX_LIMIT_EXCEEDED",
+    "SCOPE_DENIED",
+    "SNAPSHOT_NOT_FOUND",
+    "STALE_REVISION",
+    "TOOL_CALL_NOT_PENDING",
+    "UNSUPPORTED_MIME_TYPE",
+    "UNSUPPORTED_MODALITY",
+    "UPLOAD_NOT_FOUND",
+}
+
+# Known standard client commands whose profile may be absent. The dispatcher
+# must return CAPABILITY_REQUIRED for these instead of UNKNOWN_TYPE or a fake
+# success. Their capability names must remain in the RFC capability registry
+# and be advertised conditionally or declared unsupported.
+OPTIONAL_COMMANDS = {
+    "SessionConfigure": "reconfigure",
+    "SessionExport": "export",
+    "SessionImport": "import",
+    "ImportCommitRequest": "import",
+    "SessionFork": "fork",
+    "SessionRewind": "rewind",
+    "SessionCompact": "compaction",
+    "ContextPin": "compaction",
+    "InputStreamStart": "input.stream",
+    "InputStreamData": "input.stream",
+    "InputStreamEnd": "input.stream",
+    "CancelJob": "jobs",
+    "JobGet": "jobs",
+    "JobList": "jobs",
+    "ToolApprovalResponse": "approvals",
+    "ClientToolResult": "client_tools",
+    "HistoryGet": "history",
+    "PresenceUpdate": "collaboration",
+    "DelegatorControl": "delegation",
+    "Handoff": "delegation",
 }
 
 
@@ -246,19 +330,39 @@ def main() -> int:
             "RFC limits with no Rust handshake field: " + ", ".join(sorted(missing_limits))
         )
 
-    # Error codes: the reference error type is the executable subset.
+    # Error codes: carrier and dispatcher paths together are the executable
+    # subset. Errors tied only to omitted optional profiles are classified.
     rfc_errors = rfc_table_names("### 23.1 Wire error codes", "### 23.2")
-    server_codes = set(re.findall(r'"([A-Z][A-Z0-9_]+)"', SERVER))
-    unknown_codes = server_codes - rfc_errors
+    production_sources = SERVER_SOURCES + "\n" + HTTP_SOURCES
+    server_codes = set(re.findall(r'"([A-Z][A-Z0-9_]+)"', production_sources))
+    unknown_codes = server_codes - rfc_errors - {"ERROR"}
     if unknown_codes:
         failures.append(
             "wire error codes the RFC does not define: " + ", ".join(sorted(unknown_codes))
         )
     missing_codes = rfc_errors - server_codes
     if missing_codes:
+        unclassified_errors = missing_codes - OPTIONAL_PROFILE_ERRORS
+        if unclassified_errors:
+            failures.append(
+                "RFC error codes have no production path or profile classification: "
+                + ", ".join(sorted(unclassified_errors))
+            )
+        stale_optional_errors = OPTIONAL_PROFILE_ERRORS - rfc_errors
+        if stale_optional_errors:
+            failures.append(
+                "optional error classification names codes absent from the RFC: "
+                + ", ".join(sorted(stale_optional_errors))
+            )
         observations.append(
-            f"{len(missing_codes)} RFC error codes have no production path yet: "
+            f"{len(missing_codes)} RFC error codes are intentionally omitted with optional profiles: "
             + ", ".join(sorted(missing_codes))
+        )
+    missing_core_errors = CORE_WIRE_ERRORS - server_codes
+    if missing_core_errors:
+        failures.append(
+            "mandatory Core error codes have no production path: "
+            + ", ".join(sorted(missing_core_errors))
         )
 
     # Scopes: the implementation names at most the RFC scopes.
@@ -267,11 +371,14 @@ def main() -> int:
         r"context|notify|quota|admin):[^`]*)`"
     )
     rfc_scopes = set(re.findall(scope_pattern, RFC))
+    scope_start = HTTP_SOURCES.index("pub(crate) fn operation_scope(")
+    scope_end = HTTP_SOURCES.index("/// Applies canonical per-operation authorization", scope_start)
+    scope_contract = HTTP_SOURCES[scope_start:scope_end]
     rust_scopes = set(
         re.findall(
             r'"((?:session|agent|run|schedule|trigger|approve|delegate|fs|net|shell|jobs|mcp|'
             r'context|notify|quota|admin):[a-z.*]+)"',
-            HTTP_SOURCES,
+            scope_contract,
         )
     )
     if rust_scopes - rfc_scopes:
@@ -281,7 +388,47 @@ def main() -> int:
         )
     if rfc_scopes - rust_scopes:
         observations.append(
-            f"{len(rfc_scopes - rust_scopes)} RFC scopes are not named by the HTTP layer yet"
+            f"{len(rfc_scopes - rust_scopes)} optional/profile-specific RFC scopes "
+            "are not named by the HTTP layer: "
+            + ", ".join(sorted(rfc_scopes - rust_scopes))
+        )
+    missing_core_scopes = CORE_SCOPES - rust_scopes
+    if missing_core_scopes:
+        failures.append(
+            "mandatory Core scopes are not named by the HTTP layer: "
+            + ", ".join(sorted(missing_core_scopes))
+        )
+
+    # Ensure every well-known optional request maps to an RFC profile that is
+    # either executable conditionally or explicitly absent from this server.
+    dispatch_source = (ROOT / "raep-server" / "src" / "dispatch.rs").read_text(encoding="utf-8")
+    capability_region = dispatch_source.split(
+        "fn missing_capability_for_operation(", 1
+    )[1].split("fn attachment_error(", 1)[0]
+    rust_optional_commands = set(
+        re.findall(r"StandardFrameType::([A-Za-z0-9]+)", capability_region)
+    )
+    rust_optional_capabilities = set(re.findall(r'Some\("([a-z][a-z0-9_.]*)"\)', capability_region))
+    missing_optional_commands = set(OPTIONAL_COMMANDS) - rust_optional_commands
+    if missing_optional_commands:
+        failures.append(
+            "optional standard commands do not map to CAPABILITY_REQUIRED: "
+            + ", ".join(sorted(missing_optional_commands))
+        )
+    wrong_optional_capabilities = {
+        capability for capability in OPTIONAL_COMMANDS.values()
+        if capability not in rfc_capabilities
+    }
+    if wrong_optional_capabilities:
+        failures.append(
+            "optional command mappings name capabilities absent from RFC: "
+            + ", ".join(sorted(wrong_optional_capabilities))
+        )
+    unclassified_optional_capabilities = rust_optional_capabilities - set(OPTIONAL_COMMANDS.values())
+    if unclassified_optional_capabilities:
+        failures.append(
+            "dispatcher maps optional requests to unclassified capabilities: "
+            + ", ".join(sorted(unclassified_optional_capabilities))
         )
 
     for failure in failures:

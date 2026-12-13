@@ -494,12 +494,18 @@ impl DurableSessionJournal for MemoryJournal {
                 reservation.now_millis,
                 reservation.retention_millis,
             )?;
-            if let Some(record) = state.operations.get(key) {
-                return Ok(if &record.fingerprint == fingerprint {
-                    admission(record)
-                } else {
-                    DurableAdmission::Conflict
-                });
+            if let Some(record) = state.operations.get_mut(key) {
+                if &record.fingerprint != fingerprint {
+                    return Ok(DurableAdmission::Conflict);
+                }
+                if reservation.retry_with_stable_key
+                    && matches!(&record.state, OperationState::Indeterminate)
+                {
+                    record.state = OperationState::InFlight;
+                    record.recorded_at_millis = None;
+                    return Ok(DurableAdmission::Reserved);
+                }
+                return Ok(admission(record));
             }
             let count = state
                 .operations
