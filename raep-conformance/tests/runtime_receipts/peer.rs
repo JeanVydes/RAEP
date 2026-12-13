@@ -1,4 +1,8 @@
-use super::*;
+use raep_memory::MemoryAuthorizer;
+use raep_ports::{Authentication, ScopeCheck};
+use raep_server::{ConnectionContext, ProtocolServer, RuntimeBinding, ServerConfig};
+use raep_types::*;
+use std::time::{SystemTime, UNIX_EPOCH};
 pub(super) fn now() -> i64 {
     i64::try_from(
         SystemTime::now()
@@ -35,13 +39,13 @@ impl Peer {
         );
     }
     pub(super) async fn attach(
-        host: &ReferenceRuntime,
-        registry: OperationRegistry,
+        binding: RuntimeBinding,
+        capabilities: CapabilitySet,
     ) -> (Self, Attachment) {
         let mut config = ServerConfig::default();
         config.admission.observation_tasks = std::num::NonZeroUsize::MIN;
         config.admission.effect_tasks = std::num::NonZeroUsize::MIN;
-        let server = ProtocolServer::with_runtime(config, host.bind_operations(registry)).unwrap();
+        let server = ProtocolServer::with_runtime(config, binding).unwrap();
         let principal = Principal {
             subject: SubjectId::new("alice").unwrap(),
             tenant: None,
@@ -54,7 +58,7 @@ impl Peer {
                 },
                 Negotiate {
                     client: ClientId::generate(),
-                    capabilities: vec![],
+                    capabilities: capabilities.advertised(),
                 },
                 now(),
             )

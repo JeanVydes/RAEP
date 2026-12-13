@@ -3,10 +3,9 @@
 use raep_conformance::reference_runtime::ReferenceRuntime;
 use raep_memory::MemoryAuthorizer;
 use raep_ports::{
-    Authentication, InvocationContext, OperationHandler, OperationSpec, RuntimeError,
-    RuntimeFuture, ScopeCheck,
+    InvocationContext, OperationHandler, OperationSpec, RuntimeError, RuntimeFuture, ScopeCheck,
 };
-use raep_server::{operations::OperationRegistry, ConnectionContext, ProtocolServer, ServerConfig};
+use raep_server::operations::OperationRegistry;
 use raep_types::*;
 use serde_json::{json, Value};
 use std::{
@@ -14,7 +13,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 #[path = "runtime_receipts/peer.rs"]
@@ -79,7 +78,11 @@ async fn authorization_precedes_effects_and_failed_or_indeterminate_receipts_nev
     let contract = probe.descriptor();
     let mut registry = OperationRegistry::new(1, 4096, 1024);
     registry.register_dynamic(probe).unwrap();
-    let (mut peer, binding) = Peer::attach(&ReferenceRuntime::new(), registry).await;
+    let (mut peer, binding) = Peer::attach(
+        ReferenceRuntime::new().bind_operations(registry),
+        CapabilitySet::new(),
+    )
+    .await;
     let address = ResourceRef::Session(binding.session);
     let invoke = |input: Value| {
         Request::Invoke(InvokeRequest {
@@ -163,7 +166,11 @@ async fn until<T>(
 async fn waiting() -> (Peer, Attachment, ExecutionId, InteractionId) {
     let host = ReferenceRuntime::interactive();
     host.advance_to(now());
-    let (mut peer, binding) = Peer::attach(&host, OperationRegistry::new(1, 4096, 1024)).await;
+    let (mut peer, binding) = Peer::attach(
+        host.bind_operations(OperationRegistry::new(1, 4096, 1024)),
+        CapabilitySet::new(),
+    )
+    .await;
     for scope in [StandardScope::Interact, StandardScope::Observe] {
         peer.grant(scope, ResourceRef::Session(binding.session.clone()));
     }
