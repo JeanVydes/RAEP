@@ -301,12 +301,14 @@ fn bounded(value: &Value, limit: usize) -> bool {
         }
     }
     fn shallow(value: &Value, remaining: u8) -> bool {
-        remaining != 0
-            && match value {
-                Value::Array(items) => items.iter().all(|v| shallow(v, remaining - 1)),
-                Value::Object(items) => items.values().all(|v| shallow(v, remaining - 1)),
-                _ => true,
-            }
+        let Some(child_depth) = remaining.checked_sub(1) else {
+            return false;
+        };
+        match value {
+            Value::Array(items) => items.iter().all(|v| shallow(v, child_depth)),
+            Value::Object(items) => items.values().all(|v| shallow(v, child_depth)),
+            _ => true,
+        }
     }
     shallow(value, 128) && serde_json::to_writer(Budget(limit), value).is_ok()
 }

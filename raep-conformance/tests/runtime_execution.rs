@@ -115,7 +115,7 @@ async fn input_retries_join_one_execution_without_consuming_another_observers_cu
 #[tokio::test]
 async fn an_idle_read_is_not_settlement_and_cancel_retry_emits_one_terminal() {
     let host = ReferenceRuntime::interactive();
-    let binding = host.bind_operations(operations::registry(host.clone()));
+    let binding = host.bind_operations(operations::registry(host.clone()).unwrap());
     let session = create(&binding).await;
     let ctx = caller("submit", session.as_str());
     let id = binding
@@ -255,7 +255,7 @@ async fn concurrent_invocations_isolate_replies_expiry_and_terminal_observations
 #[test]
 fn discovery_and_negotiated_extension_mechanisms_are_distinct() {
     let host = ReferenceRuntime::new();
-    let mut ops = operations::registry(host.clone());
+    let mut ops = operations::registry(host.clone()).unwrap();
     let exact = ops.descriptors().next().unwrap().id.clone();
     let other = raep_types::OperationContractId {
         name: exact.name.clone(),

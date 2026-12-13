@@ -3,7 +3,7 @@
 //! it counts the supplied characters and implements no context policy.
 use super::ReferenceRuntime;
 use raep_ports::{InvocationContext, OperationHandler, OperationSpec, RuntimeError, RuntimeFuture};
-use raep_server::operations::OperationRegistry;
+use raep_server::operations::{OperationError, OperationRegistry};
 use raep_types::{
     CapabilitySet, Content, ContentPart, ContractVersion, ExtensionName, Idempotency,
     InvocationMode, InvocationOutcome, Message, MessageId, OperationContractId,
@@ -15,25 +15,36 @@ use serde::{Deserialize, Serialize};
 /// Both operations use an exact version and a session-scoped extension grant.
 /// The host retains the same execution and observation state as regular input.
 ///
-/// # Panics
-/// A statically declared fixture contract is invalid or cannot be registered.
-pub fn registry(host: ReferenceRuntime) -> OperationRegistry {
+/// # Errors
+/// Returns registration errors for invalid or unsupported fixture contracts.
+pub fn registry(host: ReferenceRuntime) -> Result<OperationRegistry, OperationError> {
     let mut operations = OperationRegistry::new(2, 16 * 1024, 64 * 1024);
-    operations
-        .register(Distance)
-        .expect("static distance contract");
-    operations
-        .register(Count(host))
-        .expect("static counting contract");
-    operations
+    operations.register(Distance(contract(
+        "demo.distance",
+        "Metres to centimetres",
+        InvocationMode::Immediate,
+    )?))?;
+    operations.register(Count(
+        host,
+        contract(
+            "example.context.compact",
+            "Simulated context request: count characters",
+            InvocationMode::Asynchronous,
+        )?,
+    ))?;
+    Ok(operations)
 }
 
-fn contract(name: &str, title: &str, mode: InvocationMode) -> OperationDescriptor {
-    let name = ExtensionName::new(name).expect("static extension name");
-    OperationDescriptor {
+fn contract(
+    name: &str,
+    title: &str,
+    mode: InvocationMode,
+) -> Result<OperationDescriptor, OperationError> {
+    let name = ExtensionName::new(name).map_err(|_| OperationError::InvalidSchema)?;
+    Ok(OperationDescriptor {
         id: OperationContractId {
             name: name.clone(),
-            version: ContractVersion::new("1").expect("version"),
+            version: ContractVersion::new("1").map_err(|_| OperationError::InvalidSchema)?,
         },
         scope: Scope::Extension(name),
         title: title.to_owned(),
@@ -51,10 +62,10 @@ fn contract(name: &str, title: &str, mode: InvocationMode) -> OperationDescripto
             InvocationMode::Immediate => Idempotency::Natural,
             InvocationMode::Asynchronous => Idempotency::RequestId,
         },
-    }
+    })
 }
 
-struct Distance;
+struct Distance(OperationDescriptor);
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Measurement {
@@ -68,11 +79,7 @@ impl OperationSpec for Distance {
     type Input = Measurement;
     type Output = Converted;
     fn descriptor(&self) -> OperationDescriptor {
-        contract(
-            "demo.distance",
-            "Metres to centimetres",
-            InvocationMode::Immediate,
-        )
+        self.0.clone()
     }
 }
 impl OperationHandler for Distance {
@@ -84,13 +91,15 @@ impl OperationHandler for Distance {
     ) -> RuntimeFuture<'a, InvocationOutcome<Converted>> {
         Box::pin(async move {
             Ok(InvocationOutcome::Returned(Converted {
-                centimetres: u32::from(input.metres) * 100,
+                centimetres: u32::from(input.metres)
+                    .checked_mul(100)
+                    .ok_or(RuntimeError::InvalidIdentifier)?,
             }))
         })
     }
 }
 
-struct Count(ReferenceRuntime);
+struct Count(ReferenceRuntime, OperationDescriptor);
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Text {
@@ -104,11 +113,7 @@ impl OperationSpec for Count {
     type Input = Text;
     type Output = Counted;
     fn descriptor(&self) -> OperationDescriptor {
-        contract(
-            "example.context.compact",
-            "Simulated context request: count characters",
-            InvocationMode::Asynchronous,
-        )
+        self.1.clone()
     }
 }
 impl OperationHandler for Count {
@@ -126,7 +131,7 @@ impl OperationHandler for Count {
                 .map_err(|_| RuntimeError::InvalidIdentifier)?;
             let value = Counted { characters };
             let output = OperationOutput {
-                contract: self.descriptor().id,
+                contract: self.1.id.clone(),
                 output: serde_json::to_value(value).map_err(|_| RuntimeError::Failed {
                     message: "invalid fixture result".into(),
                     retryable: false,

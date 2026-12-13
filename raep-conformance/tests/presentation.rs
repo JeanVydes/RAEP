@@ -40,7 +40,7 @@ impl Presentation for Projection {
 #[tokio::test]
 async fn projected_actions_obey_the_exact_registry_but_do_not_authorize_invocation() {
     let host = ReferenceRuntime::new();
-    let registry = operations::registry(host.clone());
+    let registry = operations::registry(host.clone()).unwrap();
     let descriptor = registry
         .descriptors()
         .find(|d| d.id.name.as_str() == "demo.distance")
@@ -126,7 +126,7 @@ async fn projected_actions_obey_the_exact_registry_but_do_not_authorize_invocati
 async fn stale_or_conflicting_documents_cannot_replace_a_newer_checked_projection() {
     use raep_client::{ViewProjection, ViewUpdateError};
     let host = ReferenceRuntime::new();
-    let registry = operations::registry(host);
+    let registry = operations::registry(host).unwrap();
     let projection = Projection(registry.descriptors().next().unwrap().id.clone());
     let principal = Principal {
         subject: SubjectId::new("alice").unwrap(),
