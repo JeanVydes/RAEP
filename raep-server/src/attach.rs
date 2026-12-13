@@ -89,7 +89,9 @@ impl ProtocolServer {
                 .ok_or(ServerError::InvalidDurableBinding)?;
             state.expire(expiry);
             let retry = match state.inspect(&receipt.key, &receipt.fingerprint)? {
-                Some(Admission::Recorded { outcome, .. }) => return self.session(outcome),
+                Some(Admission::Recorded { outcome, .. }) => {
+                    return self.recorded_session(outcome);
+                }
                 Some(Admission::InFlight) => return Err(ServerError::OperationInFlight),
                 Some(Admission::Conflict) => return Err(ServerError::IdempotencyConflict),
                 Some(Admission::Indeterminate) => true,

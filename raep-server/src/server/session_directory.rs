@@ -25,6 +25,16 @@ impl ProtocolServer {
         })
     }
 
+    pub(crate) fn recorded_session(&self, id: &SessionId) -> Result<Arc<Session>, ServerError> {
+        // Known creates only leave the directory after host-confirmed close.
+        // The retained receipt does not recreate an evicted stream.
+        self.directory()
+            .sessions
+            .get(id)
+            .cloned()
+            .ok_or(ServerError::ResourceUnavailable)
+    }
+
     /// Existing sessions share the same budget as in-progress creates.
     pub(crate) fn session(&self, id: &SessionId) -> Result<Arc<Session>, ServerError> {
         let mut directory = self.directory();
