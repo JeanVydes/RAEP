@@ -1,0 +1,209 @@
+//! One existing host session. A durable effect and its key belong to this
+//! fixture, not the protocol journal. A retry may look up but never replace it.
+use super::{execution, input, session, Stage};
+use raep_core::{Fingerprint, OperationKey};
+use raep_ports::{
+    AgentDiscovery, ExecutionControl, ExecutionObservationPort, InteractionAccess,
+    InvocationContext, ObservationCursor, ResourceAccess, RuntimeError, RuntimeFuture,
+    SessionAccess,
+};
+use raep_server::{operations::OperationRegistry, runtime::RuntimeBinding};
+use raep_types::*;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Notify;
+
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+struct Effect {
+    key: OperationKey,
+    fingerprint: Fingerprint,
+    input: Message,
+    execution: ExecutionId,
+}
+
+pub(super) struct Host {
+    root: PathBuf,
+    stage: Stage,
+    pub(super) finish: Notify,
+}
+
+impl Host {
+    pub(super) fn new(root: &Path, stage: Stage) -> Arc<Self> {
+        Arc::new(Self {
+            root: root.into(),
+            stage,
+            finish: Notify::new(),
+        })
+    }
+
+    pub(super) fn binding(self: &Arc<Self>) -> RuntimeBinding {
+        RuntimeBinding::new(
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            OperationRegistry::new(1, 4096, 4096),
+        )
+    }
+
+    fn record(&self, name: &str) {
+        let mut file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(self.root.join(name))
+            .unwrap();
+        file.write_all(b"+").unwrap();
+        file.sync_all().unwrap();
+    }
+
+    fn apply_once(&self, effect: &Effect) {
+        let path = self.root.join("host-effect");
+        match File::create_new(&path) {
+            Ok(file) => {
+                serde_json::to_writer(&file, effect).unwrap();
+                file.sync_all().unwrap();
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let accepted: Effect = serde_json::from_reader(File::open(path).unwrap()).unwrap();
+                assert_eq!(
+                    &accepted, effect,
+                    "reconciliation changed the original effect"
+                );
+            }
+            Err(error) => panic!("host effect: {error}"),
+        }
+    }
+}
+
+impl ExecutionControl for Host {
+    fn submit<'a>(
+        &'a self,
+        ctx: &'a InvocationContext,
+        target: &'a SessionId,
+        message: Message,
+    ) -> RuntimeFuture<'a, ExecutionId> {
+        Box::pin(async move {
+            self.record("submit-calls");
+            assert_eq!(target, &session());
+            assert_eq!(message, input("survive process termination"));
+            assert_eq!(ctx.key.resource(), &ResourceRef::Session(session()));
+            assert_eq!(ctx.key.principal(), &ctx.principal);
+            assert_eq!(ctx.key.invocation(), &ctx.invocation);
+            assert_eq!(ctx.invocation.as_str(), "stable-submit");
+            if self.stage == Stage::Reserved {
+                std::process::exit(85);
+            }
+            self.apply_once(&Effect {
+                key: ctx.key.clone(),
+                fingerprint: ctx.fingerprint.clone(),
+                input: message,
+                execution: execution(),
+            });
+            if self.stage == Stage::Applied {
+                std::process::exit(86);
+            }
+            Ok(execution())
+        })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        _: &'a InvocationContext,
+        id: &'a ExecutionId,
+    ) -> RuntimeFuture<'a, ()> {
+        Box::pin(async move {
+            self.record("cancel-calls");
+            assert_eq!(id, &execution());
+            assert!(self.root.join("host-effect").is_file());
+            Ok(())
+        })
+    }
+}
+
+impl ExecutionObservationPort for Host {
+    fn next<'a>(
+        &'a self,
+        id: &'a ExecutionId,
+        after: Option<&'a ObservationCursor>,
+    ) -> RuntimeFuture<'a, Option<(ObservationCursor, Event)>> {
+        Box::pin(async move {
+            assert_eq!(id, &execution());
+            assert!(self.root.join("host-effect").is_file());
+            let (cursor, lifecycle) = match after.map(ObservationCursor::as_str) {
+                None => {
+                    self.record("read-active");
+                    ("host:running", ExecutionLifecycle::Active)
+                }
+                Some("host:running") => {
+                    self.finish.notified().await;
+                    assert_eq!(fs::read(self.root.join("cancel-calls")).unwrap(), b"+");
+                    (
+                        "host:done",
+                        ExecutionLifecycle::Settled {
+                            outcome: ExecutionOutcome::Completed {
+                                stop_reason: Some("finished despite cancellation".into()),
+                            },
+                        },
+                    )
+                }
+                Some("host:done") => return Ok(None),
+                Some(other) => panic!("unexpected host cursor {other}"),
+            };
+            Ok(Some((
+                ObservationCursor::new(cursor.to_owned())?,
+                Event::Execution(ExecutionObservationPayload {
+                    execution_id: id.clone(),
+                    observation: ExecutionObservation::Lifecycle(lifecycle),
+                }),
+            )))
+        })
+    }
+}
+
+impl SessionAccess for Host {
+    fn exists<'a>(&'a self, _: &'a Principal, id: &'a SessionId) -> RuntimeFuture<'a, bool> {
+        Box::pin(async move { Ok(id == &session()) })
+    }
+    fn create<'a>(
+        &'a self,
+        _: &'a InvocationContext,
+        _: &'a AgentId,
+    ) -> RuntimeFuture<'a, SessionId> {
+        Box::pin(async { Err(RuntimeError::Unsupported) })
+    }
+    fn close<'a>(&'a self, _: &'a InvocationContext, _: &'a SessionId) -> RuntimeFuture<'a, ()> {
+        Box::pin(async { Err(RuntimeError::Unsupported) })
+    }
+}
+
+impl AgentDiscovery for Host {
+    fn discover<'a>(&'a self, _: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+}
+
+impl InteractionAccess for Host {
+    fn respond<'a>(
+        &'a self,
+        _: &'a InvocationContext,
+        _: &'a InteractionId,
+        _: InteractionAnswer,
+    ) -> RuntimeFuture<'a, ()> {
+        Box::pin(async { Err(RuntimeError::NotFound) })
+    }
+}
+
+impl ResourceAccess for Host {
+    fn resolve<'a>(
+        &'a self,
+        _: &'a Principal,
+        _: &'a ResourceRef,
+    ) -> RuntimeFuture<'a, ResourceResult> {
+        Box::pin(async { Err(RuntimeError::NotFound) })
+    }
+}
