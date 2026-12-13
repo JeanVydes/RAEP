@@ -106,9 +106,10 @@ impl Session {
             return Err(integrity("nonpositive retention"));
         }
         let cutoff = r.now_millis.saturating_sub(r.retention_millis);
-        self.operations.retain(
-            |record| !matches!(record.state,Status::Terminal{recorded_at,..} if recorded_at<cutoff),
-        );
+        self.operations.retain(|record| {
+            self.executions.values().any(|run| run.key == record.key)
+                || !matches!(record.state,Status::Terminal{recorded_at,..} if recorded_at<cutoff)
+        });
         if let Some(record) = self.operations.iter_mut().find(|op| op.key == r.key) {
             if record.fingerprint != r.fingerprint {
                 return Ok(DurableAdmission::Conflict);
@@ -205,6 +206,7 @@ impl Session {
                 key: key.clone(),
                 cursor: None,
                 output_cursor: None,
+                last_lifecycle: None,
                 contract,
             };
             if self.executions.insert(id, run).is_some() {
