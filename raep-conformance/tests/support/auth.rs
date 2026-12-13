@@ -16,7 +16,8 @@ impl raep_ports::Authenticator for Authenticator {
             }
             Ok(raep_ports::Authentication {
                 principal: raep_types::Principal {
-                    subject: raep_types::SubjectId::new(TOKEN).unwrap(),
+                    subject: raep_types::SubjectId::new(TOKEN)
+                        .map_err(|_| raep_http::auth::AuthError::Invalid)?,
                     tenant: None,
                 },
                 expires_at_millis: None,
