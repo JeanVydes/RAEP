@@ -91,16 +91,16 @@ impl ExecutionControl for Host {
             self.record("submit-calls");
             assert_eq!(target, &session());
             assert_eq!(message, input("survive process termination"));
-            assert_eq!(ctx.key.resource(), &ResourceRef::Session(session()));
-            assert_eq!(ctx.key.principal(), &ctx.principal);
-            assert_eq!(ctx.key.invocation(), &ctx.invocation);
-            assert_eq!(ctx.invocation.as_str(), "stable-submit");
+            assert_eq!(ctx.key().resource(), &ResourceRef::Session(session()));
+            assert_eq!(ctx.key().principal(), ctx.principal());
+            assert_eq!(ctx.key().invocation(), ctx.invocation());
+            assert_eq!(ctx.invocation().as_str(), "stable-submit");
             if self.stage == Stage::Reserved {
                 std::process::exit(85);
             }
             self.apply_once(&Effect {
-                key: ctx.key.clone(),
-                fingerprint: ctx.fingerprint.clone(),
+                key: ctx.key().clone(),
+                fingerprint: ctx.fingerprint().clone(),
                 input: message,
                 execution: execution(),
             });

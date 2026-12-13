@@ -98,7 +98,7 @@ impl Peer {
         let id = FrameId::generate();
         let request = Request::Attach(AttachRequest {
             target: SessionTarget::Existing(session()),
-            mode: AttachMode::Controller,
+            access: AttachAccess::AcquireController,
             invocation: InvocationId::generate(),
             after,
         });
