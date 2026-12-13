@@ -70,7 +70,7 @@ impl Requests {
         {
             return Err(ClientError::Attachment);
         }
-        if let Some(id) = attachment(&request.message) {
+        if let Some(id) = request.message.attachment() {
             if binding.map(|a| &a.attachment) != Some(id) {
                 return Err(ClientError::Attachment);
             }
@@ -91,21 +91,6 @@ impl Requests {
     }
 }
 
-fn attachment(request: &Request) -> Option<&AttachmentId> {
-    Some(match request {
-        Request::Discover(_) | Request::Attach(_) => return None,
-        Request::Close(p) => &p.attachment,
-        Request::Detach(p) => &p.attachment,
-        Request::Cancel(p) => &p.attachment,
-        Request::RespondInteraction(p) => &p.attachment,
-        Request::Invoke(p) => &p.attachment,
-        Request::Submit(p) => &p.attachment,
-        Request::Resource(p) | Request::Presentation(p) => &p.attachment,
-        Request::Steer(p) => &p.attachment,
-        Request::Transfer(p) => &p.attachment,
-        Request::StreamInput(p) => &p.attachment,
-    })
-}
 pub(crate) fn answers(request: &Request, response: &Response) -> bool {
     match (request, response) {
         (_, Response::Rejected(_))
@@ -117,13 +102,7 @@ pub(crate) fn answers(request: &Request, response: &Response) -> bool {
                 SessionTarget::Existing(id) => *id == actual.session,
                 SessionTarget::Create(_) => true,
             };
-            let mode = match &r.access {
-                AttachAccess::Observe => AttachMode::Observer,
-                AttachAccess::AcquireController | AttachAccess::ReplaceController { .. } => {
-                    AttachMode::Controller
-                }
-            };
-            target && mode == actual.mode
+            target && r.access.mode() == actual.mode
         }
         (Request::Detach(r), Response::Detached(id)) => r.attachment == *id,
         (Request::Close(_), Response::Closed(_)) => true,

@@ -205,6 +205,24 @@ ControlHeartbeat Heartbeat(Heartbeat) => "control.heartbeat" None, "Signal liven
 ControlReplay Replay(Replay) => "control.replay" None, "Resume a retained stream.";
 }
 }
+impl Request {
+    /// Return the requested attachment address, without treating it as proof.
+    pub fn attachment(&self) -> Option<&AttachmentId> {
+        Some(match self {
+            Request::Discover(_) | Request::Attach(_) => return None,
+            Request::Detach(r) => &r.attachment,
+            Request::Close(r) => &r.attachment,
+            Request::Resource(r) | Request::Presentation(r) => &r.attachment,
+            Request::Submit(r) => &r.attachment,
+            Request::Cancel(r) => &r.attachment,
+            Request::Invoke(r) => &r.attachment,
+            Request::RespondInteraction(r) => &r.attachment,
+            Request::Steer(r) => &r.attachment,
+            Request::StreamInput(r) => &r.attachment,
+            Request::Transfer(r) => &r.attachment,
+        })
+    }
+}
 impl Event {
     /// Execution associated with this observation, if any.
     pub fn execution(&self) -> Option<&ExecutionId> {

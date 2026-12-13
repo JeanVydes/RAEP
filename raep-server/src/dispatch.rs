@@ -142,7 +142,8 @@ impl ProtocolServer {
                 _ => ServerError::CapabilityRequired,
             },
         )?;
-        let binding = request_policy::attachment(&request)
+        let binding = request
+            .attachment()
             .map(|id| self.find_binding(connection, id))
             .transpose()?;
         let contract = match &request {

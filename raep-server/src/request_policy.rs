@@ -24,23 +24,6 @@ pub(crate) enum PolicyError {
     UnknownContract,
 }
 
-/// Return the requested attachment address, without treating it as proof.
-pub(crate) fn attachment(request: &Request) -> Option<&AttachmentId> {
-    Some(match request {
-        Request::Discover(_) | Request::Attach(_) => return None,
-        Request::Detach(r) => &r.attachment,
-        Request::Close(r) => &r.attachment,
-        Request::Resource(r) | Request::Presentation(r) => &r.attachment,
-        Request::Submit(r) => &r.attachment,
-        Request::Cancel(r) => &r.attachment,
-        Request::Invoke(r) => &r.attachment,
-        Request::RespondInteraction(r) => &r.attachment,
-        Request::Steer(r) => &r.attachment,
-        Request::StreamInput(r) => &r.attachment,
-        Request::Transfer(r) => &r.attachment,
-    })
-}
-
 /// Resolve action semantics after looking up the server-issued attachment.
 /// Addressed subresources must still be proven to belong to that session;
 /// the check it returns is a request for authorization, never a grant.
@@ -49,7 +32,7 @@ pub(crate) fn authority<'a>(
     attached_session: Option<&SessionId>,
     contract: Option<&OperationDescriptor>,
 ) -> Result<RequestAuthority<'a>, PolicyError> {
-    let binding = attachment(request);
+    let binding = request.attachment();
     if binding.is_some() && attached_session.is_none() {
         return Err(PolicyError::AttachmentRequired);
     }
