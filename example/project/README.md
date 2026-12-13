@@ -45,6 +45,27 @@ cancellation and `Walkthrough complete.` The demonstration token is for
 loopback only. Never send it to an unverified origin. Deploy a real
 credential verifier, expiry and authenticated TLS outside this example.
 
+## Supply the two decisions from a terminal
+
+For a fresh server, run the client above with `RAEP_DEMO_INTERACTIVE=1`:
+
+```sh
+RAEP_DEMO_INTERACTIVE=1 cargo run --locked -p raep-example --bin client -- "$origin" ws
+```
+
+Type `approve` at the first prompt, then `cancel` at the second. Use `sse`
+instead of `ws` for HTTP/SSE. Other input stops the walkthrough without
+sending that decision. Respond promptly: the carrier deadline and the
+45-second overall limit still apply. With the variable unset, a task
+supplies those choices automatically.
+
+[decide](src/bin/client/conversation.rs) races a pending
+`receive_selectable()` against input from a separate thread. The editor
+is quiet while waiting for approval. Unexpected activity invalidates this
+demo's decision; it is not silently confirmed. When input wins, the same
+client sends the command to completion before resuming observation. The
+later reconnect is a separate replay demonstration, not needed for input.
+
 ## Read the application
 
 - [Agent composition](src/bin/agent/main.rs): supply six host ports, a

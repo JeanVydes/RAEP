@@ -67,6 +67,45 @@ async fn question(
     }
 }
 
+// Only the application owns the input policy. Keep one reader and one
+// mutable client. The UI thread never owns the connection or protocol state.
+async fn decide(
+    client: &mut Connection,
+    command: Request,
+    expected: &'static str,
+) -> Result<FrameId> {
+    let (ui, decision) = tokio::sync::oneshot::channel();
+    if std::env::var_os("RAEP_DEMO_INTERACTIVE").is_some() {
+        println!("Convert café to uppercase? Type {expected} for this walkthrough.");
+        std::thread::Builder::new().spawn(move || {
+            use std::io::{BufRead, Read};
+            let mut line = String::new();
+            let read = std::io::stdin().lock().take(32).read_line(&mut line);
+            if read.is_ok() && line.trim() == expected {
+                let _ = ui.send(command);
+            }
+        })?;
+    } else {
+        // Script the very same two choices in unattended runs.
+        tokio::spawn(async move {
+            let _ = ui.send(command);
+        });
+    }
+
+    // This editor stays silent at the challenge. If the host instead expires
+    // or revokes it, stop rather than act on a stale decision. A live UI can
+    // process progress here and keep selecting with the same decision future.
+    let command = tokio::select! {
+        frame = client.receive_selectable() => {
+            let item = frame?.ok_or("connection lost while deciding")?;
+            return Err(format!("draft changed before user input: {:?}", item.delivery).into());
+        },
+        result = decision => result.map_err(|_| "walkthrough stopped; no command sent")?,
+    };
+    // The read has relinquished its borrow. Never race a write against input.
+    Ok(client.send(request(command)?).await?)
+}
+
 pub(super) async fn edit(
     client: &mut Connection,
     binding: &Attachment,
@@ -80,7 +119,7 @@ pub(super) async fn edit(
         interaction: interaction.clone(),
         answer: InteractionAnswer::Approval(ApprovalDecision::Approve),
     });
-    let id = client.send(request(response)?).await?;
+    let id = decide(client, response, "approve").await?;
     let mut receipt = false;
     let mut text = None;
     let mut complete = false;
@@ -142,7 +181,7 @@ pub(super) async fn cancel(
         invocation: InvocationId::generate(),
         execution: execution.clone(),
     });
-    let id = client.send(request(cancel)?).await?;
+    let id = decide(client, cancel, "cancel").await?;
     let mut receipt = false;
     let mut terminal = None;
     while !receipt || terminal.is_none() {
