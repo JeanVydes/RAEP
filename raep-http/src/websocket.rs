@@ -27,6 +27,7 @@ use tokio::{
 };
 
 const WRITE_DEADLINE: Duration = Duration::from_secs(5);
+mod admission;
 mod upgrade;
 pub use upgrade::upgrade;
 const REQUEST_SLOTS: usize = 16;
@@ -62,7 +63,7 @@ async fn receive<A, U>(state: &Shared<A, U>, socket: &mut WebSocket) -> Result<F
 
 struct Stream<A, U> {
     _reader: Reader<A, U>,
-    pull: AbortHandle,
+    pull: Option<AbortHandle>,
     origin: FrameId,
 }
 
@@ -117,7 +118,7 @@ where
                         Err(error) if error.is_cancelled()=>{},
                         Err(_)=>return Err(()),
                         Ok((task,(id,pulled,batch)))=>{
-                            if self.readers.get(&id).is_some_and(|s|s.pull.id()==task) {
+                            if self.readers.get(&id).is_some_and(|s|s.pull.as_ref().is_some_and(|p|p.id()==task)) {
                                 self.emit(socket,id,pulled,batch).await?;
                             }
                         }
@@ -126,80 +127,6 @@ where
                 _=timer.tick()=>{},
             }
         }
-    }
-
-    fn enqueue(&mut self, frame: Frame) -> Option<Frame> {
-        let id = frame.id().clone();
-        let urgent = matches!(
-            &frame,
-            Frame::Control(_)
-                | Frame::Request(Envelope {
-                    message: Request::Cancel(_),
-                    ..
-                })
-        );
-        let max = if urgent {
-            REQUEST_SLOTS + CONTROL_RESERVE
-        } else {
-            REQUEST_SLOTS
-        };
-        if self.commands.len() >= max {
-            return Some(reject(
-                id,
-                failure(Code::ResourceExhausted, "request window full"),
-            ));
-        }
-        let (tx, rx) = oneshot::channel();
-        let before = self.tail.replace(rx);
-        let state = Arc::clone(&self.state);
-        let context = self.context.clone();
-        self.commands.spawn(async move {
-            if let Some(previous) = before {
-                let _ = previous.await;
-            }
-            let release = AdmissionBarrier::new(move || {
-                let _ = tx.send(());
-            });
-            let mut replay = None;
-            let answer = match frame {
-                Frame::Request(request) => Some(Frame::Response(
-                    state
-                        .server
-                        .dispatch_ordered(
-                            &context,
-                            request,
-                            &state.authorizer,
-                            now(),
-                            Some(release),
-                        )
-                        .await,
-                )),
-                Frame::Control(control) => {
-                    let target = match &control.message {
-                        Control::Replay(r) => Some(r.attachment.clone()),
-                        _ => None,
-                    };
-                    let result = state
-                        .server
-                        .control(&context, control, &state.authorizer, now())
-                        .await;
-                    drop(release);
-                    match result {
-                        Ok(()) => {
-                            replay = target;
-                            None
-                        }
-                        Err(e) => Some(reject(id, e)),
-                    }
-                }
-                Frame::Response(_) | Frame::Event(_) => Some(reject(
-                    id,
-                    failure(Code::ProtocolViolation, "unexpected message direction"),
-                )),
-            };
-            Completion { answer, replay }
-        });
-        None
     }
 
     fn pull(&mut self, id: AttachmentId) -> AbortHandle {
@@ -216,8 +143,10 @@ where
 
     fn renew(&mut self, id: AttachmentId) {
         if let Some(mut stream) = self.readers.remove(&id) {
-            stream.pull.abort();
-            stream.pull = self.pull(id.clone());
+            if let Some(pull) = stream.pull.take() {
+                pull.abort();
+            }
+            stream.pull = Some(self.pull(id.clone()));
             self.readers.insert(id, stream);
         }
     }
@@ -239,14 +168,14 @@ where
                         id,
                         Stream {
                             _reader: reader,
-                            pull,
+                            pull: Some(pull),
                             origin: answer.header.metadata.request.clone(),
                         },
                     );
                 }
                 Reply::Detached(id) => {
-                    if let Some(stream) = self.readers.remove(id) {
-                        stream.pull.abort();
+                    if let Some(pull) = self.readers.remove(id).and_then(|s| s.pull) {
+                        pull.abort();
                     }
                 }
                 _ => {}

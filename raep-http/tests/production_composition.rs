@@ -93,6 +93,54 @@ async fn one_effect_replays_with_fresh_correlation_and_sse_ack() {
     let position = event.header.metadata.position;
     assert_eq!(position.stream, binding.stream);
     assert_eq!(position.sequence.get(), 1);
+    let rewind = || {
+        Frame::Control(Envelope::new(
+            FrameId::generate(),
+            0,
+            (),
+            Control::Replay(Replay {
+                attachment: binding.attachment.clone(),
+                after: None,
+            }),
+        ))
+    };
+    let (status, rejection) = post(&app, "alice", Some(&conn), rewind()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(matches!(
+        rejection,
+        Some(Frame::Response(Envelope {
+            message: Response::Rejected(ProtocolError {
+                code: ErrorCode::Standard(StandardErrorCode::Conflict),
+                ..
+            }),
+            ..
+        }))
+    ));
+    drop(stream);
+    assert_eq!(
+        post(&app, "alice", Some(&conn), rewind()).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let mut resumed = app
+        .clone()
+        .oneshot(get())
+        .await
+        .unwrap()
+        .into_body()
+        .into_data_stream();
+    let bytes = tokio::time::timeout(Duration::from_secs(3), resumed.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let records = raep_transport::SseDecoder::default().feed(&bytes).unwrap();
+    let Some(raep_transport::SseRecord::Event(record)) = records.first() else {
+        panic!("not a replayed SSE event")
+    };
+    let replayed = raep_transport::SseCodec::default().decode(record).unwrap();
+    assert_eq!(replayed.header.metadata.position, position);
+    assert_eq!(replayed.header.id, event.header.id);
+    assert_eq!(host.count.load(Ordering::SeqCst), 1);
     let ack = Ack {
         attachment: binding.attachment,
         position,

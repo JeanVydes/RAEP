@@ -1,5 +1,5 @@
 //! HTTP POST transports one bounded typed frame. Negotiation does not grant access.
-use crate::state::{failure, now, reject, status, Shared};
+use crate::state::{failure, now, reject, status, Reader, Shared};
 use axum::{
     body::Bytes,
     extract::State,
@@ -54,14 +54,30 @@ pub(crate) async fn commands<A: Authorizer + Sync, U: Authenticator>(
                         .dispatch(&context, request, &state.authorizer, now())
                         .await,
                 ),
-                Frame::Control(control) => match state
-                    .server
-                    .control(&context, control, &state.authorizer, now())
-                    .await
-                {
-                    Ok(()) => return StatusCode::NO_CONTENT.into_response(),
-                    Err(e) => reject(id, e),
-                },
+                Frame::Control(control) => {
+                    // A POST cannot invalidate a batch already in flight on an
+                    // active SSE/WS reader. Close SSE before POST replay, or
+                    // reconnect SSE with Last-Event-ID on the same attachment.
+                    let _claim = if let Control::Replay(replay) = &control.message {
+                        if let Err(e) = state.server.attachment(&context, &replay.attachment) {
+                            return encode(&state, reject(id, e));
+                        }
+                        match Reader::claim(&state, replay.attachment.clone()) {
+                            Ok(reader) => Some(reader),
+                            Err(e) => return encode(&state, reject(id, e)),
+                        }
+                    } else {
+                        None
+                    };
+                    match state
+                        .server
+                        .control(&context, control, &state.authorizer, now())
+                        .await
+                    {
+                        Ok(()) => return StatusCode::NO_CONTENT.into_response(),
+                        Err(e) => reject(id, e),
+                    }
+                }
                 Frame::Event(_) | Frame::Response(_) => reject(
                     id,
                     failure(Code::ProtocolViolation, "unexpected message direction"),
