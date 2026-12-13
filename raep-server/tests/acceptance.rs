@@ -231,3 +231,31 @@ fn a_slow_host_effect_does_not_block_an_independent_session() {
         assert_eq!(f.host.calls.load(Ordering::SeqCst), 2);
     })
 }
+
+#[test]
+fn peer_cannot_interrupt_delivery_by_sending_a_server_control() {
+    run(async {
+        let f = Fixture::new(1);
+        let attachment = f.attach("known", AttachAccess::Observe).await.unwrap();
+        let notice = Control::DeliveryInterrupted(DeliveryInterrupted {
+            attachment: attachment.clone(),
+            error: ProtocolError::new(ErrorCode::Standard(StandardErrorCode::Forbidden), "denied"),
+        });
+        let error = f
+            .server
+            .control(
+                &f.connection,
+                Envelope::new(FrameId::generate(), 0, (), notice),
+                f.host.as_ref(),
+                1_900_000_000_000,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            ErrorCode::Standard(StandardErrorCode::ProtocolViolation)
+        );
+        assert!(f.server.attachment(&f.connection, &attachment).is_ok());
+        assert_eq!(f.host.calls.load(Ordering::SeqCst), 0);
+    })
+}

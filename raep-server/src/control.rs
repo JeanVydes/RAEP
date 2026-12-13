@@ -41,6 +41,14 @@ impl ProtocolServer {
             Control::Ack(ack) => &ack.attachment,
             Control::Replay(replay) => &replay.attachment,
             Control::Heartbeat(_) => return Ok(()),
+            Control::DeliveryInterrupted(_) => {
+                return Err(ServerError::Wire(ProtocolError::new(
+                    raep_types::ErrorCode::Standard(
+                        raep_types::StandardErrorCode::ProtocolViolation,
+                    ),
+                    "delivery interruption is server-only",
+                )));
+            }
             Control::Hello(_) | Control::Negotiate(_) | Control::Welcome(_) => {
                 return Err(ServerError::InvalidFrame(
                     "handshake control after negotiation".into(),
@@ -88,6 +96,7 @@ impl ProtocolServer {
             Control::Hello(_)
             | Control::Negotiate(_)
             | Control::Welcome(_)
+            | Control::DeliveryInterrupted(_)
             | Control::Heartbeat(_) => {
                 Err(ServerError::InvalidFrame("unexpected bound control".into()))
             }

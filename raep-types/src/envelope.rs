@@ -202,6 +202,7 @@ ControlNegotiate Negotiate(Negotiate) => "control.negotiate" None, "Identify cli
 ControlWelcome Welcome(Welcome) => "control.welcome" None, "Establish negotiated support.";
 ControlAck Ack(Ack) => "control.ack" None, "Acknowledge a delivered position.";
 ControlHeartbeat Heartbeat(Heartbeat) => "control.heartbeat" None, "Signal liveness.";
+ControlDeliveryInterrupted DeliveryInterrupted(DeliveryInterrupted) => "control.delivery_interrupted" None, "Server to client only: stop delivery on the named attachment without settling any request.";
 ControlReplay Replay(Replay) => "control.replay" None, "Resume a retained stream.";
 }
 }

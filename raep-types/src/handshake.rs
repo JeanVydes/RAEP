@@ -68,6 +68,16 @@ pub struct Replay {
     pub after: Option<StreamPosition>,
 }
 
+/// Server-only notice that one active delivery reader stopped.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeliveryInterrupted {
+    /// Affected logical binding, not a request correlation.
+    pub attachment: AttachmentId,
+    /// Why delivery stopped, including authorized replay gap bounds when applicable.
+    pub error: ProtocolError,
+}
+
 /// List visible agents and operation contracts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
