@@ -5,21 +5,31 @@
 //! an external host's storage latency.
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
-use raep_client::StreamTracker;
+use futures_util::{SinkExt, StreamExt};
+use raep_client::{Carrier, Client, Correlated, Delivery, StreamTracker};
 use raep_core::{ReplayWindow, Sequencer};
 use raep_memory::MemoryJournal;
-use raep_ports::{DurableSessionJournal, JournalEntry};
+use raep_ports::{
+    Authenticator, Authorizer, BoxFuture, DurableSessionJournal, ExecutionControl, ExecutionId,
+    ExecutionObservationFuture, ExecutionObservationPort, JournalEntry, Principal, RuntimeError,
+};
 use raep_server::admission::AdmissionPipeline;
 use raep_server::delivery::SessionDelivery;
+use raep_server::runtime::{Absent, RuntimeCapabilities};
 use raep_server::{CarrierProtocolServer, ProtocolServer, ServerConfig};
-use raep_types::{Envelope, FrameType, StandardFrameType};
+use raep_types::{
+    CancelTurn, Envelope, ExecutionObservation, ExecutionOutcome, FrameType, SessionId,
+    StandardFrameType, UserInput,
+};
 use serde_json::json;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
 
 fn frame(sequence: Option<u64>) -> Envelope<serde_json::Value> {
     let mut frame = Envelope::new(
@@ -363,6 +373,339 @@ fn durable_journal_delivery(criterion: &mut Criterion) {
     drop(live_server);
 }
 
+#[derive(Debug)]
+struct WebSocketBenchError(String);
+
+impl std::fmt::Display for WebSocketBenchError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WebSocketBenchError {}
+
+struct WebSocketBenchCarrier(
+    WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+);
+
+impl Carrier for WebSocketBenchCarrier {
+    type Error = WebSocketBenchError;
+
+    fn send<'a>(
+        &'a mut self,
+        envelope: Envelope<serde_json::Value>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a {
+        async move {
+            let text = serde_json::to_string(&envelope)
+                .map_err(|error| WebSocketBenchError(error.to_string()))?;
+            self.0
+                .send(Message::Text(text.into()))
+                .await
+                .map_err(|error| WebSocketBenchError(error.to_string()))
+        }
+    }
+
+    fn recv(
+        &mut self,
+    ) -> impl Future<Output = Result<Option<Envelope<serde_json::Value>>, Self::Error>> + Send {
+        async move {
+            loop {
+                match self.0.next().await {
+                    Some(Ok(Message::Text(text))) => {
+                        let frame = serde_json::from_str(text.as_str())
+                            .map_err(|error| WebSocketBenchError(error.to_string()))?;
+                        return Ok(Some(frame));
+                    }
+                    Some(Ok(Message::Close(_))) | None => return Ok(None),
+                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => continue,
+                    Some(Ok(Message::Binary(_))) => {
+                        return Err(WebSocketBenchError("unexpected binary message".to_owned()))
+                    }
+                    Some(Err(error)) => return Err(WebSocketBenchError(error.to_string())),
+                }
+            }
+        }
+    }
+
+    fn shutdown(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        async move {
+            self.0
+                .send(Message::Close(None))
+                .await
+                .map_err(|error| WebSocketBenchError(error.to_string()))
+        }
+    }
+}
+
+#[derive(Clone)]
+struct BenchmarkExecution;
+
+impl ExecutionControl for BenchmarkExecution {
+    type Error = RuntimeError;
+
+    fn submit<'a>(
+        &'a self,
+        _session: &'a raep_domain::EntityId,
+        _input: UserInput,
+    ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
+        Box::pin(async { ExecutionId::new("bench-execution") })
+    }
+
+    fn submit_idempotent<'a>(
+        &'a self,
+        _session: &'a raep_domain::EntityId,
+        _input: UserInput,
+        key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<ExecutionId, Self::Error>> {
+        Box::pin(async move { ExecutionId::new(key.operation()) })
+    }
+
+    fn steer<'a>(
+        &'a self,
+        _execution: &'a ExecutionId,
+        _input: UserInput,
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<raep_types::SteeringState, Self::Error>> {
+        Box::pin(async { Err(RuntimeError::Unsupported) })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        _execution: &'a ExecutionId,
+        _request: CancelTurn,
+    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[derive(Clone)]
+struct BenchmarkObservations;
+
+impl ExecutionObservationPort for BenchmarkObservations {
+    type Error = RuntimeError;
+
+    fn next<'a>(
+        &'a self,
+        _execution: &'a ExecutionId,
+        after_cursor: u64,
+    ) -> ExecutionObservationFuture<'a, Self::Error> {
+        Box::pin(async move {
+            Ok((after_cursor == 0).then_some((
+                1,
+                ExecutionObservation::Settled(ExecutionOutcome::Completed {
+                    stop_reason: Some("benchmark".to_owned()),
+                }),
+            )))
+        })
+    }
+}
+
+#[derive(Clone)]
+struct BenchmarkAuthenticator;
+
+impl Authenticator for BenchmarkAuthenticator {
+    type Error = raep_http::auth::AuthError;
+
+    fn authenticate<'a>(
+        &'a self,
+        credential: &'a str,
+    ) -> BoxFuture<'a, Result<raep_ports::Authentication, Self::Error>> {
+        Box::pin(async move {
+            if credential != "bench" {
+                return Err(raep_http::auth::AuthError::Invalid);
+            }
+            Ok(raep_ports::Authentication {
+                principal: Principal::new("benchmark", None, json!({})),
+                expires_at_millis: None,
+            })
+        })
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        credential: &'a str,
+    ) -> BoxFuture<'a, Result<raep_ports::Authentication, Self::Error>> {
+        self.authenticate(credential)
+    }
+}
+
+#[derive(Clone)]
+struct BenchmarkAuthorizer;
+
+impl Authorizer for BenchmarkAuthorizer {
+    type Error = std::convert::Infallible;
+
+    fn authorize<'a>(
+        &'a self,
+        _principal: &'a str,
+        _scope: &'a raep_domain::Scope,
+    ) -> BoxFuture<'a, Result<raep_ports::Authorization, Self::Error>> {
+        Box::pin(async { Ok(raep_ports::Authorization::Allowed) })
+    }
+}
+
+async fn connect_benchmark_carrier(address: SocketAddr) -> WebSocketBenchCarrier {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = format!("ws://{address}/raep/v1/ws")
+        .into_client_request()
+        .expect("valid benchmark URL");
+    request
+        .headers_mut()
+        .insert("Sec-WebSocket-Protocol", "raep.v1".parse().expect("header"));
+    request
+        .headers_mut()
+        .insert("Authorization", "Bearer bench".parse().expect("header"));
+    let (socket, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .expect("benchmark client connects");
+    WebSocketBenchCarrier(socket)
+}
+
+fn production_websocket(criterion: &mut Criterion) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("benchmark runtime");
+    let (address, server_task) = runtime.block_on(async {
+        let capabilities = RuntimeCapabilities::<
+            Absent,
+            BenchmarkExecution,
+            BenchmarkObservations,
+            Absent,
+            Absent,
+            Absent,
+        >::shared(
+            None,
+            Some(BenchmarkExecution),
+            Some(BenchmarkObservations),
+            None,
+            None,
+            None,
+            None,
+        );
+        let server = ProtocolServer::with_runtime(ServerConfig::default(), capabilities)
+            .expect("benchmark server configuration");
+        server.session("bench-session").expect("benchmark session");
+        let state = raep_http::router::shared_state(
+            server,
+            BenchmarkAuthorizer,
+            BenchmarkAuthenticator,
+            32,
+        )
+        .expect("benchmark carrier state");
+        let app = raep_http::router::router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind benchmark server");
+        let address = listener.local_addr().expect("benchmark address");
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (address, task)
+    });
+    let session_id = SessionId::new("bench-session").expect("valid session id");
+    let (mut client, attachment_id) = runtime.block_on(async {
+        let mut client = Client::connect(connect_benchmark_carrier(address).await, &[], 256)
+            .await
+            .expect("client handshake");
+        let mut attach = Envelope::new(
+            FrameType::Standard(StandardFrameType::SessionAttach),
+            json!({"agent_id": "benchmark", "mode": "controller"}),
+            0,
+        );
+        attach.session_id = session_id.as_str().to_owned();
+        let attachment = client.send(attach).await.expect("send attach");
+        loop {
+            let processed = tokio::time::timeout(Duration::from_secs(5), client.receive())
+                .await
+                .expect("attachment response arrives")
+                .expect("client receives attachment response")
+                .expect("server remains connected");
+            if processed.frame.kind == FrameType::Standard(StandardFrameType::SessionAttached) {
+                break;
+            }
+        }
+        (client, attachment)
+    });
+
+    let mut group = criterion.benchmark_group("production_loopback");
+    group.sample_size(10);
+    group.warm_up_time(Duration::from_millis(250));
+    group.measurement_time(Duration::from_secs(2));
+    group.bench_function("websocket_submit_observe_ack", |bencher| {
+        bencher.iter(|| {
+            runtime.block_on(async {
+                let mut input = Envelope::new(
+                    FrameType::Standard(StandardFrameType::UserInput),
+                    serde_json::to_value(
+                        UserInput::prompt("measure the real RAEP carrier path").expect("input"),
+                    )
+                    .expect("encode input"),
+                    0,
+                );
+                input.session_id = session_id.as_str().to_owned();
+                input.turn_id = Some(
+                    raep_types::TurnId::new(format!("turn-{}", input.id.as_str()))
+                        .expect("bounded benchmark turn id"),
+                );
+                let request_id = client.send(input).await.expect("send user input");
+                let mut got_result = false;
+                let mut events = 0usize;
+                while !got_result || events < 2 {
+                    let processed = tokio::time::timeout(Duration::from_secs(5), client.receive())
+                        .await
+                        .unwrap_or_else(|_| panic!("production response timed out: result={got_result}, events={events}, cursor={}", client.cursor()))
+                        .expect("client receives response")
+                        .expect("server remains connected");
+                    if matches!(processed.delivery, Delivery::Deliver { .. }) {
+                        client
+                            .confirm_processed(&processed)
+                            .expect("apply the sequenced event");
+                        events += 1;
+                    }
+                    if processed.frame.kind
+                        == FrameType::Standard(StandardFrameType::OperationResult)
+                        && matches!(
+                            processed.correlation,
+                            Correlated::Answer { ref request, .. } if request == &request_id
+                        )
+                    {
+                        got_result = true;
+                    }
+                }
+                let ack = client
+                    .acknowledge_confirmed(&session_id, attachment_id.as_str(), 0)
+                    .await
+                    .expect("send application-confirmed ACK")
+                    .expect("new event advances ACK");
+                loop {
+                    let processed = tokio::time::timeout(Duration::from_secs(5), client.receive())
+                        .await
+                        .expect("ACK result arrives")
+                        .expect("client receives ACK result")
+                        .expect("server remains connected");
+                    if matches!(
+                        processed.correlation,
+                        Correlated::Answer { ref request, .. } if request == &ack
+                    ) {
+                        black_box(processed.frame.payload);
+                        break;
+                    }
+                }
+                black_box(events)
+            })
+        });
+    });
+    group.finish();
+    runtime.block_on(async {
+        client.shutdown().await.expect("client shutdown");
+        server_task.abort();
+    });
+}
+
 criterion_group!(
     benches,
     sequencing,
@@ -370,6 +713,7 @@ criterion_group!(
     replay,
     admission,
     client_delivery,
-    durable_journal_delivery
+    durable_journal_delivery,
+    production_websocket
 );
 criterion_main!(benches);

@@ -31,6 +31,10 @@ where
     Router::new()
         .route("/raep/v1/ws", get(websocket::upgrade::<A, U>))
         .route("/raep/v1/info", get(info::<A, U>))
+        .route(
+            "/raep/v1/operations",
+            get(crate::resources::operations::<A, U>),
+        )
         .route("/raep/v1/health/live", get(health_live))
         .route(
             "/raep/v1/sessions/{session_id}/events",
@@ -43,6 +47,10 @@ where
         .route(
             "/raep/v1/sessions/{session_id}/history",
             get(crate::resources::history::<A, U>),
+        )
+        .route(
+            "/raep/v1/sessions/{session_id}/presentation",
+            get(crate::resources::presentation::<A, U>),
         )
         .route(
             "/raep/v1/sessions/{session_id}/configuration",

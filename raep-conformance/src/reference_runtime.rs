@@ -76,7 +76,7 @@ struct ReferenceState {
     configuration_revision: BTreeMap<String, u64>,
     deferred_configuration: BTreeMap<String, Value>,
     views: BTreeMap<String, (u64, raep_types::View)>,
-    jobs: BTreeMap<String, (raep_types::JobState, Vec<raep_types::OutputChunk>)>,
+    jobs: BTreeMap<(String, String), (raep_types::JobState, Vec<raep_types::OutputChunk>)>,
     next: u64,
 }
 
@@ -304,8 +304,10 @@ impl ExecutionControl for ReferenceRuntime {
         &'a self,
         _execution: &'a ExecutionId,
         _input: UserInput,
-    ) -> BoxFuture<'a, Result<(), Self::Error>> {
-        Box::pin(async { Ok(()) })
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<raep_types::SteeringState, Self::Error>> {
+        Box::pin(async { Ok(raep_types::SteeringState::Accepted) })
     }
 
     fn cancel<'a>(
@@ -546,15 +548,17 @@ impl ReferenceRuntime {
     /// Records a job with its retained output.
     pub fn record_job(
         &mut self,
+        resource: &str,
         id: &str,
         job_state: raep_types::JobState,
         output: Vec<raep_types::OutputChunk>,
     ) -> Result<(), ReferenceFailure> {
         let mut state = self.lock_state();
-        if state.jobs.contains_key(id) {
+        let key = (resource.to_owned(), id.to_owned());
+        if state.jobs.contains_key(&key) {
             return Err(ReferenceFailure::Exhausted);
         }
-        state.jobs.insert(id.to_owned(), (job_state, output));
+        state.jobs.insert(key, (job_state, output));
         Ok(())
     }
 
@@ -584,19 +588,21 @@ impl raep_ports::JobControl for ReferenceRuntime {
 
     fn state<'a>(
         &'a self,
+        resource: &'a EntityId,
         job: &'a EntityId,
     ) -> BoxFuture<'a, Result<Option<raep_types::JobState>, Self::Error>> {
         Box::pin(async move {
             Ok(self
                 .lock_state()
                 .jobs
-                .get(job.as_str())
+                .get(&(resource.as_str().to_owned(), job.as_str().to_owned()))
                 .map(|(state, _)| state.clone()))
         })
     }
 
     fn output<'a>(
         &'a self,
+        resource: &'a EntityId,
         job: &'a EntityId,
         from_index: u64,
         limit: usize,
@@ -605,21 +611,29 @@ impl raep_ports::JobControl for ReferenceRuntime {
             let state = self.lock_state();
             let chunks = state
                 .jobs
-                .get(job.as_str())
+                .get(&(resource.as_str().to_owned(), job.as_str().to_owned()))
                 .map(|(_, chunks)| chunks.as_slice())
                 .unwrap_or_default();
             Ok(chunks
                 .iter()
-                .skip(usize::try_from(from_index).unwrap_or(usize::MAX))
+                .filter(|chunk| chunk.index >= from_index)
                 .take(limit)
                 .cloned()
                 .collect())
         })
     }
 
-    fn cancel<'a>(&'a self, job: &'a EntityId) -> BoxFuture<'a, Result<(), Self::Error>> {
+    fn cancel<'a>(
+        &'a self,
+        resource: &'a EntityId,
+        job: &'a EntityId,
+    ) -> BoxFuture<'a, Result<(), Self::Error>> {
         Box::pin(async move {
-            match self.lock_state().jobs.get_mut(job.as_str()) {
+            match self
+                .lock_state()
+                .jobs
+                .get_mut(&(resource.as_str().to_owned(), job.as_str().to_owned()))
+            {
                 Some((state, _)) if *state == raep_types::JobState::Running => {
                     *state = raep_types::JobState::Killed;
                     Ok(())
@@ -637,22 +651,27 @@ impl raep_ports::JobControl for ReferenceRuntime {
         Box::pin(async move {
             let state = self.lock_state();
             let limit = query.limit.unwrap_or(100);
-            let wanted = query
-                .status
-                .as_deref()
-                .map(|status| status.to_ascii_uppercase());
+            let wanted = query.status.as_ref().map(|statuses| {
+                statuses
+                    .iter()
+                    .map(|status| status.to_ascii_uppercase())
+                    .collect::<Vec<_>>()
+            });
             // The limit is applied while collecting, never after building the
             // whole list.
             Ok(state
                 .jobs
                 .iter()
+                .filter(|((resource, _), _)| resource == query.resource.as_str())
                 .filter(|(_, (state, _))| {
-                    wanted
-                        .as_deref()
-                        .is_none_or(|wanted| format!("{state:?}").eq_ignore_ascii_case(wanted))
+                    wanted.as_ref().is_none_or(|wanted| {
+                        wanted
+                            .iter()
+                            .any(|wanted| format!("{state:?}").eq_ignore_ascii_case(wanted))
+                    })
                 })
                 .take(usize::try_from(limit).unwrap_or(usize::MAX))
-                .map(|(id, (state, chunks))| raep_ports::JobSummary {
+                .map(|((_, id), (state, chunks))| raep_ports::JobSummary {
                     id: EntityId::new(id.clone()).unwrap_or_else(|_| EntityId::new("job").unwrap()),
                     state: state.clone(),
                     output_chunks: chunks.len() as u64,

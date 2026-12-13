@@ -51,6 +51,58 @@ pub enum ToolRisk {
     High,
 }
 
+/// Who may decide one tool approval request.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApproverKind {
+    /// The active session controller.
+    Controller,
+    /// Members of the named group.
+    Group,
+    /// A named user.
+    User,
+}
+
+/// Optional approval quorum routing metadata.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ApproverRouting {
+    /// Eligible approver class.
+    pub kind: ApproverKind,
+    /// Group identity for `kind: group`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    /// Number of approvals required.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quorum: Option<u32>,
+    /// Number of eligible approvers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eligible: Option<u32>,
+}
+
+/// Server request for a controller or approval policy to decide a tool call.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolApprovalRequest {
+    /// Unique server-generated approval identity.
+    pub approval_id: String,
+    /// Tool call requiring a decision.
+    pub tool_call_id: String,
+    /// Tool name.
+    pub tool_name: String,
+    /// Arguments the runtime intends to pass to the tool.
+    pub arguments: Value,
+    /// Risk classification used by policy.
+    pub risk: ToolRisk,
+    /// Decision deadline in Unix milliseconds.
+    pub expires_at: i64,
+    /// Optional routing and quorum information.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvers: Option<ApproverRouting>,
+    /// Safe explanation of the approval requirement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// Declared side effects of a tool.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -139,7 +191,7 @@ pub struct JobResult {
 pub struct OutputChunk {
     /// Stream name, normally `stdout` or `stderr`.
     pub stream: String,
-    /// Chunk position within that stream.
+    /// Monotonic chunk position within the job, shared across streams.
     pub index: u64,
     /// UTF-8 output fragment.
     pub data: String,

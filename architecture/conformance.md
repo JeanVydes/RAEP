@@ -36,10 +36,14 @@ An unsupported profile is never reported as passing.
 
 A reference server and an application using the same RAEP server library are
 different runtime integrations, not independent protocol implementations.
-Independent interoperability requires independent implementations (e.g. a
-non-Rust client) that actually exist and pass. This repository does not claim
-the RFC's stability criterion is met: only the reference implementation
-exists here.
+`raep-conformance/tests/independent_websocket.py` is a separate, standard-
+library Python implementation of the WebSocket handshake, framing and the
+core attach/replay/ACK/resume interaction. The cross-matrix test runs both the
+Rust and Python clients against both the Rust server and Python peer server.
+It also checks correlated unsupported-operation errors. This is independent
+evidence for that core WebSocket profile only; it does not establish
+interoperability for the RFC's other profiles or satisfy the document-wide
+stability criterion.
 
 ## Reference runtime
 

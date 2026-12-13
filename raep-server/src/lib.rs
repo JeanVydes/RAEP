@@ -24,7 +24,6 @@ pub mod delivery;
 pub mod dispatch;
 pub mod idempotency;
 pub mod observations;
-pub mod persistence;
 pub mod runtime;
 
 use admission::AdmissionPipeline;
@@ -124,6 +123,9 @@ pub enum ServerError {
     /// The addressed session is not tracked by this server.
     #[error("the session was not found")]
     SessionNotFound,
+    /// The addressed job does not exist within the authorized session.
+    #[error("the job was not found")]
+    JobNotFound,
     /// The session directory reached its configured bound.
     #[error("at most {max} sessions can be tracked")]
     SessionLimit {
@@ -133,6 +135,9 @@ pub enum ServerError {
     /// The runtime does not expose the capability the operation needs.
     #[error("capability required: {0}")]
     CapabilityRequired(String),
+    /// A descriptor cannot be registered without an installed invocation port.
+    #[error("the runtime operation invocation port is not installed")]
+    OperationHandlerMissing,
     /// The caller is not authorized for this operation on this resource.
     #[error("forbidden: {0}")]
     Forbidden(String),
@@ -171,8 +176,10 @@ impl ServerError {
             Self::Delivery(_) => "INVALID_FRAME",
             Self::NotAccepting => "UNAVAILABLE",
             Self::SessionNotFound => "SESSION_NOT_FOUND",
+            Self::JobNotFound => "JOB_NOT_FOUND",
             Self::SessionLimit { .. } => "UNAVAILABLE",
             Self::CapabilityRequired(_) => "CAPABILITY_REQUIRED",
+            Self::OperationHandlerMissing => "CAPABILITY_REQUIRED",
             Self::Forbidden(_) => "FORBIDDEN",
             Self::Unauthenticated | Self::Expired => "UNAUTHENTICATED",
             Self::NotAuthorizedAttachment => "FORBIDDEN",
@@ -287,6 +294,26 @@ impl SessionState {
             .ok_or(ServerError::SessionNotFound)
     }
 
+    /// Returns the single active execution owned by a principal in this
+    /// session, if one exists.
+    pub fn active_execution_for(
+        &self,
+        principal: &str,
+    ) -> Result<Option<(String, raep_ports::ExecutionId)>, ServerError> {
+        let mut active = self
+            .executions
+            .iter()
+            .filter(|(_, (_, owner))| owner == principal)
+            .map(|(turn, (execution, _))| (turn.clone(), execution.clone()));
+        let first = active.next();
+        if active.next().is_some() {
+            return Err(ServerError::InvalidState(
+                "more than one active execution is registered for the principal".to_owned(),
+            ));
+        }
+        Ok(first)
+    }
+
     /// Forgets a turn mapping after its execution observation stream ends.
     pub fn finish_execution_mapping(
         &mut self,
@@ -312,7 +339,7 @@ pub struct SessionHandle {
     inner: Arc<Mutex<SessionState>>,
     delivery_notify: Arc<tokio::sync::Notify>,
     max_frame_bytes: usize,
-    journal: Option<Arc<dyn persistence::DurableSessionJournal>>,
+    journal: Option<Arc<dyn raep_ports::DurableSessionJournal>>,
     publish_lock: Arc<tokio::sync::Mutex<()>>,
     admission_order: Arc<tokio::sync::Mutex<()>>,
     recovery_lock: Arc<tokio::sync::Mutex<()>>,
@@ -379,6 +406,12 @@ pub trait CarrierProtocolServer: Send + Sync {
         session: &'a raep_domain::EntityId,
         request: &'a raep_types::HistoryPageRequest,
     ) -> BoxFuture<'a, Result<Option<raep_types::HistoryPageOutcome>, raep_ports::RuntimeError>>;
+    /// Reads a bounded semantic presentation when exposed.
+    fn presentation_view<'a>(
+        &'a self,
+        resource: &'a str,
+        known_revision: Option<u64>,
+    ) -> BoxFuture<'a, Result<Option<raep_types::ViewOutcome>, raep_ports::RuntimeError>>;
     /// Reads effective configuration when exposed.
     fn effective_configuration<'a>(
         &'a self,
@@ -766,7 +799,7 @@ impl SessionHandle {
                 .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
             let fencing_token = self.storage_fence(session_id).await?;
             if let Err(error) = journal
-                .append_accepted_submission(
+                .append_and_settle_operation(
                     raep_ports::JournalEntry {
                         session: session_id.to_owned(),
                         sequence,
@@ -808,6 +841,94 @@ impl SessionHandle {
         self.lock()
             .admission_mut()
             .settle(reservation, value, true, recorded_at_millis)?;
+        Ok(crate::dispatch::Outcome::Executed { outcome })
+    }
+
+    /// Atomically commits a correlated milestone and its idempotent outcome
+    /// before making either visible in local session state.
+    pub(crate) async fn publish_operation_event(
+        &self,
+        session_id: &str,
+        kind: StandardFrameType,
+        payload: Value,
+        turn_id: Option<raep_types::TurnId>,
+        receipt: &crate::admission::OperationReceipt,
+        reservation: &raep_core::Reservation,
+        outcome: raep_types::OperationResult,
+        timestamp: i64,
+    ) -> Result<crate::dispatch::Outcome, ServerError> {
+        if !self.resource_is_current() {
+            return Err(ServerError::InvalidState(
+                "the session resource generation was replaced".to_owned(),
+            ));
+        }
+        if self.journal_failed.load(Ordering::Acquire)
+            || !self.journal_loaded.load(Ordering::Acquire)
+        {
+            return Err(ServerError::Journal(
+                "the durable stream is unavailable or has not been recovered".to_owned(),
+            ));
+        }
+        let reference = raep_types::FrameId::new(receipt.key.operation().to_owned())
+            .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
+        let fingerprint =
+            raep_core::Fingerprint::new(receipt.fingerprint.clone()).map_err(|_| {
+                ServerError::InvalidState("the admitted fingerprint is invalid".to_owned())
+            })?;
+        let outcome_value = serde_json::to_value(&outcome)
+            .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
+        let _writer = self.publish_lock.lock().await;
+        if !self.resource_is_current() {
+            return Err(ServerError::InvalidState(
+                "the session resource generation was replaced".to_owned(),
+            ));
+        }
+        let event = self.lock().delivery_mut().prepare_correlated(
+            session_id,
+            kind,
+            payload,
+            turn_id,
+            Some(reference),
+            timestamp,
+        )?;
+        if let Some(journal) = self.journal.as_ref() {
+            let sequence = event.seq.ok_or_else(|| {
+                ServerError::InvalidState("operation event has no sequence".to_owned())
+            })?;
+            let envelope = serde_json::to_value(&event)
+                .map_err(|error| ServerError::InvalidFrame(error.to_string()))?;
+            let fencing_token = self.storage_fence(session_id).await?;
+            if let Err(error) = journal
+                .append_and_settle_operation(
+                    raep_ports::JournalEntry {
+                        session: session_id.to_owned(),
+                        sequence,
+                        envelope,
+                        operation_principal: Some(receipt.key.principal().to_owned()),
+                    },
+                    &receipt.key,
+                    &fingerprint,
+                    &outcome_value,
+                    timestamp,
+                    fencing_token,
+                )
+                .await
+            {
+                self.journal_failed.store(true, Ordering::Release);
+                self.lock().admission_mut().abandon(reservation.clone());
+                return Err(ServerError::Journal(error.to_string()));
+            }
+        }
+        if !self.resource_is_current() {
+            return Err(ServerError::InvalidState(
+                "the session resource generation was replaced".to_owned(),
+            ));
+        }
+        self.lock()
+            .admission_mut()
+            .settle(reservation, outcome_value, true, timestamp)?;
+        self.lock().delivery_mut().publish(event)?;
+        self.notify_delivery();
         Ok(crate::dispatch::Outcome::Executed { outcome })
     }
 
@@ -924,6 +1045,7 @@ pub struct ProtocolServer<
     H: raep_ports::HistoryAccess = runtime::Absent,
     C: raep_ports::Configuration = runtime::Absent,
     J: raep_ports::JobControl = runtime::Absent,
+    P: raep_ports::PresentationAccess = runtime::Absent,
 > {
     config: ServerConfig,
     accepting: bool,
@@ -931,9 +1053,10 @@ pub struct ProtocolServer<
     session_open_locks: Mutex<BTreeMap<String, Weak<tokio::sync::Mutex<()>>>>,
     session_generations: Mutex<BTreeMap<String, Weak<AtomicU64>>>,
     operations: raep_types::OperationCatalog,
-    runtime: Arc<runtime::RuntimeCapabilities<S, E, O, H, C, J>>,
+    runtime: Arc<runtime::RuntimeCapabilities<S, E, O, H, C, J, P>>,
+    operation_access: Option<Arc<dyn raep_ports::RuntimeOperationAccess>>,
     observation_tasks: Arc<observations::ExecutionObservationTasks>,
-    journal: Option<Arc<dyn persistence::DurableSessionJournal>>,
+    journal: Option<Arc<dyn raep_ports::DurableSessionJournal>>,
     storage_owner: Arc<str>,
 }
 
@@ -947,10 +1070,12 @@ pub type ErasedProtocolServer = ProtocolServer<
     runtime::Absent,
     runtime::Absent,
     runtime::Absent,
+    runtime::Absent,
 >;
 
 /// Carrier-safe server composition with shared runtime capability handles.
-pub type SharedProtocolServer<S, E, O, H, C, J> = ProtocolServer<S, E, O, H, C, J>;
+pub type SharedProtocolServer<S, E, O, H, C, J, P = runtime::Absent> =
+    ProtocolServer<S, E, O, H, C, J, P>;
 
 impl std::fmt::Debug for ProtocolServer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -973,7 +1098,7 @@ impl ProtocolServer {
     }
 }
 
-impl<S, E, O, H, C, J> ProtocolServer<S, E, O, H, C, J>
+impl<S, E, O, H, C, J, P> ProtocolServer<S, E, O, H, C, J, P>
 where
     S: raep_ports::SessionAccess,
     E: raep_ports::ExecutionControl,
@@ -981,6 +1106,7 @@ where
     H: raep_ports::HistoryAccess,
     C: raep_ports::Configuration,
     J: raep_ports::JobControl,
+    P: raep_ports::PresentationAccess,
 {
     /// Creates a protocol server with explicit host configuration.
     ///
@@ -988,6 +1114,16 @@ where
     ///
     /// Returns [`raep_core::DeliveryError`] when a configured bound is zero.
     pub fn new(config: ServerConfig) -> Result<Self, raep_core::DeliveryError> {
+        let mut config = config;
+        // These profile claims are derived from the installed executable
+        // ports below. A caller cannot make an absent implementation look
+        // available by copying a capability string into static config.
+        config.capabilities.retain(|name| {
+            !matches!(
+                name.as_str(),
+                "history.item_pagination" | "presentation" | "usage" | "steering" | "operations"
+            )
+        });
         if config.replay_capacity == 0
             || config.idempotency_capacity == 0
             || config.idempotency_retention_millis <= 0
@@ -1014,6 +1150,7 @@ where
             session_generations: Mutex::new(BTreeMap::new()),
             operations: raep_types::OperationCatalog::new(256),
             runtime: Arc::new(runtime::RuntimeCapabilities::default()),
+            operation_access: None,
             observation_tasks: Arc::new(observations::ExecutionObservationTasks::new(
                 max_observation_tasks,
             )),
@@ -1032,18 +1169,46 @@ where
     /// Returns [`raep_core::DeliveryError`] when a configured bound is zero.
     pub fn with_runtime(
         config: ServerConfig,
-        runtime: runtime::RuntimeCapabilities<S, E, O, H, C, J>,
+        runtime: runtime::RuntimeCapabilities<S, E, O, H, C, J, P>,
     ) -> Result<Self, raep_core::DeliveryError> {
         let mut server = Self::new(config)?;
+        for (present, name) in [
+            (runtime.history.is_some(), "history.item_pagination"),
+            (runtime.presentation.is_some(), "presentation"),
+            (runtime.observation.is_some(), "usage"),
+            (runtime.supports_steering(), "steering"),
+        ] {
+            if present
+                && !server
+                    .config
+                    .capabilities
+                    .iter()
+                    .any(|current| current == name)
+            {
+                server.config.capabilities.push(name.to_owned());
+            }
+        }
         server.runtime = Arc::new(runtime);
         Ok(server)
+    }
+
+    /// Installs the host's invocation port for registered runtime operations.
+    ///
+    /// The port owns operation-specific effects and must honor the stable
+    /// operation key across retries and process restarts.
+    pub fn with_operation_access(
+        mut self,
+        access: Arc<dyn raep_ports::RuntimeOperationAccess>,
+    ) -> Self {
+        self.operation_access = Some(access);
+        self
     }
 
     /// Installs a durable session journal and ownership adapter on this
     /// server before it begins serving requests.
     pub fn with_durable_journal(
         mut self,
-        journal: Arc<dyn persistence::DurableSessionJournal>,
+        journal: Arc<dyn raep_ports::DurableSessionJournal>,
     ) -> Self {
         self.journal = Some(journal);
         self
@@ -1055,7 +1220,7 @@ where
     }
 
     /// Returns the runtime capability composition.
-    pub fn runtime(&self) -> &runtime::RuntimeCapabilities<S, E, O, H, C, J> {
+    pub fn runtime(&self) -> &runtime::RuntimeCapabilities<S, E, O, H, C, J, P> {
         self.runtime.as_ref()
     }
 
@@ -1064,11 +1229,13 @@ where
         &self.operations
     }
 
-    /// Registers one discoverable operation.
+    /// Registers one immediate discoverable operation.
     ///
     /// Registration is the only way an extension becomes invocable: a
     /// descriptor is metadata, and the catalogue is the binding between it and
-    /// a handler the deployment actually has.
+    /// a handler the deployment actually has. This server rejects asynchronous
+    /// and streamed descriptors until it can publish their progress and
+    /// terminal outcomes through the execution observation path.
     ///
     /// # Errors
     ///
@@ -1077,9 +1244,29 @@ where
     pub fn register_operation(
         &mut self,
         descriptor: raep_types::OperationDescriptor,
-    ) -> Result<(), raep_types::CatalogError> {
+    ) -> Result<(), ServerError> {
+        if self.operation_access.is_none() {
+            return Err(ServerError::OperationHandlerMissing);
+        }
+        if descriptor.mode != raep_types::InvocationMode::Immediate {
+            return Err(ServerError::CapabilityRequired(
+                "this server currently supports immediate runtime operations only".to_owned(),
+            ));
+        }
         self.operations
             .register(descriptor, raep_types::MAX_SCHEMA_BYTES)
+            .map_err(|error| {
+                ServerError::InvalidFrame(format!("invalid operation descriptor: {error:?}"))
+            })?;
+        if !self
+            .config
+            .capabilities
+            .iter()
+            .any(|name| name == "operations")
+        {
+            self.config.capabilities.push("operations".to_owned());
+        }
+        Ok(())
     }
 
     /// Returns the configured maximum inbound frame size.
@@ -1216,33 +1403,25 @@ where
         };
         if session.journal_loaded.load(Ordering::Acquire) {
             let fence = session.storage_fence(session_id).await?;
-            let pending_submissions = journal
-                .pending_submissions(session_id, self.config.idempotency_capacity, fence)
-                .await
-                .map_err(|error| ServerError::Journal(error.to_string()))?;
-            let pending_executions = journal
-                .pending_executions(session_id, self.config.idempotency_capacity, fence)
+            let work = journal
+                .pending_work(session_id, self.config.idempotency_capacity, fence)
                 .await
                 .map_err(|error| ServerError::Journal(error.to_string()))?;
             return Ok(RecoveredSessionWork {
-                pending_submissions,
-                pending_executions,
+                pending_submissions: work.submissions,
+                pending_executions: work.executions,
             });
         }
         let _recovery = session.recovery_lock.lock().await;
         if session.journal_loaded.load(Ordering::Acquire) {
             let fence = session.storage_fence(session_id).await?;
-            let pending_submissions = journal
-                .pending_submissions(session_id, self.config.idempotency_capacity, fence)
-                .await
-                .map_err(|error| ServerError::Journal(error.to_string()))?;
-            let pending_executions = journal
-                .pending_executions(session_id, self.config.idempotency_capacity, fence)
+            let work = journal
+                .pending_work(session_id, self.config.idempotency_capacity, fence)
                 .await
                 .map_err(|error| ServerError::Journal(error.to_string()))?;
             return Ok(RecoveredSessionWork {
-                pending_submissions,
-                pending_executions,
+                pending_submissions: work.submissions,
+                pending_executions: work.executions,
             });
         }
         let fence = session.storage_fence(session_id).await?;
@@ -1401,7 +1580,6 @@ where
                                 &item.key,
                                 &item.fingerprint,
                                 &value,
-                                false,
                                 current_timestamp_millis(),
                                 fence,
                             )
@@ -1655,7 +1833,7 @@ where
     }
 }
 
-impl<S, E, O, H, C, J> CarrierProtocolServer for ProtocolServer<S, E, O, H, C, J>
+impl<S, E, O, H, C, J, P> CarrierProtocolServer for ProtocolServer<S, E, O, H, C, J, P>
 where
     S: raep_ports::SessionAccess + Send + Sync + 'static,
     E: raep_ports::ExecutionControl + Send + Sync + 'static,
@@ -1663,6 +1841,7 @@ where
     H: raep_ports::HistoryAccess + Send + Sync + 'static,
     C: raep_ports::Configuration + Send + Sync + 'static,
     J: raep_ports::JobControl + Send + Sync + 'static,
+    P: raep_ports::PresentationAccess + Send + Sync + 'static,
 {
     fn session(&self, id: &str) -> Result<SessionHandle, ServerError> {
         ProtocolServer::session(self, id)
@@ -1739,7 +1918,8 @@ where
         admission_barrier: Option<dispatch::AdmissionBarrier>,
     ) -> BoxFuture<'a, Result<dispatch::Outcome, ServerError>> {
         let operations = self.operations.clone();
-        let mut runtime = self.runtime.as_ref().clone();
+        let mut runtime = self.runtime.as_ref().for_dispatch();
+        let operation_access = self.operation_access.clone();
         let observation = self.runtime.observation.clone();
         let observation_tasks = self.observation_tasks.clone();
         let original_session_id = request.frame.session_id.clone();
@@ -1843,7 +2023,8 @@ where
                 mode: request.mode,
                 now_millis: request.now_millis,
             };
-            let runtime_dispatch = dispatch::Runtime::new(&mut runtime);
+            let runtime_dispatch = dispatch::Runtime::new(&mut runtime)
+                .with_operation_access(operation_access.as_deref());
             let outcome = match target_session.as_mut() {
                 Some(target) => {
                     target
@@ -2014,6 +2195,25 @@ where
                         .map(Some)
                         .map_err(runtime_failure)
                 }
+                None => Ok(None),
+            }
+        })
+    }
+    fn presentation_view<'a>(
+        &'a self,
+        resource: &'a str,
+        known_revision: Option<u64>,
+    ) -> BoxFuture<'a, Result<Option<raep_types::ViewOutcome>, raep_ports::RuntimeError>> {
+        Box::pin(async move {
+            match self.runtime.presentation.as_ref() {
+                Some(presentation) => raep_ports::PresentationAccess::view(
+                    presentation.as_ref(),
+                    resource,
+                    known_revision,
+                )
+                .await
+                .map(Some)
+                .map_err(runtime_failure),
                 None => Ok(None),
             }
         })

@@ -1143,15 +1143,20 @@ dependencies = [
 name = "raep-benches"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "criterion",
+ "futures-util",
  "raep-client",
  "raep-core",
+ "raep-domain",
+ "raep-http",
  "raep-memory",
  "raep-ports",
  "raep-server",
  "raep-types",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
@@ -1172,6 +1177,7 @@ dependencies = [
  "futures-lite",
  "futures-util",
  "jsonschema",
+ "raep-client",
  "raep-core",
  "raep-domain",
  "raep-http",
@@ -1256,6 +1262,7 @@ dependencies = [
  "raep-memory",
  "raep-ports",
  "raep-types",
+ "serde",
  "serde_json",
  "sha2",
  "thiserror",

@@ -1613,6 +1613,101 @@
       }
      }
     }
+   },
+   {
+    "if": {
+     "properties": {
+      "type": {
+       "const": "STEERING_UPDATE"
+      }
+     },
+     "required": [
+      "type"
+     ]
+    },
+    "then": {
+     "properties": {
+      "payload": {
+       "$ref": "https://raep.vyde.dev/v1/payloads/STEERING_UPDATE.json"
+      }
+     }
+    }
+   },
+   {
+    "if": {
+     "properties": {
+      "type": {
+       "const": "SESSION_IMPORT"
+      }
+     },
+     "required": [
+      "type"
+     ]
+    },
+    "then": {
+     "properties": {
+      "payload": {
+       "$ref": "https://raep.vyde.dev/v1/payloads/SESSION_IMPORT.json"
+      }
+     }
+    }
+   },
+   {
+    "if": {
+     "properties": {
+      "type": {
+       "const": "HANDOFF"
+      }
+     },
+     "required": [
+      "type"
+     ]
+    },
+    "then": {
+     "properties": {
+      "payload": {
+       "$ref": "https://raep.vyde.dev/v1/payloads/HANDOFF.json"
+      }
+     }
+    }
+   },
+   {
+    "if": {
+     "properties": {
+      "type": {
+       "const": "IMPORT_COMMIT_REQUEST"
+      }
+     },
+     "required": [
+      "type"
+     ]
+    },
+    "then": {
+     "properties": {
+      "payload": {
+       "$ref": "https://raep.vyde.dev/v1/payloads/IMPORT_COMMIT_REQUEST.json"
+      }
+     }
+    }
+   },
+   {
+    "if": {
+     "properties": {
+      "type": {
+       "const": "IMPORT_RESULT"
+      }
+     },
+     "required": [
+      "type"
+     ]
+    },
+    "then": {
+     "properties": {
+      "payload": {
+       "$ref": "https://raep.vyde.dev/v1/payloads/IMPORT_RESULT.json"
+      }
+     }
+    }
    }
   ]
  },
@@ -1991,7 +2086,8 @@
     "enum": [
      "reject",
      "queue",
-     "interrupt"
+     "interrupt",
+     "steer"
     ]
    },
    "overrides": {
@@ -6647,6 +6743,195 @@
        "execution_id"
       ],
       "additionalProperties": false
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "const": "session_configuration"
+       },
+       "result": {
+        "oneOf": [
+         {
+          "type": "object",
+          "properties": {
+           "state": {
+            "const": "applied"
+           },
+           "revision": {
+            "type": "integer",
+            "minimum": 0
+           }
+          },
+          "required": [
+           "state",
+           "revision"
+          ],
+          "additionalProperties": false
+         },
+         {
+          "type": "object",
+          "properties": {
+           "state": {
+            "const": "deferred"
+           },
+           "revision": {
+            "type": "integer",
+            "minimum": 0
+           }
+          },
+          "required": [
+           "state",
+           "revision"
+          ],
+          "additionalProperties": false
+         },
+         {
+          "type": "object",
+          "properties": {
+           "state": {
+            "const": "conflict"
+           },
+           "current": {
+            "type": "integer",
+            "minimum": 0
+           }
+          },
+          "required": [
+           "state",
+           "current"
+          ],
+          "additionalProperties": false
+         },
+         {
+          "type": "object",
+          "properties": {
+           "state": {
+            "const": "unsupported"
+           },
+           "fields": {
+            "type": "array",
+            "items": {
+             "type": "string"
+            }
+           }
+          },
+          "required": [
+           "state",
+           "fields"
+          ],
+          "additionalProperties": false
+         },
+         {
+          "type": "object",
+          "properties": {
+           "state": {
+            "const": "unauthorized"
+           },
+           "fields": {
+            "type": "array",
+            "items": {
+             "type": "string"
+            }
+           }
+          },
+          "required": [
+           "state",
+           "fields"
+          ],
+          "additionalProperties": false
+         }
+        ]
+       }
+      },
+      "required": [
+       "kind",
+       "result"
+      ],
+      "additionalProperties": false
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "const": "extension_operation"
+       },
+       "operation": {
+        "type": "string",
+        "minLength": 1
+       },
+       "version": {
+        "type": "string",
+        "minLength": 1
+       },
+       "result": {}
+      },
+      "required": [
+       "kind",
+       "operation",
+       "version",
+       "result"
+      ],
+      "additionalProperties": false
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "const": "steering_result"
+       },
+       "turn_id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "execution_id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "state": {
+        "type": "string",
+        "enum": [
+         "ACCEPTED",
+         "QUEUED",
+         "APPLIED",
+         "REJECTED",
+         "CANCELLED",
+         "SUPERSEDED"
+        ]
+       }
+      },
+      "required": [
+       "kind",
+       "turn_id",
+       "execution_id",
+       "state"
+      ],
+      "additionalProperties": false
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "const": "rejected"
+       },
+       "code": {
+        "type": "string",
+        "minLength": 1
+       },
+       "message": {
+        "type": "string"
+       },
+       "retryable": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "kind",
+       "code",
+       "message",
+       "retryable"
+      ],
+      "additionalProperties": false
      }
     ]
    },
@@ -6883,6 +7168,9 @@
       ]
      },
      {
+      "$ref": "https://raep.vyde.dev/v1/payloads/usage_observation.json"
+     },
+     {
       "type": "object",
       "properties": {
        "kind": {
@@ -6926,6 +7214,398 @@
   "required": [
    "execution_id",
    "observation"
+  ],
+  "additionalProperties": false
+ },
+ {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raep.vyde.dev/v1/payloads/usage_observation.json",
+  "type": "object",
+  "properties": {
+   "kind": {
+    "const": "usage"
+   },
+   "input_tokens": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "source": {
+      "type": "string",
+      "enum": [
+       "provider",
+       "host",
+       "estimated"
+      ]
+     }
+    },
+    "required": [
+     "value",
+     "source"
+    ]
+   },
+   "output_tokens": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "source": {
+      "type": "string",
+      "enum": [
+       "provider",
+       "host",
+       "estimated"
+      ]
+     }
+    },
+    "required": [
+     "value",
+     "source"
+    ]
+   },
+   "cached_tokens": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "source": {
+      "type": "string",
+      "enum": [
+       "provider",
+       "host",
+       "estimated"
+      ]
+     }
+    },
+    "required": [
+     "value",
+     "source"
+    ]
+   },
+   "reasoning_tokens": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "source": {
+      "type": "string",
+      "enum": [
+       "provider",
+       "host",
+       "estimated"
+      ]
+     }
+    },
+    "required": [
+     "value",
+     "source"
+    ]
+   },
+   "tool_calls": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "source": {
+      "type": "string",
+      "enum": [
+       "provider",
+       "host",
+       "estimated"
+      ]
+     }
+    },
+    "required": [
+     "value",
+     "source"
+    ]
+   },
+   "duration_ms": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "source": {
+      "type": "string",
+      "enum": [
+       "provider",
+       "host",
+       "estimated"
+      ]
+     }
+    },
+    "required": [
+     "value",
+     "source"
+    ]
+   },
+   "queue_ms": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "source": {
+      "type": "string",
+      "enum": [
+       "provider",
+       "host",
+       "estimated"
+      ]
+     }
+    },
+    "required": [
+     "value",
+     "source"
+    ]
+   },
+   "provider_ms": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "source": {
+      "type": "string",
+      "enum": [
+       "provider",
+       "host",
+       "estimated"
+      ]
+     }
+    },
+    "required": [
+     "value",
+     "source"
+    ]
+   },
+   "tool_ms": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "source": {
+      "type": "string",
+      "enum": [
+       "provider",
+       "host",
+       "estimated"
+      ]
+     }
+    },
+    "required": [
+     "value",
+     "source"
+    ]
+   },
+   "cost": {
+    "type": "object",
+    "properties": {
+     "amount": {
+      "type": "string",
+      "minLength": 1
+     },
+     "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+     }
+    },
+    "required": [
+     "amount",
+     "currency"
+    ]
+   },
+   "extra": {}
+  },
+  "required": [
+   "kind"
+  ]
+ },
+ {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raep.vyde.dev/v1/payloads/STEERING_UPDATE.json",
+  "type": "object",
+  "properties": {
+   "operation_id": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 128
+   },
+   "execution_id": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 128
+   },
+   "mode": {
+    "type": "string",
+    "enum": [
+     "steer",
+     "queue",
+     "interrupt"
+    ]
+   },
+   "state": {
+    "type": "string",
+    "enum": [
+     "ACCEPTED",
+     "QUEUED",
+     "APPLIED",
+     "REJECTED",
+     "CANCELLED",
+     "SUPERSEDED"
+    ]
+   },
+   "reason": {
+    "type": [
+     "string",
+     "null"
+    ]
+   }
+  },
+  "required": [
+   "operation_id",
+   "execution_id",
+   "mode",
+   "state"
+  ],
+  "additionalProperties": false
+ },
+ {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raep.vyde.dev/v1/payloads/SESSION_IMPORT.json",
+  "type": "object",
+  "properties": {
+   "source": {
+    "$ref": "https://raep.vyde.dev/v1/payloads/source.json"
+   },
+   "agent_map": {
+    "type": "object",
+    "maxProperties": 256,
+    "additionalProperties": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 128
+    }
+   },
+   "decryption_jwk": {
+    "type": "object",
+    "maxProperties": 32
+   }
+  },
+  "required": [
+   "source"
+  ],
+  "additionalProperties": false
+ },
+ {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raep.vyde.dev/v1/payloads/HANDOFF.json",
+  "type": "object",
+  "properties": {
+   "agent_id": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 128
+   },
+   "reason": {
+    "type": "string",
+    "maxLength": 4096
+   },
+   "carry_context": {
+    "type": "string",
+    "enum": [
+     "full",
+     "summary",
+     "none"
+    ],
+    "default": "full"
+   }
+  },
+  "required": [
+   "agent_id"
+  ],
+  "additionalProperties": false
+ },
+ {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raep.vyde.dev/v1/payloads/IMPORT_COMMIT_REQUEST.json",
+  "type": "object",
+  "properties": {
+   "import_id": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 128
+   },
+   "agent_map": {
+    "type": "object",
+    "maxProperties": 256,
+    "additionalProperties": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 128
+    }
+   },
+   "carry_usage": {
+    "type": "boolean",
+    "default": true
+   },
+   "decryption_jwk": {
+    "type": "object",
+    "maxProperties": 32
+   }
+  },
+  "required": [
+   "import_id"
+  ],
+  "additionalProperties": false
+ },
+ {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raep.vyde.dev/v1/payloads/IMPORT_RESULT.json",
+  "type": "object",
+  "properties": {
+   "session_id": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 128
+   },
+   "id_map": {
+    "type": "object",
+    "maxProperties": 10000,
+    "additionalProperties": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 128
+    }
+   },
+   "warnings": {
+    "type": "array",
+    "maxItems": 1024,
+    "items": {
+     "type": "string",
+     "maxLength": 2048
+    }
+   }
+  },
+  "required": [
+   "session_id",
+   "id_map"
   ],
   "additionalProperties": false
  }

@@ -198,9 +198,44 @@ fn request(id: &str) -> Envelope<Value> {
 }
 
 fn answer(reference: &str) -> Envelope<Value> {
-    let mut envelope = Envelope::new(FrameType::Standard(StandardFrameType::Ack), json!({}), 0);
+    let mut envelope = Envelope::new(
+        FrameType::Standard(StandardFrameType::OperationResult),
+        json!({"result": {"kind": "acknowledged", "last_seq": 0}, "replayed": false}),
+        0,
+    );
     envelope.reference = Some(FrameId::new(reference).unwrap());
     envelope
+}
+
+#[test]
+fn related_events_do_not_consume_the_terminal_request_correlation() {
+    let (mut client, inbound) = connected();
+    let id = block_on(client.send(request("req-1"))).unwrap();
+    let mut accepted = sequenced(1, json!({"execution_id": "exec-1"}));
+    accepted.kind = FrameType::Standard(StandardFrameType::UserInputAccepted);
+    accepted.reference = Some(id.clone());
+    inbound.push(accepted);
+
+    let event = block_on(client.receive()).unwrap().unwrap();
+    assert_eq!(
+        event.correlation,
+        Correlated::RelatedEvent {
+            request: id.clone(),
+            event: event.frame.id.clone(),
+        }
+    );
+    assert_eq!(client.pending(), 1);
+
+    inbound.push(answer("req-1"));
+    let result = block_on(client.receive()).unwrap().unwrap();
+    assert_eq!(
+        result.correlation,
+        Correlated::Answer {
+            request: id,
+            answer: result.frame.id.clone(),
+        }
+    );
+    assert_eq!(client.pending(), 0);
 }
 
 fn sequenced(sequence: u64, payload: Value) -> Envelope<Value> {

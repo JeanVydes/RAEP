@@ -476,6 +476,106 @@
      "apply": "next_turn"
     }
    }
+  },
+  {
+   "id": "V-114",
+   "description": "Runtime steering milestone event",
+   "valid": true,
+   "frame": {
+    "version": "1.0",
+    "id": "01JB00000000000000000V114",
+    "ref": null,
+    "session_id": "sess_88392",
+    "turn_id": "turn_1",
+    "job_id": null,
+    "timestamp": 1793404900000,
+    "type": "STEERING_UPDATE",
+    "payload": {
+     "operation_id": "steer_1",
+     "execution_id": "exec_1",
+     "mode": "steer",
+     "state": "ACCEPTED",
+     "reason": null
+    },
+    "seq": 4
+   }
+  },
+  {
+   "id": "V-115",
+   "description": "Portable usage measurement on the execution stream",
+   "valid": true,
+   "frame": {
+    "version": "1.0",
+    "id": "01JB00000000000000000V115",
+    "ref": null,
+    "session_id": "sess_88392",
+    "turn_id": "turn_1",
+    "job_id": null,
+    "timestamp": 1793404900000,
+    "type": "EXECUTION_OBSERVATION",
+    "payload": {
+     "execution_id": "exec_1",
+     "turn_id": "turn_1",
+     "observation": {
+      "kind": "usage",
+      "input_tokens": {
+       "value": 17,
+       "source": "provider"
+      },
+      "cost": {
+       "amount": "0.0012",
+       "currency": "USD"
+      }
+     }
+    },
+    "seq": 5
+   }
+  },
+  {
+   "id": "V-116",
+   "description": "Correlated steering operation result",
+   "valid": true,
+   "frame": {
+    "version": "1.0",
+    "id": "01JB00000000000000000V116",
+    "ref": null,
+    "session_id": "sess_88392",
+    "turn_id": null,
+    "job_id": null,
+    "timestamp": 1793404900000,
+    "type": "OPERATION_RESULT",
+    "payload": {
+     "result": {
+      "kind": "steering_result",
+      "turn_id": "turn_1",
+      "execution_id": "exec_1",
+      "state": "ACCEPTED"
+     }
+    }
+   }
+  },
+  {
+   "id": "V-117",
+   "description": "Steering milestone with an invalid state",
+   "valid": false,
+   "reason": "state must use a defined steering milestone",
+   "frame": {
+    "version": "1.0",
+    "id": "01JB00000000000000000V117",
+    "ref": null,
+    "session_id": "sess_88392",
+    "turn_id": "turn_1",
+    "job_id": null,
+    "timestamp": 1793404900000,
+    "type": "STEERING_UPDATE",
+    "payload": {
+     "operation_id": "steer_1",
+     "execution_id": "exec_1",
+     "mode": "steer",
+     "state": "accepted"
+    },
+    "seq": 6
+   }
   }
  ],
  "scenarios": [

@@ -88,6 +88,8 @@ pub struct RuntimeCapabilities<S, E, O, H, C, J, P = Absent> {
     pub jobs: Option<Arc<J>>,
     /// Semantic presentation, if exposed.
     pub presentation: Option<Arc<P>>,
+    /// Whether the runtime explicitly implements steering.
+    steering_supported: bool,
 }
 
 impl<S, E, O, H, C, J, P> Clone for RuntimeCapabilities<S, E, O, H, C, J, P> {
@@ -100,6 +102,7 @@ impl<S, E, O, H, C, J, P> Clone for RuntimeCapabilities<S, E, O, H, C, J, P> {
             configuration: self.configuration.clone(),
             jobs: self.jobs.clone(),
             presentation: self.presentation.clone(),
+            steering_supported: self.steering_supported,
         }
     }
 }
@@ -123,6 +126,7 @@ impl<S, E, O, H, C, J, P> RuntimeCapabilities<S, E, O, H, C, J, P> {
             configuration: configuration.map(Arc::new),
             jobs: jobs.map(Arc::new),
             presentation: presentation.map(Arc::new),
+            steering_supported: false,
         }
     }
 }
@@ -137,6 +141,7 @@ impl<S, E, O, H, C, J, P> Default for RuntimeCapabilities<S, E, O, H, C, J, P> {
             configuration: None,
             jobs: None,
             presentation: None,
+            steering_supported: false,
         }
     }
 }
@@ -166,7 +171,41 @@ impl<S, E, O, H, C, J, P> RuntimeCapabilities<S, E, O, H, C, J, P> {
         if self.presentation.is_some() {
             names.push("runtime.presentation");
         }
+        if self.steering_supported {
+            names.push("runtime.steering");
+        }
         names
+    }
+
+    /// Returns whether the execution adapter explicitly implements steering.
+    pub(crate) fn supports_steering(&self) -> bool {
+        self.steering_supported
+    }
+
+    /// Copies the dispatch capabilities into the core dispatcher view.
+    /// Presentation is served as a read resource and is not needed by command
+    /// dispatch.
+    pub(crate) fn for_dispatch(&self) -> RuntimeCapabilities<S, E, O, H, C, J> {
+        RuntimeCapabilities {
+            sessions: self.sessions.clone(),
+            execution: self.execution.clone(),
+            observation: self.observation.clone(),
+            history: self.history.clone(),
+            configuration: self.configuration.clone(),
+            jobs: self.jobs.clone(),
+            presentation: None,
+            steering_supported: self.steering_supported,
+        }
+    }
+
+    /// Declares that the installed execution adapter implements the complete
+    /// steering profile, including stable-key retries and milestones.
+    pub fn with_steering_support(mut self) -> Result<Self, &'static str> {
+        if self.execution.is_none() {
+            return Err("steering requires an execution-control adapter");
+        }
+        self.steering_supported = true;
+        Ok(self)
     }
 }
 
@@ -283,7 +322,9 @@ impl ExecutionControl for Absent {
         &'a self,
         _execution: &'a raep_ports::ExecutionId,
         _input: raep_types::UserInput,
-    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<raep_types::SteeringState, Self::Error>> {
         Self::unsupported()
     }
 
@@ -344,6 +385,7 @@ impl JobControl for Absent {
 
     fn state<'a>(
         &'a self,
+        _resource: &'a raep_domain::EntityId,
         _job: &'a raep_domain::EntityId,
     ) -> BoxFuture<'a, Result<Option<raep_types::JobState>, Self::Error>> {
         Self::unsupported()
@@ -351,6 +393,7 @@ impl JobControl for Absent {
 
     fn output<'a>(
         &'a self,
+        _resource: &'a raep_domain::EntityId,
         _job: &'a raep_domain::EntityId,
         _from_index: u64,
         _limit: usize,
@@ -360,6 +403,7 @@ impl JobControl for Absent {
 
     fn cancel<'a>(
         &'a self,
+        _resource: &'a raep_domain::EntityId,
         _job: &'a raep_domain::EntityId,
     ) -> BoxFuture<'a, Result<(), Self::Error>> {
         Self::unsupported()

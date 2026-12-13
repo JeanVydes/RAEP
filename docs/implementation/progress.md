@@ -1,75 +1,74 @@
 # Progress
 
-Status as of 2026-12-12 on `fix/raep-production-composition`. The feature
-candidate is not complete and is not merged into `main`.
+Status on 2026-12-12, branch `fix/raep-production-composition`. The published
+base for this checkpoint is `f91d77d`; the candidate is not merged into
+`main`.
 
-## Checkpoints
+## Consolidation in this checkpoint
 
-- `22b9035` is the current `origin/main` base.
-- `59841c1` is the last checkpoint on the remote feature branch.
-- Changes described below are local and not yet pushed; no candidate commit
-  has been created.
+- Replaced separately mutable journal, idempotency, ownership, and session
+  persistence interfaces with the backend-neutral `DurableSessionJournal`
+  port. Atomic admission, event publication plus settlement, and fencing are
+  explicit in its observable contract. Implementations receive shared
+  references, so independent session I/O is not serialized by a server-owned
+  storage mutex.
+- Removed `raep-sqlite` and all production SQL, migration, and schema
+  infrastructure. `raep-memory` remains the reference implementation. The
+  process-crash recovery fixture is private to conformance tests.
+- Added reusable storage conformance checks for reservation, replay, fencing,
+  recovery, reconciliation, and bounded retention. The restart suite kills a
+  child process after runtime acceptance and verifies recovery in a new
+  process.
+- Put stable operation identity and fingerprint handling in the runtime
+  execution contract. Added registered immediate operations with bounded
+  descriptors, host invocation, authorization, idempotent admission, and
+  output-schema validation.
+- Added keyed steering with atomic event and operation-result settlement.
+  Capability claims are derived from installed ports and registered handlers.
+- Added client response correlation that retains request identity across
+  related events until the terminal response.
+- Added a separately implemented Python WebSocket peer and a Rust/Python
+  client-server interoperability matrix. This is in-repository independent
+  code; an externally supplied interoperability report remains pending.
 
-## Persistence boundary correction
+## Evidence already available
 
-- Removed the former public storage backend, its dependency edges,
-  implementation, tests, schema, migrations, adapter documentation and ADR.
-- Replaced the independently mutable journal, idempotency, atomic submission
-  and ownership ports with one `raep_ports::DurableSessionJournal` contract.
-  Its `&self` methods make backend concurrency the host's responsibility;
-  fencing and cross-record atomicity are explicit.
-- Installed the host-supplied port directly into `ProtocolServer`; removed
-  `DurableJournalAdapter` and its global async mutexes. Per-session publication
-  order remains in the server, while storage backends can execute unrelated
-  session I/O concurrently.
-- Moved stable operation-key and fingerprint handling to the runtime contract.
-  Prepared input is stored before execution. Accepted event, operation outcome
-  and pending-execution index update commit through one port call.
-- Added terminal outcome retention to the port contract. Expired terminal
-  outcomes may be removed during admission; in-flight and indeterminate
-  operations cannot be evicted.
-- Changed the domain `SessionStore::commit` receiver to `&self`; the reference
-  memory store uses interior synchronization and still commits the aggregate
-  and its events together.
-- Added the public, backend-neutral
-  `raep_conformance::storage::run_storage_conformance` suite. It checks
-  observable reservation, replay, fencing, reconciliation, bounded recovery
-  and retirement behavior.
-- The actual OS-process crash test uses a minimal file-backed fixture private
-  to `raep-conformance` tests. It is not a published backend or API.
+- `cargo fmt --all -- --check` passed, and targeted tests passed across
+  `raep-client`, `raep-conformance`, `raep-http`, and `raep-server` with
+  `--locked --offline`. This includes the 26 client tests, 18 carrier
+  black-box tests, 3 real process-restart cases, 2 independent peer tests, and
+  9 runtime execution tests.
+- Storage conformance, runtime execution, and real process restart tests passed
+  on the local tree; process restart covered three crash/recovery cases.
+- The independent Rust/Python WebSocket matrix passed both directions.
+- `raep-client` passed 26 unit and integration tests after the correlation fix.
+- The production WebSocket submit/observe/ack benchmark completed once at a
+  median of 44.4 ms. It ran during competing builds and must be repeated in a
+  quiet environment before it is treated as a comparison result.
+- The reference journal benchmark completed, but competing processes made its
+  estimates noisy. The current run is not accepted as final evidence.
 
-## Verified in this continuation
+## Gates still open
 
-- `cargo check -p raep-server -p raep-memory --lib --offline` passed after the
-  direct-port server refactor.
-- `cargo check -p raep-conformance --tests --offline` passed with the private
-  recovery fixture.
-- `cargo test -p raep-conformance --test durable_process_restart --offline`
-  passed 3/3, including forced process exit after runtime acceptance and
-  before the accepted event was journaled.
-- `cargo test -p raep-conformance --test black_box
-  durable_restart_replays_and_reconciles_a_pending_terminal_observation
-  --offline` passed the integrated carrier restart path.
-- `cargo test -p raep-conformance --test storage_conformance --offline`
-  passed against `raep-memory`.
-- `cargo check --workspace --all-targets --offline` passed before the latest
-  retention API edits. It must be rerun as part of final verification.
-- The complete authoritative `scripts/verify.sh` has not been rerun on this
-  refactor. The revised Criterion workload has not yet been measured.
+- Run `scripts/verify.sh` after the final edits: formatting, all-feature
+  compilation, Clippy, full tests, doc tests, no-default-feature tests, MSRV,
+  dependency graph, schemas, vectors, generated frame index, registries, and
+  links have not all passed together on this candidate.
+- Reconcile RFC operations, error codes, authorization scopes, schemas,
+  handlers, and advertised capabilities. The current registry audit reports 31
+  error codes without production paths and 37 authorization scopes without
+  HTTP handlers; these need a line-by-line disposition.
+- Finish the optional job profile through `JobControl` and advertise it only
+  after all claimed operations have executable handlers. Optional profile
+  absence is allowed when the handshake accurately omits the capability.
+- Repeat backend-neutral and production WebSocket benchmarks without
+  competing builds, and update the report with the exact source revision,
+  toolchain, host, samples, and intervals.
+- Obtain independent interoperability review and close remaining profile and
+  conformance requirements. Only then open the PR to `main`; do not merge it.
 
-## Remaining acceptance work
+## Explicit boundary
 
-- Rerun the complete `scripts/verify.sh` after the final port and documentation
-  changes, including dependency graph and registry checks.
-- Run the new backend-neutral journal benchmark and record its actual estimates,
-  hardware and toolchain. The reference workload measures port and protocol
-  overhead; each host must separately measure its chosen backend.
-- Complete the standard-profile handler surface and reconcile every RFC
-  operation, error code, scope, schema and profile with observed behavior.
-- Obtain interoperability evidence from independently implemented servers
-  and clients. The present conformance suite is reusable but does not itself
-  provide an independent implementation.
-- Expand fault injection for ambiguous port commits, lease expiry/takeover,
-  retention expiry, observation panic/restart and slow storage.
-- Push a coherent verified checkpoint for external audit after these local
-  changes pass the authoritative gate. Do not merge an incomplete candidate.
+RAEP owns protocol contracts and observable guarantees. Hosts own storage,
+agent execution, job scheduling, policies, and deployment infrastructure. No
+production storage adapter or Norte Code implementation is part of this work.

@@ -211,7 +211,9 @@ impl raep_ports::ExecutionControl for FileRuntime {
         &'a self,
         _execution: &'a ExecutionId,
         _input: raep_types::UserInput,
-    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<raep_types::SteeringState, Self::Error>> {
         Box::pin(async { Err(raep_ports::RuntimeError::Unsupported) })
     }
 

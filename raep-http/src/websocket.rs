@@ -347,6 +347,14 @@ where
                                 subscription = None;
                             }
                         }
+                        Ok(Outcome::Response { kind, payload }) => {
+                            let answer = answer_frame(
+                                &frame,
+                                FrameType::Standard(kind),
+                                payload,
+                            );
+                            if queue_frame_result(&outbound, &mut pending, &answer).is_err() { break; }
+                        }
                         Ok(Outcome::InFlight) => {
                             if !queue_frame(&outbound, &mut pending, &correlated_error(&frame, "SESSION_BUSY", "the operation is still running", true)) { break; }
                         }

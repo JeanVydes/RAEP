@@ -4,7 +4,7 @@
 use raep_core::{Fingerprint, OperationKey};
 use raep_ports::{
     BoxFuture, DurableAdmission, DurableSessionJournal, DurableStorageError, JournalEntry,
-    SubmissionReservation,
+    OperationIntent, OperationReservation,
 };
 use raep_types::UserInput;
 use serde_json::{json, Value};
@@ -59,8 +59,21 @@ fn event(session: &str, sequence: u64, kind: &str, payload: Value) -> JournalEnt
             "timestamp": sequence,
             "payload": payload
         }),
-        operation_principal: Some("conformance-principal".to_owned()),
+        operation_principal: None,
     }
+}
+
+fn operation_event(
+    session: &str,
+    sequence: u64,
+    kind: &str,
+    operation: &str,
+    payload: Value,
+) -> JournalEntry {
+    let mut entry = event(session, sequence, kind, payload);
+    entry.envelope["ref"] = json!(operation);
+    entry.operation_principal = Some("conformance-principal".to_owned());
+    entry
 }
 
 /// Runs black-box persistence checks against any host implementation.
@@ -102,16 +115,18 @@ pub fn run_storage_conformance<'a>(
             .map_err(|error| failure("operation fingerprint", error))?;
         let input = UserInput::prompt("conformance input")
             .map_err(|error| failure("recoverable submission", error))?;
-        let submission = SubmissionReservation {
+        let submission = OperationReservation {
             key: key.clone(),
             fingerprint: fingerprint.clone(),
-            turn_id: "turn-1".to_owned(),
-            input: input.clone(),
             now_millis: ADMISSION_NOW,
             retention_millis: RETENTION_MILLIS,
+            intent: OperationIntent::Submission {
+                turn_id: "turn-1".to_owned(),
+                input: Box::new(input.clone()),
+            },
         };
         let reserved = journal
-            .reserve_submission(&submission, token)
+            .reserve_operation(&submission, token)
             .await
             .map_err(|error| failure("atomic operation and input reservation", error))?;
         expect(
@@ -120,7 +135,7 @@ pub fn run_storage_conformance<'a>(
             format!("expected Reserved, received {reserved:?}"),
         )?;
         let duplicate = journal
-            .reserve_submission(&submission, token)
+            .reserve_operation(&submission, token)
             .await
             .map_err(|error| failure("idempotent in-flight admission", error))?;
         expect(
@@ -130,14 +145,15 @@ pub fn run_storage_conformance<'a>(
         )?;
         let conflict_fingerprint = Fingerprint::new("different-input-v1")
             .map_err(|error| failure("conflict fingerprint", error))?;
+        let conflict_reservation = OperationReservation {
+            key: key.clone(),
+            fingerprint: conflict_fingerprint,
+            now_millis: ADMISSION_NOW,
+            retention_millis: RETENTION_MILLIS,
+            intent: OperationIntent::Command,
+        };
         let conflict = journal
-            .reserve_operation(
-                &key,
-                &conflict_fingerprint,
-                ADMISSION_NOW,
-                RETENTION_MILLIS,
-                token,
-            )
+            .reserve_operation(&conflict_reservation, token)
             .await
             .map_err(|error| failure("operation-key conflict", error))?;
         expect(
@@ -158,7 +174,7 @@ pub fn run_storage_conformance<'a>(
             "the exact bounded input and operation identity were not recoverable",
         )?;
         let indeterminate = journal
-            .reserve_operation(&key, &fingerprint, ADMISSION_NOW, RETENTION_MILLIS, token)
+            .reserve_operation(&submission, token)
             .await
             .map_err(|error| failure("interrupted operation fencing", error))?;
         expect(
@@ -169,11 +185,12 @@ pub fn run_storage_conformance<'a>(
 
         let outcome = json!({"status": "accepted", "execution_id": "execution-1"});
         journal
-            .append_accepted_submission(
-                event(
+            .append_and_settle_operation(
+                operation_event(
                     &resource,
                     1,
                     "USER_INPUT_ACCEPTED",
+                    key.operation(),
                     json!({"turn_id": "turn-1", "execution_id": "execution-1"}),
                 ),
                 &key,
@@ -185,7 +202,7 @@ pub fn run_storage_conformance<'a>(
             .await
             .map_err(|error| failure("atomic accepted-event and outcome commit", error))?;
         let replayed = journal
-            .reserve_operation(&key, &fingerprint, ADMISSION_NOW, RETENTION_MILLIS, token)
+            .reserve_operation(&submission, token)
             .await
             .map_err(|error| failure("settled outcome replay", error))?;
         expect(
@@ -196,12 +213,21 @@ pub fn run_storage_conformance<'a>(
             "settled outcome replay",
             format!("accepted event and operation result did not replay together: {replayed:?}"),
         )?;
+        let after_acceptance = journal
+            .recover(&resource, 4, 64 * 1024, 4, token)
+            .await
+            .map_err(|error| failure("accepted submission retirement", error))?;
+        expect(
+            after_acceptance.pending_submissions.is_empty(),
+            "accepted submission retirement",
+            "the prepared input remained outstanding after its acceptance was committed",
+        )?;
         let pending = journal
-            .pending_executions(&resource, 4, token)
+            .pending_work(&resource, 4, token)
             .await
             .map_err(|error| failure("terminal observation reconciliation", error))?;
         expect(
-            pending.len() == 1 && pending[0].execution_id == "execution-1",
+            pending.executions.len() == 1 && pending.executions[0].execution_id == "execution-1",
             "accepted execution reconciliation",
             format!("accepted execution missing from pending work index: {pending:?}"),
         )?;
@@ -221,11 +247,11 @@ pub fn run_storage_conformance<'a>(
                 .map_err(|error| failure("ordered journal append", error))?;
         }
         let pending = journal
-            .pending_executions(&resource, 4, token)
+            .pending_work(&resource, 4, token)
             .await
             .map_err(|error| failure("terminal observation reconciliation", error))?;
         expect(
-            pending.is_empty(),
+            pending.executions.is_empty() && pending.submissions.is_empty(),
             "terminal observation reconciliation",
             format!("terminal execution remains pending: {pending:?}"),
         )?;
@@ -242,14 +268,98 @@ pub fn run_storage_conformance<'a>(
             format!("expected high-water 4 and ordered tail [3, 4], received {tail:?}"),
         )?;
 
-        let expired = journal
-            .reserve_operation(
-                &key,
-                &fingerprint,
-                ADMISSION_NOW + RETENTION_MILLIS + 1,
-                RETENTION_MILLIS,
+        let steering_key = OperationKey::new("conformance-principal", &resource, "steering-1")
+            .map_err(|error| failure("operation event identity", error))?;
+        let steering_fingerprint = Fingerprint::new("steering-input-v1")
+            .map_err(|error| failure("operation event fingerprint", error))?;
+        let steering_request = OperationReservation {
+            key: steering_key.clone(),
+            fingerprint: steering_fingerprint.clone(),
+            now_millis: ADMISSION_NOW,
+            retention_millis: RETENTION_MILLIS,
+            intent: OperationIntent::Command,
+        };
+        let steering_reservation = journal
+            .reserve_operation(&steering_request, token)
+            .await
+            .map_err(|error| failure("operation event reservation", error))?;
+        expect(
+            steering_reservation == DurableAdmission::Reserved,
+            "operation event reservation",
+            format!("expected Reserved, received {steering_reservation:?}"),
+        )?;
+        let mut mismatched_event = operation_event(
+            &resource,
+            5,
+            "STEERING_UPDATE",
+            steering_key.operation(),
+            json!({"operation_id": "steering-1", "execution_id": "execution-1", "state": "ACCEPTED"}),
+        );
+        mismatched_event.envelope["ref"] = json!("different-operation");
+        let rejected = journal
+            .append_and_settle_operation(
+                mismatched_event,
+                &steering_key,
+                &steering_fingerprint,
+                &json!({"accepted": true}),
+                ADMISSION_NOW,
                 token,
             )
+            .await;
+        expect(
+            matches!(&rejected, Err(DurableStorageError::Integrity(_))),
+            "correlated operation commit",
+            format!("a mismatched event reference was not rejected: {rejected:?}"),
+        )?;
+        let still_reserved = journal
+            .reserve_operation(&steering_request, token)
+            .await
+            .map_err(|error| failure("operation after rejected event", error))?;
+        expect(
+            still_reserved == DurableAdmission::InFlight,
+            "atomic operation event commit",
+            format!("a rejected event partially settled its operation: {still_reserved:?}"),
+        )?;
+        let steering_result = json!({"accepted": true, "execution_id": "execution-1"});
+        journal
+            .append_and_settle_operation(
+                operation_event(
+                    &resource,
+                    5,
+                    "STEERING_UPDATE",
+                    steering_key.operation(),
+                    json!({"operation_id": "steering-1", "execution_id": "execution-1", "state": "ACCEPTED"}),
+                ),
+                &steering_key,
+                &steering_fingerprint,
+                &steering_result,
+                ADMISSION_NOW,
+                token,
+            )
+            .await
+            .map_err(|error| failure("atomic operation event and result", error))?;
+        let steering_replay = journal
+            .reserve_operation(&steering_request, token)
+            .await
+            .map_err(|error| failure("atomic operation event replay", error))?;
+        expect(
+            steering_replay
+                == DurableAdmission::Replayed {
+                    outcome: steering_result,
+                },
+            "atomic operation event replay",
+            format!("event and result did not replay together: {steering_replay:?}"),
+        )?;
+
+        let expired_reservation = OperationReservation {
+            key: key.clone(),
+            fingerprint: fingerprint.clone(),
+            now_millis: ADMISSION_NOW + RETENTION_MILLIS + 1,
+            retention_millis: RETENTION_MILLIS,
+            intent: OperationIntent::Command,
+        };
+        let expired = journal
+            .reserve_operation(&expired_reservation, token)
             .await
             .map_err(|error| failure("terminal outcome retention", error))?;
         expect(
@@ -272,7 +382,7 @@ pub fn run_storage_conformance<'a>(
             "successor received a non-increasing fence",
         )?;
         let stale = journal
-            .append(event(&resource, 5, "SESSION_STATE", json!({})), token)
+            .append(event(&resource, 6, "SESSION_STATE", json!({})), token)
             .await;
         expect(
             matches!(stale, Err(DurableStorageError::StaleOwner { .. })),

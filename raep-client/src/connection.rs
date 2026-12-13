@@ -375,9 +375,13 @@ impl<C: Carrier> Client<C> {
             }
         };
         let generation = self.tracker.generation();
-        let correlation = self
-            .correlation
-            .observe(frame.reference.as_ref(), || frame.id.clone());
+        let correlation = if is_terminal_response(&frame.kind) {
+            self.correlation
+                .observe(frame.reference.as_ref(), || frame.id.clone())
+        } else {
+            self.correlation
+                .observe_event(frame.reference.as_ref(), || frame.id.clone())
+        };
         let replay_expired = matches!(&frame.kind, FrameType::Standard(StandardFrameType::Error))
             && frame.payload.get("code").and_then(Value::as_str) == Some("REPLAY_UNAVAILABLE");
         let delivery = if replay_expired {
@@ -502,6 +506,23 @@ impl<C: Carrier> Client<C> {
     pub fn is_shutdown(&self) -> bool {
         self.state == ConnectionState::Closed
     }
+}
+
+fn is_terminal_response(kind: &FrameType) -> bool {
+    matches!(
+        kind,
+        FrameType::Standard(
+            StandardFrameType::Error
+                | StandardFrameType::SessionAttached
+                | StandardFrameType::SessionClosed
+                | StandardFrameType::SessionState
+                | StandardFrameType::OperationResult
+                | StandardFrameType::HistoryPage
+                | StandardFrameType::JobListResult
+                | StandardFrameType::JobState
+                | StandardFrameType::ImportResult
+        )
+    )
 }
 
 /// Failure while replacing a connection and resuming a session.

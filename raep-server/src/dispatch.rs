@@ -88,6 +88,13 @@ pub enum Outcome {
         /// Recorded outcome.
         outcome: Option<OperationResult>,
     },
+    /// A bounded, operation-specific response frame such as `JOB_STATE`.
+    Response {
+        /// Response frame kind.
+        kind: StandardFrameType,
+        /// Response payload.
+        payload: Value,
+    },
     /// The operation was admitted earlier and its outcome is indeterminate.
     Indeterminate,
 }
@@ -143,7 +150,12 @@ impl Drop for AdmissionBarrier {
 ///
 /// Everything else is an explicit [`ServerError::UnsupportedOperation`] until a
 /// handler exists; an extension is accepted only when the runtime registers it.
-pub fn is_supported_operation(kind: &FrameType, operations: &raep_types::OperationCatalog) -> bool {
+pub fn is_supported_operation(
+    kind: &FrameType,
+    operations: &raep_types::OperationCatalog,
+    has_invocation_port: bool,
+    has_jobs: bool,
+) -> bool {
     matches!(
         kind,
         FrameType::Standard(
@@ -154,12 +166,17 @@ pub fn is_supported_operation(kind: &FrameType, operations: &raep_types::Operati
                 | StandardFrameType::CancelTurn
                 | StandardFrameType::SessionConfigure
         )
-    ) || match kind {
-        // An extension is supported only when it is registered: discovery and
-        // invocation agree because both read the same catalogue.
-        FrameType::Extension(name) => operations.latest(name).is_some(),
-        FrameType::Standard(_) => false,
-    }
+    ) || (has_jobs
+        && matches!(
+            kind,
+            FrameType::Standard(StandardFrameType::JobGet | StandardFrameType::JobList)
+        ))
+        || match kind {
+            // A descriptor is executable only when the host has installed its
+            // invocation port as well.
+            FrameType::Extension(name) => has_invocation_port && operations.latest(name).is_some(),
+            FrameType::Standard(_) => false,
+        }
 }
 
 /// The runtime capabilities a dispatch may use.
@@ -173,6 +190,7 @@ where
     J: JobControl,
 {
     capabilities: &'a mut RuntimeCapabilities<S, E, O, H, C, J>,
+    operation_access: Option<&'a dyn raep_ports::RuntimeOperationAccess>,
 }
 
 impl<'a, S, E, O, H, C, J> Runtime<'a, S, E, O, H, C, J>
@@ -186,7 +204,19 @@ where
 {
     /// Wraps the deployment's runtime capabilities for one dispatch.
     pub fn new(capabilities: &'a mut RuntimeCapabilities<S, E, O, H, C, J>) -> Self {
-        Self { capabilities }
+        Self {
+            capabilities,
+            operation_access: None,
+        }
+    }
+
+    /// Adds the host operation port to this dispatch.
+    pub fn with_operation_access(
+        mut self,
+        operation_access: Option<&'a dyn raep_ports::RuntimeOperationAccess>,
+    ) -> Self {
+        self.operation_access = operation_access;
+        self
     }
 }
 
@@ -225,39 +255,23 @@ impl SessionHandle {
             raep_core::Fingerprint::new(receipt.fingerprint.clone()).map_err(|_| {
                 ServerError::InvalidState("the admitted fingerprint is invalid".to_owned())
             })?;
-        let durable = match submission {
-            Some((turn_id, input)) => match self.storage_fence(receipt.key.resource()).await {
-                Ok(fence) => {
-                    journal
-                        .reserve_submission(
-                            &raep_ports::SubmissionReservation {
-                                key: receipt.key.clone(),
-                                fingerprint: fingerprint.clone(),
-                                turn_id: turn_id.to_owned(),
-                                input: input.clone(),
-                                now_millis: super::current_timestamp_millis(),
-                                retention_millis: self.idempotency_retention_millis,
-                            },
-                            fence,
-                        )
-                        .await
-                }
-                Err(error) => Err(raep_ports::DurableStorageError::Backend(error.to_string())),
+        let intent = match submission {
+            Some((turn_id, input)) => raep_ports::OperationIntent::Submission {
+                turn_id: turn_id.to_owned(),
+                input: Box::new(input.clone()),
             },
-            None => match self.storage_fence(receipt.key.resource()).await {
-                Ok(fence) => {
-                    journal
-                        .reserve_operation(
-                            &receipt.key,
-                            &fingerprint,
-                            super::current_timestamp_millis(),
-                            self.idempotency_retention_millis,
-                            fence,
-                        )
-                        .await
-                }
-                Err(error) => Err(raep_ports::DurableStorageError::Backend(error.to_string())),
-            },
+            None => raep_ports::OperationIntent::Command,
+        };
+        let durable_reservation = raep_ports::OperationReservation {
+            key: receipt.key.clone(),
+            fingerprint,
+            now_millis: super::current_timestamp_millis(),
+            retention_millis: self.idempotency_retention_millis,
+            intent,
+        };
+        let durable = match self.storage_fence(receipt.key.resource()).await {
+            Ok(fence) => journal.reserve_operation(&durable_reservation, fence).await,
+            Err(error) => Err(raep_ports::DurableStorageError::Backend(error.to_string())),
         };
         match durable {
             Ok(raep_ports::DurableAdmission::Reserved) => match reservation {
@@ -318,14 +332,7 @@ impl SessionHandle {
                 })?;
             let fence = self.storage_fence(receipt.key.resource()).await?;
             if let Err(error) = journal
-                .settle_operation(
-                    &receipt.key,
-                    &fingerprint,
-                    &outcome,
-                    accepted,
-                    recorded_at,
-                    fence,
-                )
+                .settle_operation(&receipt.key, &fingerprint, &outcome, recorded_at, fence)
                 .await
             {
                 self.lock().admission_mut().abandon(reservation.clone());
@@ -453,7 +460,13 @@ impl SessionHandle {
             raep_types::check_required_properties(descriptor, &frame.payload)
                 .map_err(|error| ServerError::InvalidFrame(format!("{error:?}")))?;
         }
-        if !is_supported_operation(&frame.kind, operations) {
+        let has_invocation_port = runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.operation_access.is_some());
+        let has_jobs = runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.capabilities.jobs.is_some());
+        if !is_supported_operation(&frame.kind, operations, has_invocation_port, has_jobs) {
             return Err(ServerError::UnsupportedOperation(operation_name(
                 &frame.kind,
             )));
@@ -563,6 +576,174 @@ impl SessionHandle {
                     runtime,
                 )
                 .await
+            }
+            FrameType::Standard(StandardFrameType::JobGet | StandardFrameType::JobList) => {
+                self.dispatch_job_read(frame, &resource, runtime).await
+            }
+            FrameType::Standard(StandardFrameType::CancelJob) => {
+                Err(ServerError::UnsupportedOperation(
+                    "CANCEL_JOB requires idempotent job settlement".to_owned(),
+                ))
+            }
+            FrameType::Extension(_) => {
+                self.dispatch_extension(
+                    operations,
+                    frame,
+                    caller,
+                    attachment,
+                    mode,
+                    &resource,
+                    now_millis,
+                    &mut admission_barrier,
+                    runtime,
+                )
+                .await
+            }
+            _ => Err(ServerError::UnsupportedOperation(operation_name(
+                &frame.kind,
+            ))),
+        }
+    }
+
+    async fn dispatch_job_read<S, E, O, H, C, J>(
+        &self,
+        frame: &Envelope<Value>,
+        resource: &str,
+        runtime: Option<Runtime<'_, S, E, O, H, C, J>>,
+    ) -> Result<Outcome, ServerError>
+    where
+        S: SessionAccess,
+        E: ExecutionControl,
+        O: ExecutionObservationPort,
+        H: HistoryAccess,
+        C: Configuration,
+        J: JobControl,
+    {
+        let runtime = runtime.ok_or_else(|| ServerError::CapabilityRequired("jobs".to_owned()))?;
+        let jobs = runtime
+            .capabilities
+            .jobs
+            .as_ref()
+            .ok_or_else(|| ServerError::CapabilityRequired("jobs".to_owned()))?;
+        let resource_id = entity_id(resource)?;
+        match &frame.kind {
+            FrameType::Standard(StandardFrameType::JobGet) => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct RequestPayload {
+                    job_id: String,
+                    #[serde(default)]
+                    from_index: u64,
+                }
+                let request: RequestPayload = serde_json::from_value(frame.payload.clone())
+                    .map_err(|error| {
+                        ServerError::InvalidFrame(format!("invalid JOB_GET payload: {error}"))
+                    })?;
+                let job_id = entity_id(&request.job_id)?;
+                let Some(status) = jobs
+                    .state(&resource_id, &job_id)
+                    .await
+                    .map_err(job_adapter_error)?
+                else {
+                    return Err(ServerError::JobNotFound);
+                };
+                const MAX_OUTPUT_CHUNKS: usize = 128;
+                const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+                let chunks = jobs
+                    .output(&resource_id, &job_id, request.from_index, MAX_OUTPUT_CHUNKS)
+                    .await
+                    .map_err(job_adapter_error)?;
+                if chunks.len() > MAX_OUTPUT_CHUNKS
+                    || chunks.windows(2).any(|pair| pair[0].index > pair[1].index)
+                    || chunks.iter().any(|chunk| chunk.index < request.from_index)
+                {
+                    return Err(ServerError::InvalidState(
+                        "the job adapter violated its bounded ordered output contract".to_owned(),
+                    ));
+                }
+                let mut output = String::new();
+                let mut next_index = request.from_index;
+                for chunk in chunks {
+                    let next_len = output.len().checked_add(chunk.data.len()).ok_or_else(|| {
+                        ServerError::InvalidFrame("job output size overflow".to_owned())
+                    })?;
+                    if next_len > MAX_OUTPUT_BYTES {
+                        break;
+                    }
+                    output.push_str(&chunk.data);
+                    next_index = chunk.index.checked_add(1).ok_or_else(|| {
+                        ServerError::InvalidState("job output index overflow".to_owned())
+                    })?;
+                }
+                Ok(Outcome::Response {
+                    kind: StandardFrameType::JobState,
+                    payload: json!({
+                        "job_id": job_id.as_str(),
+                        "status": serde_json::to_value(status).map_err(|error| ServerError::InvalidFrame(error.to_string()))?,
+                        "output": output,
+                        "next_index": next_index,
+                    }),
+                })
+            }
+            FrameType::Standard(StandardFrameType::JobList) => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct RequestPayload {
+                    #[serde(default)]
+                    status: Vec<raep_types::JobState>,
+                    #[serde(default = "default_limit")]
+                    limit: u64,
+                }
+                fn default_limit() -> u64 {
+                    100
+                }
+                let request: RequestPayload = serde_json::from_value(frame.payload.clone())
+                    .map_err(|error| {
+                        ServerError::InvalidFrame(format!("invalid JOB_LIST payload: {error}"))
+                    })?;
+                if request.limit == 0 || request.limit > 100 {
+                    return Err(ServerError::InvalidFrame(
+                        "JOB_LIST limit must be between 1 and 100".to_owned(),
+                    ));
+                }
+                let status = request
+                    .status
+                    .iter()
+                    .map(|status| {
+                        serde_json::to_value(status)
+                            .ok()
+                            .and_then(|value| value.as_str().map(str::to_owned))
+                            .ok_or_else(|| {
+                                ServerError::InvalidFrame("invalid job state".to_owned())
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let listed = jobs
+                    .list(&raep_ports::JobQuery {
+                        resource: resource_id,
+                        status: (!status.is_empty()).then_some(status),
+                        limit: Some(request.limit),
+                    })
+                    .await
+                    .map_err(job_adapter_error)?;
+                if listed.len() > usize::try_from(request.limit).unwrap_or(usize::MAX) {
+                    return Err(ServerError::InvalidState(
+                        "the job adapter exceeded the requested list bound".to_owned(),
+                    ));
+                }
+                let jobs = listed
+                    .into_iter()
+                    .map(|job| {
+                        json!({
+                            "job_id": job.id.as_str(),
+                            "status": serde_json::to_value(job.state).unwrap_or(Value::Null),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                Ok(Outcome::Response {
+                    kind: StandardFrameType::JobListResult,
+                    payload: json!({ "jobs": jobs }),
+                })
             }
             _ => Err(ServerError::UnsupportedOperation(operation_name(
                 &frame.kind,
@@ -880,6 +1061,103 @@ impl SessionHandle {
         }
         match decision {
             Decision::Execute(receipt, reservation) => {
+                if input.queue_policy == Some(raep_types::QueuePolicy::Steer) {
+                    let active = self.lock().active_execution_for(&subject)?;
+                    if let Some((active_turn, execution_id)) = active {
+                        let fingerprint = raep_core::Fingerprint::new(receipt.fingerprint.clone())
+                            .map_err(|_| {
+                                ServerError::InvalidState(
+                                    "the admitted fingerprint is invalid".to_owned(),
+                                )
+                            })?;
+                        let steering = match runtime.as_ref() {
+                            Some(runtime) if runtime.capabilities.supports_steering() => {
+                                match runtime.capabilities.execution.as_ref() {
+                                    Some(execution) => Some(
+                                        ExecutionControl::steer(
+                                            execution.as_ref(),
+                                            &execution_id,
+                                            input.clone(),
+                                            &receipt.key,
+                                            &fingerprint,
+                                        )
+                                        .await,
+                                    ),
+                                    None => None,
+                                }
+                            }
+                            _ => None,
+                        };
+                        match steering {
+                            Some(Ok(state)) => {
+                                let active_turn =
+                                    raep_types::TurnId::new(active_turn).map_err(|error| {
+                                        ServerError::InvalidFrame(error.to_string())
+                                    })?;
+                                let update = raep_types::SteeringUpdate {
+                                    operation_id: receipt.key.operation().to_owned(),
+                                    execution_id: execution_id.as_str().to_owned(),
+                                    mode: raep_types::SteeringMode::Steer,
+                                    state,
+                                    reason: None,
+                                };
+                                let outcome = OperationResult::SteeringResult {
+                                    turn_id: active_turn.as_str().to_owned(),
+                                    execution_id: execution_id.as_str().to_owned(),
+                                    state,
+                                };
+                                let payload = serde_json::to_value(update).map_err(|error| {
+                                    ServerError::InvalidFrame(error.to_string())
+                                })?;
+                                return self
+                                    .publish_operation_event(
+                                        resource,
+                                        StandardFrameType::SteeringUpdate,
+                                        payload,
+                                        Some(active_turn),
+                                        &receipt,
+                                        &reservation,
+                                        outcome,
+                                        now_millis,
+                                    )
+                                    .await;
+                            }
+                            Some(Err(error)) => {
+                                if let Some(outcome) = runtime_rejection(&error) {
+                                    return self
+                                        .settle_result(
+                                            &receipt,
+                                            &reservation,
+                                            outcome,
+                                            false,
+                                            now_millis,
+                                        )
+                                        .await;
+                                }
+                                let _ = self.abandon_operation(&receipt, reservation).await;
+                                return Ok(Outcome::Indeterminate);
+                            }
+                            None => {
+                                let outcome = OperationResult::Rejected {
+                                    code: "CAPABILITY_REQUIRED".to_owned(),
+                                    message:
+                                        "runtime.steering is not installed for the active execution"
+                                            .to_owned(),
+                                    retryable: false,
+                                };
+                                return self
+                                    .settle_result(
+                                        &receipt,
+                                        &reservation,
+                                        outcome,
+                                        false,
+                                        now_millis,
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                }
                 // The operation is admitted and reserved. The lock is gone
                 // before the runtime call: no lock survives an await.
                 let runtime_outcome = match runtime {
@@ -1079,6 +1357,108 @@ impl SessionHandle {
             Decision::Indeterminate { .. } => Ok(Outcome::Indeterminate),
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_extension<S, E, O, H, C, J>(
+        &mut self,
+        operations: &raep_types::OperationCatalog,
+        frame: &Envelope<Value>,
+        caller: &Authenticated,
+        attachment: Option<&AttachmentId>,
+        mode: Option<AttachMode>,
+        resource: &str,
+        now_millis: i64,
+        admission_barrier: &mut Option<AdmissionBarrier>,
+        runtime: Option<Runtime<'_, S, E, O, H, C, J>>,
+    ) -> Result<Outcome, ServerError>
+    where
+        S: SessionAccess,
+        E: ExecutionControl,
+        O: ExecutionObservationPort,
+        H: HistoryAccess,
+        C: Configuration,
+        J: JobControl,
+    {
+        if mode != Some(AttachMode::Controller) {
+            return Err(ServerError::NotAuthorizedAttachment);
+        }
+        let FrameType::Extension(operation) = &frame.kind else {
+            return Err(ServerError::UnsupportedOperation(operation_name(
+                &frame.kind,
+            )));
+        };
+        let descriptor = operations
+            .latest(operation)
+            .cloned()
+            .ok_or_else(|| ServerError::UnsupportedOperation(operation.clone()))?;
+        let Some(runtime) = runtime else {
+            return Err(ServerError::CapabilityRequired("operations".to_owned()));
+        };
+        let Some(invoker) = runtime.operation_access else {
+            return Err(ServerError::CapabilityRequired("operations".to_owned()));
+        };
+        let subject = caller.subject_key();
+        let order = std::sync::Arc::clone(&self.admission_order);
+        let order_guard = order.lock_owned().await;
+        let decision = {
+            let mut session = self.lock();
+            let Some(attachment) = attachment.cloned() else {
+                return Err(ServerError::NotAuthorizedAttachment);
+            };
+            if !session.attachments().holds_control(&attachment) {
+                return Err(ServerError::NotAuthorizedAttachment);
+            }
+            session.admission_mut().admit(frame, &subject, resource)?
+        };
+        drop(order_guard);
+        let decision = self.reconcile_durable_decision(decision).await?;
+        if let Some(barrier) = admission_barrier.as_mut() {
+            barrier.release();
+        }
+        match decision {
+            Decision::Execute(receipt, reservation) => {
+                let fingerprint = raep_core::Fingerprint::new(receipt.fingerprint.clone())
+                    .map_err(|_| {
+                        ServerError::InvalidState("the admitted fingerprint is invalid".to_owned())
+                    })?;
+                let addressed = entity_id(resource)?;
+                match invoker
+                    .invoke(
+                        &descriptor,
+                        &addressed,
+                        frame.payload.clone(),
+                        &receipt.key,
+                        &fingerprint,
+                    )
+                    .await
+                {
+                    Ok(result) => {
+                        let outcome = OperationResult::ExtensionOperation {
+                            operation: descriptor.id,
+                            version: descriptor.version,
+                            result,
+                        };
+                        self.settle_result(&receipt, &reservation, outcome, true, now_millis)
+                            .await
+                    }
+                    Err(error) => {
+                        if let Some(outcome) = runtime_rejection(&error) {
+                            self.settle_result(&receipt, &reservation, outcome, false, now_millis)
+                                .await
+                        } else {
+                            let _ = self.abandon_operation(&receipt, reservation).await;
+                            Ok(Outcome::Indeterminate)
+                        }
+                    }
+                }
+            }
+            Decision::Duplicate => Ok(Outcome::InFlight),
+            Decision::Replay { outcome, .. } => Ok(Outcome::Replayed {
+                outcome: decode_operation_result(outcome)?,
+            }),
+            Decision::Indeterminate { .. } => Ok(Outcome::Indeterminate),
+        }
+    }
 }
 
 /// Decodes and validates the fields required before a runtime session may be
@@ -1188,6 +1568,10 @@ fn attachment_error(error: AttachmentError) -> ServerError {
     }
 }
 
+fn job_adapter_error(error: impl raep_ports::AdapterError) -> ServerError {
+    ServerError::Runtime(format!("job adapter failure: {error}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_supported_operation;
@@ -1204,7 +1588,12 @@ mod tests {
             StandardFrameType::CancelTurn,
             StandardFrameType::SessionConfigure,
         ] {
-            assert!(is_supported_operation(&FrameType::Standard(kind), &catalog));
+            assert!(is_supported_operation(
+                &FrameType::Standard(kind),
+                &catalog,
+                false,
+                false,
+            ));
         }
         for kind in [
             StandardFrameType::HistoryGet,
@@ -1214,7 +1603,17 @@ mod tests {
         ] {
             assert!(!is_supported_operation(
                 &FrameType::Standard(kind),
-                &catalog
+                &catalog,
+                false,
+                false,
+            ));
+        }
+        for kind in [StandardFrameType::JobGet, StandardFrameType::JobList] {
+            assert!(is_supported_operation(
+                &FrameType::Standard(kind),
+                &catalog,
+                false,
+                true,
             ));
         }
     }

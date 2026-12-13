@@ -20,18 +20,21 @@ transaction.
 
 ## Durable session journal guarantees
 
-- A prepared submission stores its stable operation identity and bounded
-  input before the runtime call.
+- One operation reservation stores its stable identity, fingerprint, retention
+  deadline and either a command intent or a bounded submission input before
+  the runtime call.
 - The runtime receives the `OperationKey` and `Fingerprint`; exact retries
   return the original execution identity without repeating the effect.
-- `USER_INPUT_ACCEPTED`, its contiguous sequence, the pending-execution index
-  and the replayable operation outcome commit atomically.
+- One operation-event commit stores the replayable outcome and appends the
+  event at its contiguous sequence. `USER_INPUT_ACCEPTED` also retires the
+  prepared input and adds the pending execution in that same mutation.
 - Every event append advances the session high-water mark and updates pending
   execution state atomically.
 - Every mutation validates the current fencing token in the same atomic
   operation as its state change.
 - Recovery returns a bounded replay tail, durable high-water mark, outstanding
-  executions and prepared submissions. Recovery marks unfinished work
+  executions and prepared submissions. Subsequent `pending_work` reads return
+  both outstanding-work lists from one consistent bounded snapshot. Recovery marks unfinished work
   indeterminate without making it safe to repeat automatically.
 - Terminal outcomes remain replayable for the caller-specified retention
   interval. In-flight and indeterminate work cannot be evicted to free

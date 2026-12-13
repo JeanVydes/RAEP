@@ -31,16 +31,21 @@ not about the semantics.
 
 ## Named profiles in this implementation
 
-| Profile | Types | Runtime contract |
-| --- | --- | --- |
-| `history.item_pagination` | `raep-types::history` | `HistoryAccess` |
-| `presentation` | `raep-types::presentation` | `OperationDescriptor` + view events |
-| `steering` | `raep-types::steering` | `ExecutionControl::steer` |
-| `execution` | `raep-types::execution` | `ExecutionControl`, `ExecutionObservationPort` |
-| `usage` | `raep-types::usage` | observation payload |
-| `discoverable_operations` | `raep-types::descriptors` | operation discovery |
+| Profile | Types | Runtime contract | Executable carrier path |
+| --- | --- | --- | --- |
+| `history.item_pagination` | `raep-types::history` | `HistoryAccess` | Authenticated bounded history resource |
+| `presentation` | `raep-types::presentation` | `PresentationAccess` | Authenticated revisioned presentation resource |
+| `steering` | `raep-types::steering` | `ExecutionControl::steer` with stable key and fingerprint | `USER_INPUT.queue_policy=steer`, atomic result/event settlement |
+| `execution` | `raep-types::execution` | `ExecutionControl`, `ExecutionObservationPort` | Admission, observation, cancellation and reconciliation |
+| `usage` | `raep-types::usage` | `ExecutionObservation::Usage` | Sequenced execution observation |
+| `operations` | `raep-types::descriptors` | `RuntimeOperationAccess` and bounded `OperationCatalog` | Public discovery and authorized idempotent immediate invocation |
 
 ## Verification
 
-Each advertised profile must have at least one passing executable scenario,
-or be listed as unsupported in `docs/implementation/progress.md`.
+`ProtocolServer` strips the five port-derived capability names from static
+configuration, then derives them from installed runtime capabilities. The
+`operations` claim appears only after an invocation port is installed and at
+least one valid operation is registered. Other profile capabilities may only
+be advertised by a host after its own executable scenario passes. The registry
+gate treats conditional capabilities separately from unconditional claims and
+unsupported profiles.

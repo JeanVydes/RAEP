@@ -260,7 +260,9 @@ impl raep_ports::ExecutionControl for JoinedExecution {
         &'a self,
         _execution: &'a ExecutionId,
         _input: UserInput,
-    ) -> BoxFuture<'a, Result<(), Self::Error>> {
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<raep_types::SteeringState, Self::Error>> {
         Box::pin(async { Err(raep_ports::RuntimeError::Unsupported) })
     }
 
@@ -302,6 +304,18 @@ impl raep_ports::ExecutionObservationPort for JoinedExecution {
             if after_cursor == 1 {
                 return Ok(Some((
                     2,
+                    raep_ports::ExecutionObservation::Usage(raep_types::UsageObservation {
+                        input_tokens: Some(raep_types::Measured {
+                            value: 17,
+                            source: raep_types::UsageSource::Provider,
+                        }),
+                        ..raep_types::UsageObservation::default()
+                    }),
+                )));
+            }
+            if after_cursor == 2 {
+                return Ok(Some((
+                    3,
                     raep_ports::ExecutionObservation::Settled(
                         raep_types::ExecutionOutcome::Completed {
                             stop_reason: Some("joined work completed".to_owned()),
@@ -343,6 +357,7 @@ async fn joined_execution_turns_observe_independent_replayable_cursors() {
         None,
     );
     let server = ProtocolServer::with_runtime(ServerConfig::default(), capabilities).unwrap();
+    assert!(server.capabilities().iter().any(|name| name == "usage"));
     let mut handle = server.open_session("session-1").await.unwrap();
     let caller = caller();
     let attachment = controller_attachment();
@@ -387,7 +402,7 @@ async fn joined_execution_turns_observe_independent_replayable_cursors() {
 
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
-            if handle.lock().delivery().high_water() >= 6 {
+            if handle.lock().delivery().high_water() >= 8 {
                 break;
             }
             tokio::task::yield_now().await;
@@ -401,7 +416,7 @@ async fn joined_execution_turns_observe_independent_replayable_cursors() {
         .into_iter()
         .filter(|event| event.kind == FrameType::Standard(StandardFrameType::ExecutionObservation))
         .collect();
-    assert_eq!(observations.len(), 4);
+    assert_eq!(observations.len(), 6);
     for turn in ["turn-1", "turn-2"] {
         let matching: Vec<_> = observations
             .iter()
@@ -412,9 +427,14 @@ async fn joined_execution_turns_observe_independent_replayable_cursors() {
                     .is_some_and(|value| value.as_str() == turn)
             })
             .collect();
-        assert_eq!(matching.len(), 2, "both events belong to {turn}");
+        assert_eq!(matching.len(), 3, "all three events belong to {turn}");
         assert_eq!(matching[0].payload["observation"]["kind"], "lifecycle");
-        assert_eq!(matching[1].payload["observation"]["kind"], "settled");
+        assert_eq!(matching[1].payload["observation"]["kind"], "usage");
+        assert_eq!(
+            matching[1].payload["observation"]["input_tokens"]["value"],
+            17
+        );
+        assert_eq!(matching[2].payload["observation"]["kind"], "settled");
     }
 }
 
@@ -584,8 +604,10 @@ impl raep_ports::ExecutionControl for RejectingExecution {
         &'a self,
         _execution: &'a ExecutionId,
         _input: UserInput,
-    ) -> BoxFuture<'a, Result<(), Self::Error>> {
-        Box::pin(async { Ok(()) })
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<raep_types::SteeringState, Self::Error>> {
+        Box::pin(async { Ok(raep_types::SteeringState::Accepted) })
     }
 
     fn cancel<'a>(
@@ -717,12 +739,14 @@ fn job_listing_is_bounded_and_honours_its_filter() {
     use raep_types::{JobState, OutputChunk};
 
     let mut runtime = ReferenceRuntime::new();
-    let session = raep_domain::EntityId::new("job-1").unwrap();
+    let resource = raep_domain::EntityId::new("session-1").unwrap();
+    let job_one = raep_domain::EntityId::new("job-1").unwrap();
     runtime
-        .record_job("job-1", JobState::Running, Vec::new())
+        .record_job("session-1", "job-1", JobState::Running, Vec::new())
         .unwrap();
     runtime
         .record_job(
+            "session-1",
             "job-2",
             JobState::Completed,
             vec![
@@ -740,11 +764,12 @@ fn job_listing_is_bounded_and_honours_its_filter() {
         )
         .unwrap();
     runtime
-        .record_job("job-3", JobState::Completed, Vec::new())
+        .record_job("session-1", "job-3", JobState::Completed, Vec::new())
         .unwrap();
 
     // No filter: the limit is applied while collecting.
     let all = block_on(runtime.list(&JobQuery {
+        resource: resource.clone(),
         status: None,
         limit: Some(2),
     }))
@@ -753,7 +778,8 @@ fn job_listing_is_bounded_and_honours_its_filter() {
 
     // Status filter, case-insensitive.
     let completed = block_on(runtime.list(&JobQuery {
-        status: Some("completed".to_owned()),
+        resource: resource.clone(),
+        status: Some(vec!["completed".to_owned()]),
         limit: Some(10),
     }))
     .unwrap();
@@ -764,18 +790,131 @@ fn job_listing_is_bounded_and_honours_its_filter() {
 
     // State and retained output are observable per job.
     assert_eq!(
-        block_on(runtime.state(&session)).unwrap(),
+        block_on(runtime.state(&resource, &job_one)).unwrap(),
         Some(JobState::Running)
     );
     let job_two = raep_domain::EntityId::new("job-2").unwrap();
-    assert_eq!(block_on(runtime.output(&job_two, 0, 1)).unwrap().len(), 1);
+    assert_eq!(
+        block_on(runtime.output(&resource, &job_two, 0, 1))
+            .unwrap()
+            .len(),
+        1
+    );
 
     // Cancellation is a real transition, and cancelling a finished job is a
     // conflict, not a silent success.
-    block_on(runtime.cancel(&session)).unwrap();
+    block_on(runtime.cancel(&resource, &job_one)).unwrap();
     assert_eq!(
-        block_on(runtime.state(&session)).unwrap(),
+        block_on(runtime.state(&resource, &job_one)).unwrap(),
         Some(JobState::Killed)
     );
-    assert!(block_on(runtime.cancel(&job_two)).is_err());
+    assert!(block_on(runtime.cancel(&resource, &job_two)).is_err());
+    let other_resource = raep_domain::EntityId::new("session-2").unwrap();
+    assert_eq!(
+        block_on(runtime.state(&other_resource, &job_one)).unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn job_read_operations_are_session_scoped_and_use_standard_response_frames() {
+    use raep_server::CarrierProtocolServer;
+    use raep_types::{JobState, OutputChunk};
+
+    let jobs = ReferenceRuntime::new();
+    jobs.clone()
+        .record_job(
+            "session-1",
+            "job-1",
+            JobState::Running,
+            vec![OutputChunk {
+                stream: "stdout".to_owned(),
+                index: 0,
+                data: "hello".to_owned(),
+            }],
+        )
+        .unwrap();
+    let capabilities = RuntimeCapabilities::<
+        Absent,
+        Absent,
+        Absent,
+        Absent,
+        Absent,
+        ReferenceRuntime,
+    >::shared(None, None, None, None, None, Some(jobs), None);
+    let server = ProtocolServer::with_runtime(ServerConfig::default(), capabilities).unwrap();
+    let caller = caller();
+    let attachment = AttachmentId::new("job-attach").unwrap();
+    let mut handle = server.session("session-1").unwrap();
+    let mut attach = frame(StandardFrameType::SessionAttach, "session-1", "job-attach");
+    attach.payload = json!({"agent_id":"demo", "mode":"observer"});
+    let attached = server
+        .dispatch(
+            &mut handle,
+            Request {
+                frame: &attach,
+                caller: &caller,
+                attachment: None,
+                attachment_generation: None,
+                mode: Some(AttachMode::Observer),
+                now_millis: 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let generation = match attached {
+        Outcome::Attached { generation, .. } => generation,
+        other => panic!("unexpected attachment outcome: {other:?}"),
+    };
+
+    let mut get = frame(StandardFrameType::JobGet, "session-1", "job-get");
+    get.payload = json!({"job_id":"job-1", "from_index":0});
+    let state = server
+        .dispatch(
+            &mut handle,
+            Request {
+                frame: &get,
+                caller: &caller,
+                attachment: Some(&attachment),
+                attachment_generation: Some(generation),
+                mode: Some(AttachMode::Observer),
+                now_millis: 2,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        state,
+        Outcome::Response {
+            kind: StandardFrameType::JobState,
+            ref payload,
+        } if payload["output"] == "hello" && payload["status"] == "RUNNING"
+    ));
+
+    let mut list = frame(StandardFrameType::JobList, "session-1", "job-list");
+    list.payload = json!({"status":["RUNNING"], "limit":10});
+    let listed = server
+        .dispatch(
+            &mut handle,
+            Request {
+                frame: &list,
+                caller: &caller,
+                attachment: Some(&attachment),
+                attachment_generation: Some(generation),
+                mode: Some(AttachMode::Observer),
+                now_millis: 3,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        listed,
+        Outcome::Response {
+            kind: StandardFrameType::JobListResult,
+            ref payload,
+        } if payload["jobs"].as_array().is_some_and(|jobs| jobs.len() == 1)
+    ));
 }

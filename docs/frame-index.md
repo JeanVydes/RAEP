@@ -46,6 +46,7 @@ with `*` are required. Schema: `https://raep.vyde.dev/v1/payloads/<TYPE>.json`.
 | `SESSION_ATTACHED` | `created*`, `mode*`, `last_seq*`, `replay`, `negotiated_capabilities`, `agent` | [schema](https://raep.vyde.dev/v1/payloads/SESSION_ATTACHED.json) |
 | `OPERATION_RESULT` | `result*` (tagged operation-specific result), `replayed` | [schema](https://raep.vyde.dev/v1/payloads/OPERATION_RESULT.json) |
 | `EXECUTION_OBSERVATION` | `execution_id*`, `observation*`, `turn_id` | [schema](https://raep.vyde.dev/v1/payloads/EXECUTION_OBSERVATION.json) |
+| `STEERING_UPDATE` | `operation_id*`, `execution_id*`, `mode*`, `state*`, `reason` | [schema](https://raep.vyde.dev/v1/payloads/STEERING_UPDATE.json) |
 | `SESSION_STATE` | `status*`, `history_summary*`, `title`, `labels`, `pinned`, `archived`, `usage_total`, `usage_rollup`, `budget_remaining`, `parent`, `children`, `forked_from`, `pinned_turn_ids`, `participants`, `workspace`, `delegator_suspended`, `notify`, `imported_from` | [schema](https://raep.vyde.dev/v1/payloads/SESSION_STATE.json) |
 | `SESSION_CLOSED` | `reason` | [schema](https://raep.vyde.dev/v1/payloads/SESSION_CLOSED.json) |
 | `SESSION_CONFIGURED` | `agent*`, `applied` | [schema](https://raep.vyde.dev/v1/payloads/SESSION_CONFIGURED.json) |
@@ -102,7 +103,9 @@ with `*` are required. Schema: `https://raep.vyde.dev/v1/payloads/<TYPE>.json`.
 | `TOOL_CALL_FINISHED.status` | `OK`, `ERROR`, `DENIED`, `CANCELLED`, `TIMED_OUT` | — |
 | `TOOL_APPROVAL_RESPONSE.decision` | `approve`, `deny`, `approve_for_session` | — |
 | `approvers.kind` | `controller`, `group`, `user` | — |
-| `USER_INPUT.queue_policy` | `reject`, `queue`, `interrupt` | — |
+| `USER_INPUT.queue_policy` | `reject`, `queue`, `interrupt`, `steer` | — |
+| `STEERING_UPDATE.mode` | `steer`, `queue`, `interrupt` | — |
+| `STEERING_UPDATE.state` | `ACCEPTED`, `QUEUED`, `APPLIED`, `REJECTED`, `CANCELLED`, `SUPERSEDED` | — |
 | `origin.kind` | `user`, `delegator`, `system`, `trigger`, `schedule` | — |
 | `job_turn_policy`, `child_turn_policy` | `always`, `on_failure`, `never` | — |
 | `SESSION_REWIND.workspace` | `keep`, `restore` | — |

@@ -130,8 +130,10 @@ impl ExecutionControl for WorkflowRuntime {
         &'a self,
         _execution: &'a ExecutionId,
         _input: UserInput,
-    ) -> BoxFuture<'a, Result<(), Self::Error>> {
-        Box::pin(async { Ok(()) })
+        _key: &'a raep_core::OperationKey,
+        _fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<raep_types::SteeringState, Self::Error>> {
+        Box::pin(async { Ok(raep_types::SteeringState::Accepted) })
     }
 
     fn cancel<'a>(

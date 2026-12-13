@@ -20,13 +20,15 @@ transaction engine or database choice.
 
 The contract makes these atomic boundaries explicit:
 
-1. Reserve the operation identity and bounded input before invoking the
-   runtime.
+1. Reserve one typed operation intent before invoking the runtime. Ordinary
+   commands carry no recovery payload; submissions atomically carry their
+   exact bounded input and turn identity.
 2. Have the runtime accept a stable `OperationKey` and `Fingerprint` that are
    independent of storage. Runtime implementations must return the original
    execution identity for an exact retry without repeating the effect.
-3. Commit `USER_INPUT_ACCEPTED`, its session sequence, pending-execution index
-   update and replayable operation outcome in one journal mutation.
+3. Commit an operation-correlated event and replayable outcome in one journal
+   mutation. For `USER_INPUT_ACCEPTED`, this also retires the prepared
+   submission and adds the pending execution to the recovery index.
 4. Append each event with its contiguous high-water mark and pending-execution
    index update atomically.
 5. Validate the ownership fence in the same mutation as every write.
@@ -38,7 +40,8 @@ idempotency outcomes remain available for the caller-specified retention
 interval; in-flight and indeterminate work cannot be evicted to free capacity.
 
 Recovery returns a bounded retained journal tail, high-water mark, pending
-executions and prepared submissions. Restarted work is marked indeterminate
+executions and prepared submissions. Later `pending_work` reads expose both
+outstanding-work lists in one consistent bounded snapshot. Restarted work is marked indeterminate
 and reconciled against the runtime using the same stable submission key.
 Observation failures remain pending and publish retryable protocol outcomes;
 resource generations prevent stale tasks from publishing into replacements.

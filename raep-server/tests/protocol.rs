@@ -52,6 +52,37 @@ fn hello_carries_the_negotiated_contract() {
 }
 
 #[test]
+fn runtime_profiles_cannot_be_advertised_from_static_configuration() {
+    let mut config = ServerConfig::default();
+    config.capabilities.extend(
+        [
+            "history.item_pagination",
+            "presentation",
+            "usage",
+            "steering",
+            "operations",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    let server = ProtocolServer::without_runtime(config).unwrap();
+    let hello = server.hello(1).unwrap();
+    for capability in [
+        "history.item_pagination",
+        "presentation",
+        "usage",
+        "steering",
+        "operations",
+    ] {
+        assert!(!hello.payload["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|advertised| advertised == capability));
+    }
+}
+
+#[test]
 fn sessions_have_independent_delivery_state() {
     let server = ProtocolServer::without_runtime(ServerConfig::default()).unwrap();
     {

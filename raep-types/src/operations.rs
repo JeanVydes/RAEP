@@ -42,6 +42,24 @@ pub enum OperationResult {
         /// The runtime's typed result.
         result: SessionConfigurationResult,
     },
+    /// Result returned by an authorized runtime-defined operation.
+    ExtensionOperation {
+        /// Stable registered operation identity.
+        operation: String,
+        /// Registered operation version.
+        version: String,
+        /// Opaque runtime result validated against the registered output schema.
+        result: Value,
+    },
+    /// The runtime's initial state for a steering input targeting an active execution.
+    SteeringResult {
+        /// Active client turn being amended.
+        turn_id: String,
+        /// Runtime execution identity the input targets.
+        execution_id: String,
+        /// Runtime-confirmed initial steering milestone.
+        state: crate::SteeringState,
+    },
     /// A runtime operation was definitively rejected and is safe to replay as
     /// the same result without re-execution.
     Rejected {

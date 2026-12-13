@@ -177,6 +177,11 @@ where
         )
             .into_response(),
         Ok(Outcome::Executed { outcome }) => operation_response(outcome, false),
+        Ok(Outcome::Response { kind, payload }) => (
+            StatusCode::OK,
+            Json(json!({"type": kind, "payload": payload})),
+        )
+            .into_response(),
         Ok(Outcome::InFlight) => error_response(
             StatusCode::CONFLICT,
             "SESSION_BUSY",
@@ -410,8 +415,10 @@ pub fn server_error_response(error: &ServerError) -> Response {
         ServerError::OperationInFlight => StatusCode::CONFLICT,
         ServerError::NotAccepting | ServerError::Journal(_) => StatusCode::SERVICE_UNAVAILABLE,
         ServerError::SessionNotFound => StatusCode::NOT_FOUND,
+        ServerError::JobNotFound => StatusCode::NOT_FOUND,
         ServerError::SessionLimit { .. } => StatusCode::SERVICE_UNAVAILABLE,
         ServerError::CapabilityRequired(_) => StatusCode::PRECONDITION_FAILED,
+        ServerError::OperationHandlerMissing => StatusCode::PRECONDITION_FAILED,
         ServerError::Forbidden(_) | ServerError::NotAuthorizedAttachment => StatusCode::FORBIDDEN,
         ServerError::Unauthenticated | ServerError::Expired => StatusCode::UNAUTHORIZED,
         ServerError::OutcomeNotRetained | ServerError::Runtime(_) => {

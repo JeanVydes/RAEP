@@ -63,6 +63,8 @@ pub enum StandardFrameType {
     CancelJob,
     /// Tool approval response.
     ToolApprovalResponse,
+    /// Runtime requests approval for one tool call.
+    ToolApprovalRequest,
     /// Job listing request.
     JobList,
     /// Job listing response.
@@ -107,6 +109,8 @@ pub enum StandardFrameType {
     ClientToolRequest,
     /// History rewind notification.
     HistoryRewound,
+    /// Steering lifecycle milestone.
+    SteeringUpdate,
     /// Context update notification.
     ContextUpdated,
     /// Quota warning notification.

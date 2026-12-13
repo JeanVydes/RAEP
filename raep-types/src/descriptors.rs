@@ -9,12 +9,10 @@
 //!
 //! # Registration
 //!
-//! The binding between a descriptor and an executable handler is owned by
-//! [`OperationCatalog`]: a descriptor is discoverable only when it was
-//! registered with a handler, and an operation with no registration is
-//! answered as unsupported. The catalogue is bounded, refuses duplicate
-//! `(id, version)` pairs and never lets a descriptor acquire authority by
-//! itself.
+//! [`OperationCatalog`] owns bounded descriptor discovery. The server only
+//! exposes a descriptor when its host also installs an invocation port; the
+//! descriptor alone never creates a handler or grants authority. The catalog
+//! refuses duplicate `(id, version)` pairs.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -256,11 +254,11 @@ pub fn is_valid_namespace(namespace: &str) -> bool {
     })
 }
 
-/// The one owner of descriptor-to-handler registration.
+/// The bounded owner of discoverable operation descriptors.
 ///
 /// It is bounded by `capacity`, keyed by the exact `(id, version)` identity and
-/// holds only registered operations: discovery can never advertise something
-/// that cannot be invoked.
+/// holds only validated descriptors. The server composes it with the host's
+/// operation invocation port before exposing or dispatching these operations.
 #[derive(Clone, Debug)]
 pub struct OperationCatalog {
     capacity: usize,
@@ -295,7 +293,7 @@ impl OperationCatalog {
         }
     }
 
-    /// Registers a descriptor for a handler the deployment has.
+    /// Registers a validated descriptor for host invocation.
     ///
     /// # Errors
     ///

@@ -177,6 +177,7 @@ Besides the event channel, RAEP uses HTTP resources. All of them live under the 
 | WebSocket endpoint | `GET /raep/v1/ws` (upgrade) | 4.1 |
 | Event stream (SSE) | `GET /raep/v1/sessions/{session_id}/events` | 4.5 |
 | Commands (SSE) | `POST /raep/v1/sessions/{session_id}/commands` | 4.5 |
+| Semantic presentation | `GET /raep/v1/sessions/{session_id}/presentation` | 26.2 |
 | Sessions | `POST` and `GET /raep/v1/sessions`; `GET`, `PATCH` and `DELETE /raep/v1/sessions/{session_id}` | 19.1 |
 | Shares | `GET /raep/v1/sessions/{session_id}/shares`; `PUT` and `DELETE /raep/v1/sessions/{session_id}/shares/{principal}` | 21.1 |
 | Agents | `GET /raep/v1/agents`; `GET /raep/v1/agents/{agent_id}`; `GET /raep/v1/agents/{agent_id}/versions` | 19.2 |
@@ -191,9 +192,11 @@ Besides the event channel, RAEP uses HTTP resources. All of them live under the 
 | Approvals | `GET /raep/v1/approvals`; `POST /raep/v1/approvals/{approval_id}` | 13.6 |
 | Quota | `GET /raep/v1/quota` | 25.4 |
 | Discovery and health | `GET /raep/v1/info`; `GET /raep/v1/health/live`; `GET /raep/v1/health/ready` | 28.2 |
+| Runtime operation catalogue | `GET /raep/v1/operations` | 26.2 |
 | Admin | `/raep/admin/v1/...` | 28.3 |
 
 - Every resource uses the authentication of Section 4.1 and the session authorization of Section 24, except the discovery and health resources, which need none. A resource that belongs to a session is available only to clients authorised on that session.
+- The runtime operation catalogue is public metadata and requires no authentication. It grants no authority; every invocation is independently authenticated, authorized and admitted.
 - Browser requests are checked against the `Origin` allow-list. Servers that allow cross-origin use answer preflight requests and allow the headers `Authorization`, `Content-Type`, `Idempotency-Key`, `Last-Event-ID`, `Content-Range`, `X-RAEP-Attachment-ID` and `X-RAEP-Attachment-Generation`.
 - A failed request returns the HTTP status of Section 4.5 for transport faults, and otherwise `404` (`NOT_FOUND`), `409` (`IDEMPOTENCY_CONFLICT`, `REWIND_BLOCKED`, `SESSION_BUSY`), `422` (`INVALID_FRAME`), `429` (`RATE_LIMITED`, `QUOTA_EXCEEDED`) or `503` (`UNAVAILABLE`), with `Retry-After` where it applies. The body is an `ERROR` envelope as JSON.
 - `POST` requests that create something accept an `Idempotency-Key` header (Section 16).
@@ -286,11 +289,11 @@ Four facts are distinct and MUST NOT be treated as interchangeable: a capability
 | `federation` | Remote delegates | 22.2 |
 | `quota` | Quota resource | 25.4 |
 | `admin` | Admin API | 28.3 |
-| `history.item_pagination` | Bounded item pagination of history | 16 |
-| `steering` | Steering milestones for a running execution | 12.1 |
-| `operations` | Discoverable runtime-defined operations | 26.2 |
-| `presentation` | Semantic views and actions | 26.2 |
-| `usage` | Portable usage observations | 28.1 |
+| `history.item_pagination` | Bounded item pagination of history; advertised only with a history port | 16 |
+| `steering` | Steering milestones for a running execution; advertised only with execution steering support | 12.1 |
+| `operations` | Discoverable runtime-defined operations; advertised only with an installed invocation port and registered operation | 26.2 |
+| `presentation` | Semantic views and actions; advertised only with a presentation port | 26.2 |
+| `usage` | Portable usage observations; advertised only with an execution observation port | 28.1 |
 
 Extension capabilities use the prefix `X_<NS>_` (Section 26.2).
 
@@ -696,7 +699,7 @@ States: `ACTIVE`, `SUSPENDED`, `CLOSED`.
 
 **Multiple clients.** A session MAY have many `observer` attachments but at most one `controller`, unless collaboration is enabled (Section 21). A second controller attach MUST fail with `ERROR SESSION_BUSY` unless the payload sets `takeover: true`, in which case the previous controller is closed with `4009`. Observers receive all server events but MUST NOT send `USER_INPUT`, `CANCEL_*` or approvals (`FORBIDDEN`).
 
-**Persistence.** The server persists, per session: history, turn records, job records and output (within retention), tool-approval grants, the event log needed for replay, the parent link and child list, the tool-call records that deduplicate delegation tools, the notification configuration (without secret in the replay log), generated outputs (Section 12.5), workspace snapshots (Section 18.4), and the durable event log that backs replay (Section 17). An accepted execution without a terminal `EXECUTION_OBSERVATION` remains a reconciliation obligation: after restart, the server resumes observation by the accepted event's `execution_id` and `turn_id`, or publishes a terminal `indeterminate` observation when it cannot resume.
+**Persistence.** A host supplies storage ports; this protocol specifies observable guarantees and does not select or ship a storage technology. Per-session data subject to persistence includes history, turn records, job records and output (within retention), tool-approval grants, the event log needed for replay, parent links and child lists, tool-call records that deduplicate delegation tools, notification configuration (without secrets in replay), generated outputs (Section 12.5), workspace snapshots (Section 18.4), and the durable event log that backs replay (Section 17). An accepted execution without a terminal `EXECUTION_OBSERVATION` remains a reconciliation obligation: after restart, the host resumes observation by the accepted event's `execution_id` and `turn_id`, or publishes a terminal `indeterminate` observation when it cannot resume. Storage port calls accept shared references so independent session operations may proceed concurrently; each implementation synchronizes its own backend while preserving the specified per-session ordering, fencing and atomic commit boundaries.
 
 ## 11. Session Export and Import
 
@@ -748,7 +751,7 @@ Rules:
 
 - A session has **at most one active turn**.
 - The client generates `turn_id` on `USER_INPUT`. Reusing a `turn_id` is idempotent: the server returns the existing turn's state instead of starting a new one.
-- `USER_INPUT` during an active turn is governed by `queue_policy`: `reject` (default; `ERROR SESSION_BUSY`), `queue` (server enqueues; state `QUEUED`), `interrupt` (equivalent to `CANCEL_TURN` followed by the new input) or `steer` (the input joins the running turn before its next provider request; the runtime decides at which safe boundary that is).
+- `USER_INPUT` during an active turn is governed by `queue_policy`: `reject` (default; `ERROR SESSION_BUSY`), `queue` (server enqueues; state `QUEUED`), `interrupt` (equivalent to `CANCEL_TURN` followed by the new input) or `steer` (the input joins the running turn before its next provider request; the runtime decides at which safe boundary that is and reports its milestones with `STEERING_UPDATE`).
 
 **Steering.** Submitting a new input, queueing a future one, amending an active execution, interrupting and replacing, cancelling and resuming are distinct operations. Their observable milestones are `ACCEPTED`, `QUEUED`, `APPLIED`, `REJECTED`, `CANCELLED` and `SUPERSEDED`, reported on the session stream with the operation id and the execution id they belong to. **Acceptance is not proof that the runtime consumed the steering content**: `APPLIED` is the only milestone that says it did, and the runtime decides when a safe boundary exists. One model-call scheduling algorithm is not prescribed.
 - At most `limits.max_queued_inputs` inputs wait in the queue; one more fails with `ERROR SESSION_BUSY`.
@@ -821,7 +824,7 @@ Optional fields: `queue_policy` (Section 12.1), `overrides` (Section 7, bounded 
 
 **Acceptance.** When a `USER_INPUT` passes validation, the server emits `USER_INPUT_ACCEPTED` to every attached client, the sender included: `turn_id`, the runtime's `execution_id`, `origin` (`kind` and, for users, `user_id` and `display_name`), `content` as parts (an `inline` source is replaced by an `upload` reference, so media bytes are not echoed), `position` (the queue position when the input waits) and `replaces_turn_id`. The execution identity lets a restarted server resume the corresponding observation stream. It tells observers and other controllers what was asked, and it tells the sender that the input was accepted. Turns started by a job, a child, a schedule or a trigger are announced the same way, with the matching `origin.kind`.
 
-**Runtime-independent execution observations.** After `USER_INPUT_ACCEPTED`, a server that exposes an execution observation capability emits each runtime observation as a sequenced `EXECUTION_OBSERVATION` in the same session stream. `execution_id` is the runtime identity; it is never inferred from `turn_id`. `observation` is tagged by `kind`: `lifecycle`, `unknown_state`, `activities`, `delta`, `notice` or `settled`. Lifecycle is monotonic; activities do not imply lifecycle transitions. Unknown states remain opaque and cannot settle work. `settled` carries a typed execution outcome. A stream ending or failing before a terminal observation MUST be reported as `settled` with an `indeterminate` outcome. Disconnecting a client does not cancel execution. A cancellation result means only that the runtime accepted the request; its confirmed terminal result arrives through this stream.
+**Runtime-independent execution observations.** After `USER_INPUT_ACCEPTED`, a server that exposes an execution observation capability emits each runtime observation as a sequenced `EXECUTION_OBSERVATION` in the same session stream. `execution_id` is the runtime identity; it is never inferred from `turn_id`. `observation` is tagged by `kind`: `lifecycle`, `unknown_state`, `activities`, `delta`, `usage`, `notice` or `settled`. Usage measurements identify their source and omit unknown values. Lifecycle is monotonic; activities do not imply lifecycle transitions. Unknown states remain opaque and cannot settle work. `settled` carries a typed execution outcome. A stream ending or failing before a terminal observation MUST be reported as `settled` with an `indeterminate` outcome. Disconnecting a client does not cancel execution. A cancellation result means only that the runtime accepted the request; its confirmed terminal result arrives through this stream.
 
 **Uploads.** `POST /raep/v1/sessions/{session_id}/uploads` with the raw bytes and a `Content-Type` returns `upload_id`, `mime_type`, `bytes`, `sha256` and `expires_at`. An upload not referenced by a turn expires after 1 hour; a referenced one lives as long as the session. Uploads are session-scoped, so another session cannot use the id. The server MUST reject types it does not accept and SHOULD scan content before use.
 
@@ -1483,6 +1486,10 @@ An extension namespace is a short identifier matching `[a-z0-9][a-z0-9._-]*` and
 
 **Discoverable operations.** A runtime operation is described by a descriptor: stable id, namespace, version, title, description, input and output schema, applicable resources, required capabilities, side-effect classification, invocation mode (immediate, asynchronous or streamed), cancellation and progress support, and idempotency semantics. The descriptor is metadata, not authority: invoking the operation passes through the ordinary envelope, admission, authorization and idempotency path (Section 16). No separate RPC subsystem is implied, and defining a new operation never requires patching the RAEP core registry.
 
+`GET /raep/v1/operations` returns the descriptors registered by the runtime. A server MUST NOT advertise `operations` or return a descriptor unless it has an installed handler for that descriptor. A handler MUST validate the complete input and output schemas, honor the stable operation key and fingerprint across retries and restarts, and serialize effects for the same resource as required by that operation. The descriptor remains public metadata and does not authorize invocation.
+
+An implementation advertises only invocation modes it can execute and report through its carriers. The reference Rust server currently accepts immediate operations only; it rejects asynchronous or streamed descriptors at registration until their progress and terminal observations are implemented. Unsupported descriptors never appear in discovery.
+
 **Extension rules.** An extension cannot override a core invariant or bypass authentication, authorization, idempotency, admission, sequencing, resource limits or lifecycle guarantees. An unknown *observational* extension event may be ignored or represented opaquely; an unknown *mutation request* receives an explicit unsupported outcome. An unknown operation is not a malformed frame: `INVALID_FRAME` means the frame did not decode.
 
 ### 26.3 Deprecation
@@ -1537,6 +1544,7 @@ Required fields are marked with an asterisk. Normative schemas are in Appendix B
 | `SESSION_ATTACHED` | `created*`, `mode*`, `last_seq*`, `replay`, `negotiated_capabilities`, `agent` |
 | `OPERATION_RESULT` | `result*` (tagged operation-specific result), `replayed` |
 | `EXECUTION_OBSERVATION` | `execution_id*`, `observation*`, `turn_id` |
+| `STEERING_UPDATE` | `operation_id*`, `execution_id*`, `mode*`, `state*`, `reason` |
 | `SESSION_STATE` | `status*`, `history_summary*`, `title`, `labels`, `pinned`, `archived`, `usage_total`, `usage_rollup`, `budget_remaining`, `parent`, `children`, `forked_from`, `pinned_turn_ids`, `participants`, `workspace`, `delegator_suspended`, `notify`, `imported_from` |
 | `SESSION_CLOSED` | `reason` |
 | `SESSION_CONFIGURED` | `agent*`, `applied` |
@@ -1600,7 +1608,9 @@ Agent tools are called by the model, not sent as frames: `spawn_agent`, `inspect
 | `TOOL_APPROVAL_RESPONSE.decision` | `approve`, `deny`, `approve_for_session` |
 | `approvers.kind` | `controller`, `group`, `user` |
 | Job status | `RUNNING`, `COMPLETED`, `FAILED`, `KILLED`, `TIMED_OUT` |
-| `USER_INPUT.queue_policy` | `reject`, `queue`, `interrupt` |
+| `USER_INPUT.queue_policy` | `reject`, `queue`, `interrupt`, `steer` |
+| `STEERING_UPDATE.mode` | `steer`, `queue`, `interrupt` |
+| `STEERING_UPDATE.state` | `ACCEPTED`, `QUEUED`, `APPLIED`, `REJECTED`, `CANCELLED`, `SUPERSEDED` |
 | `origin.kind` | `user`, `delegator`, `system`, `trigger`, `schedule` |
 | `job_turn_policy`, `child_turn_policy` | `always`, `on_failure`, `never` |
 | Child state | `RUNNING`, `AWAITING_APPROVAL`, `AWAITING_INPUT`, `IDLE`, `FAILED`, `STOPPED`, `CLOSED` |
@@ -2235,7 +2245,7 @@ The frame schema validates the envelope and selects the payload schema by `type`
 **`USER_INPUT`**
 
 ```json
-{"$id":"https://raep.vyde.dev/v1/payloads/USER_INPUT.json","type":"object","properties":{"prompt":{"type":"string","minLength":1},"content":{"type":"array","items":{"$ref":"https://raep.vyde.dev/v1/payloads/content_part.json"},"minItems":1},"queue_policy":{"type":"string","enum":["reject","queue","interrupt"]},"overrides":{"type":"object"},"output":{"type":"array","items":{"type":"string","enum":["text","image","document","audio","video"]}},"metadata":{"type":"object"},"response_format":{"$ref":"https://raep.vyde.dev/v1/payloads/response_format.json"},"replaces_turn_id":{"type":"string"}},"oneOf":[{"required":["prompt"]},{"required":["content"]}]}
+{"$id":"https://raep.vyde.dev/v1/payloads/USER_INPUT.json","type":"object","properties":{"prompt":{"type":"string","minLength":1},"content":{"type":"array","items":{"$ref":"https://raep.vyde.dev/v1/payloads/content_part.json"},"minItems":1},"queue_policy":{"type":"string","enum":["reject","queue","interrupt","steer"]},"overrides":{"type":"object"},"output":{"type":"array","items":{"type":"string","enum":["text","image","document","audio","video"]}},"metadata":{"type":"object"},"response_format":{"$ref":"https://raep.vyde.dev/v1/payloads/response_format.json"},"replaces_turn_id":{"type":"string"}},"oneOf":[{"required":["prompt"]},{"required":["content"]}]}
 ```
 
 **`CANCEL_TURN`**
@@ -2288,11 +2298,12 @@ The frame schema validates the envelope and selects the payload schema by `type`
 
 **`OPERATION_RESULT`** carries the typed result of a synchronous command. Its
 envelope `ref` MUST identify the original request. `result.kind` distinguishes
-`session_detached`, `acknowledged`, `user_input_accepted` and
-`cancellation_requested`; a cancellation result means the runtime accepted a
-request, not that execution has reached a terminal state. The latter is
-reported by an execution observation. `replayed` is true only when the server
-returns the original settled result for an idempotent duplicate.
+`session_detached`, `acknowledged`, `user_input_accepted`,
+`cancellation_requested`, `session_configuration`, `extension_operation`,
+`steering_result` and `rejected`; a cancellation result means the runtime
+accepted a request, not that execution has reached a terminal state. The
+latter is reported by an execution observation. `replayed` is true only when
+the server returns the original settled result for an idempotent duplicate.
 
 **`SESSION_CLOSED`**
 
@@ -2381,16 +2392,57 @@ returns the original settled result for an idempotent duplicate.
 **`OPERATION_RESULT`**
 
 ```json
-{"$id":"https://raep.vyde.dev/v1/payloads/OPERATION_RESULT.json","type":"object","properties":{"result":{"oneOf":[{"type":"object","properties":{"kind":{"const":"session_detached"},"detached":{"type":"boolean"}},"required":["kind","detached"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"acknowledged"},"last_seq":{"type":"integer","minimum":0}},"required":["kind","last_seq"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"user_input_accepted"},"turn_id":{"type":"string","minLength":1},"execution_id":{"type":"string","minLength":1},"sequence":{"type":"integer","minimum":0}},"required":["kind","turn_id","execution_id","sequence"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"cancellation_requested"},"turn_id":{"type":"string","minLength":1},"execution_id":{"type":"string","minLength":1}},"required":["kind","turn_id","execution_id"],"additionalProperties":false}]},"replayed":{"type":"boolean"}},"required":["result"],"additionalProperties":false}
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raep.vyde.dev/v1/payloads/OPERATION_RESULT.json","type":"object","properties":{"result":{"oneOf":[{"type":"object","properties":{"kind":{"const":"session_detached"},"detached":{"type":"boolean"}},"required":["kind","detached"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"acknowledged"},"last_seq":{"type":"integer","minimum":0}},"required":["kind","last_seq"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"user_input_accepted"},"turn_id":{"type":"string","minLength":1},"execution_id":{"type":"string","minLength":1},"sequence":{"type":"integer","minimum":0}},"required":["kind","turn_id","execution_id","sequence"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"cancellation_requested"},"turn_id":{"type":"string","minLength":1},"execution_id":{"type":"string","minLength":1}},"required":["kind","turn_id","execution_id"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"session_configuration"},"result":{"oneOf":[{"type":"object","properties":{"state":{"const":"applied"},"revision":{"type":"integer","minimum":0}},"required":["state","revision"],"additionalProperties":false},{"type":"object","properties":{"state":{"const":"deferred"},"revision":{"type":"integer","minimum":0}},"required":["state","revision"],"additionalProperties":false},{"type":"object","properties":{"state":{"const":"conflict"},"current":{"type":"integer","minimum":0}},"required":["state","current"],"additionalProperties":false},{"type":"object","properties":{"state":{"const":"unsupported"},"fields":{"type":"array","items":{"type":"string"}}},"required":["state","fields"],"additionalProperties":false},{"type":"object","properties":{"state":{"const":"unauthorized"},"fields":{"type":"array","items":{"type":"string"}}},"required":["state","fields"],"additionalProperties":false}]}},"required":["kind","result"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"extension_operation"},"operation":{"type":"string","minLength":1},"version":{"type":"string","minLength":1},"result":{}},"required":["kind","operation","version","result"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"steering_result"},"turn_id":{"type":"string","minLength":1},"execution_id":{"type":"string","minLength":1},"state":{"type":"string","enum":["ACCEPTED","QUEUED","APPLIED","REJECTED","CANCELLED","SUPERSEDED"]}},"required":["kind","turn_id","execution_id","state"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"rejected"},"code":{"type":"string","minLength":1},"message":{"type":"string"},"retryable":{"type":"boolean"}},"required":["kind","code","message","retryable"],"additionalProperties":false}]},"replayed":{"type":"boolean","default":false}},"required":["result"],"additionalProperties":false}
 ```
 
 **`EXECUTION_OBSERVATION`**
 
 ```json
-{"$id":"https://raep.vyde.dev/v1/payloads/EXECUTION_OBSERVATION.json","type":"object","properties":{"execution_id":{"type":"string","minLength":1,"maxLength":128},"turn_id":{"type":"string","minLength":1,"maxLength":128},"observation":{"oneOf":[{"type":"object","properties":{"kind":{"const":"lifecycle"},"phase":{"enum":["admitted","queued","active","cancelling","settled"]},"position":{"type":"integer","minimum":0},"outcome":{"type":"object","properties":{"status":{"enum":["completed","failed","cancelled","indeterminate"]},"stop_reason":{"type":"string"},"code":{"type":"string"},"message":{"type":"string"},"retryable":{"type":"boolean"},"acknowledged":{"type":"boolean"},"reason":{"type":"string"}},"required":["status"]}},"required":["kind","phase"]},{"type":"object","properties":{"kind":{"const":"unknown_state"},"state":{"type":"string","minLength":1}},"required":["kind","state"]},{"type":"object","properties":{"kind":{"const":"activities"},"active":{"type":"array","items":{"type":"object","properties":{"kind":{},"detail":{"type":"string"}},"required":["kind"]}}},"required":["kind","active"]},{"type":"object","properties":{"kind":{"const":"delta"},"channel":{"oneOf":[{"type":"object","properties":{"kind":{"enum":["text","reasoning"]}},"required":["kind"]},{"type":"object","properties":{"kind":{"const":"custom"},"name":{"type":"string"}},"required":["kind","name"]}]},"delta":{"type":"string"},"index":{"type":"integer","minimum":0}},"required":["kind","channel","delta","index"]},{"type":"object","properties":{"kind":{"const":"notice"},"frame_type":{"type":"string","minLength":1},"payload":{}},"required":["kind","frame_type","payload"]},{"type":"object","properties":{"kind":{"const":"settled"},"status":{"enum":["completed","failed","cancelled","indeterminate"]},"stop_reason":{"type":"string"},"code":{"type":"string"},"message":{"type":"string"},"retryable":{"type":"boolean"},"acknowledged":{"type":"boolean"},"reason":{"type":"string"}},"required":["kind","status"]}] }},"required":["execution_id","observation"],"additionalProperties":false}
+{"$id":"https://raep.vyde.dev/v1/payloads/EXECUTION_OBSERVATION.json","type":"object","properties":{"execution_id":{"type":"string","minLength":1,"maxLength":128},"turn_id":{"type":"string","minLength":1,"maxLength":128},"observation":{"oneOf":[{"type":"object","properties":{"kind":{"const":"lifecycle"},"phase":{"enum":["admitted","queued","active","cancelling","settled"]},"position":{"type":"integer","minimum":0},"outcome":{"type":"object","properties":{"status":{"enum":["completed","failed","cancelled","indeterminate"]},"stop_reason":{"type":"string"},"code":{"type":"string"},"message":{"type":"string"},"retryable":{"type":"boolean"},"acknowledged":{"type":"boolean"},"reason":{"type":"string"}},"required":["status"]}},"required":["kind","phase"]},{"type":"object","properties":{"kind":{"const":"unknown_state"},"state":{"type":"string","minLength":1}},"required":["kind","state"]},{"type":"object","properties":{"kind":{"const":"activities"},"active":{"type":"array","items":{"type":"object","properties":{"kind":{"oneOf":[{"type":"string","enum":["preparing_context","calling_provider","reasoning","producing_output","executing_tool","awaiting_approval","retrying","compacting","waiting_on_execution"]},{"type":"object","properties":{"custom":{"type":"string"}},"required":["custom"],"additionalProperties":false}]},"detail":{"type":"string"}},"required":["kind"],"additionalProperties":false}}},"required":["kind","active"]},{"type":"object","properties":{"kind":{"const":"delta"},"channel":{"oneOf":[{"type":"object","properties":{"kind":{"enum":["text","reasoning"]}},"required":["kind"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"custom"},"name":{"type":"string"}},"required":["kind","name"],"additionalProperties":false}]},"delta":{"type":"string"},"index":{"type":"integer","minimum":0}},"required":["kind","channel","delta","index"]},{"type":"object","properties":{"kind":{"const":"notice"},"frame_type":{"type":"string","minLength":1},"payload":{}},"required":["kind","frame_type","payload"]},{"$ref":"https://raep.vyde.dev/v1/payloads/usage_observation.json"},{"type":"object","properties":{"kind":{"const":"settled"},"status":{"enum":["completed","failed","cancelled","indeterminate"]},"stop_reason":{"type":"string"},"code":{"type":"string"},"message":{"type":"string"},"retryable":{"type":"boolean"},"acknowledged":{"type":"boolean"},"reason":{"type":"string"}},"required":["kind","status"]}]}},"required":["execution_id","observation"],"additionalProperties":false}
 ```
 
 ### Additional payloads
+
+**`IMPORT_RESULT`**
+
+```json
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raep.vyde.dev/v1/payloads/IMPORT_RESULT.json","type":"object","properties":{"session_id":{"type":"string","minLength":1,"maxLength":128},"id_map":{"type":"object","maxProperties":10000,"additionalProperties":{"type":"string","minLength":1,"maxLength":128}},"warnings":{"type":"array","maxItems":1024,"items":{"type":"string","maxLength":2048}}},"required":["session_id","id_map"],"additionalProperties":false}
+```
+
+
+**`IMPORT_COMMIT_REQUEST`**
+
+```json
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raep.vyde.dev/v1/payloads/IMPORT_COMMIT_REQUEST.json","type":"object","properties":{"import_id":{"type":"string","minLength":1,"maxLength":128},"agent_map":{"type":"object","maxProperties":256,"additionalProperties":{"type":"string","minLength":1,"maxLength":128}},"carry_usage":{"type":"boolean","default":true},"decryption_jwk":{"type":"object","maxProperties":32}},"required":["import_id"],"additionalProperties":false}
+```
+
+
+**`SESSION_IMPORT`**
+
+```json
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raep.vyde.dev/v1/payloads/SESSION_IMPORT.json","type":"object","properties":{"source":{"$ref":"https://raep.vyde.dev/v1/payloads/source.json"},"agent_map":{"type":"object","maxProperties":256,"additionalProperties":{"type":"string","minLength":1,"maxLength":128}},"decryption_jwk":{"type":"object","maxProperties":32}},"required":["source"],"additionalProperties":false}
+```
+
+
+**`HANDOFF`**
+
+```json
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raep.vyde.dev/v1/payloads/HANDOFF.json","type":"object","properties":{"agent_id":{"type":"string","minLength":1,"maxLength":128},"reason":{"type":"string","maxLength":4096},"carry_context":{"type":"string","enum":["full","summary","none"],"default":"full"}},"required":["agent_id"],"additionalProperties":false}
+```
+
+
+**`usage_observation`**
+
+```json
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raep.vyde.dev/v1/payloads/usage_observation.json","type":"object","properties":{"kind":{"const":"usage"},"input_tokens":{"type":"object","properties":{"value":{"type":"integer","minimum":0},"source":{"type":"string","enum":["provider","host","estimated"]}},"required":["value","source"]},"output_tokens":{"type":"object","properties":{"value":{"type":"integer","minimum":0},"source":{"type":"string","enum":["provider","host","estimated"]}},"required":["value","source"]},"cached_tokens":{"type":"object","properties":{"value":{"type":"integer","minimum":0},"source":{"type":"string","enum":["provider","host","estimated"]}},"required":["value","source"]},"reasoning_tokens":{"type":"object","properties":{"value":{"type":"integer","minimum":0},"source":{"type":"string","enum":["provider","host","estimated"]}},"required":["value","source"]},"tool_calls":{"type":"object","properties":{"value":{"type":"integer","minimum":0},"source":{"type":"string","enum":["provider","host","estimated"]}},"required":["value","source"]},"duration_ms":{"type":"object","properties":{"value":{"type":"integer","minimum":0},"source":{"type":"string","enum":["provider","host","estimated"]}},"required":["value","source"]},"queue_ms":{"type":"object","properties":{"value":{"type":"integer","minimum":0},"source":{"type":"string","enum":["provider","host","estimated"]}},"required":["value","source"]},"provider_ms":{"type":"object","properties":{"value":{"type":"integer","minimum":0},"source":{"type":"string","enum":["provider","host","estimated"]}},"required":["value","source"]},"tool_ms":{"type":"object","properties":{"value":{"type":"integer","minimum":0},"source":{"type":"string","enum":["provider","host","estimated"]}},"required":["value","source"]},"cost":{"type":"object","properties":{"amount":{"type":"string","minLength":1},"currency":{"type":"string","pattern":"^[A-Z]{3}$"}},"required":["amount","currency"]},"extra":{}},"required":["kind"]}
+```
+
+**`STEERING_UPDATE`**
+
+```json
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raep.vyde.dev/v1/payloads/STEERING_UPDATE.json","type":"object","properties":{"operation_id":{"type":"string","minLength":1,"maxLength":128},"execution_id":{"type":"string","minLength":1,"maxLength":128},"mode":{"type":"string","enum":["steer","queue","interrupt"]},"state":{"type":"string","enum":["ACCEPTED","QUEUED","APPLIED","REJECTED","CANCELLED","SUPERSEDED"]},"reason":{"type":["string","null"]}},"required":["operation_id","execution_id","mode","state"],"additionalProperties":false}
+```
+
 
 **`SESSION_FORK`**
 

@@ -183,6 +183,8 @@ pub enum ExecutionObservation {
         /// Per-channel index.
         index: u64,
     },
+    /// Portable usage observation with explicit measurement provenance.
+    Usage(crate::UsageObservation),
     /// A structured runtime notice forwarded opaquely.
     Notice {
         /// Standard or namespaced frame type.
@@ -203,6 +205,7 @@ impl ExecutionObservation {
             Self::UnknownState { .. }
             | Self::Activities(_)
             | Self::Delta { .. }
+            | Self::Usage(_)
             | Self::Notice { .. } => false,
         }
     }

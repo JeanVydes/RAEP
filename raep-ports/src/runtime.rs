@@ -252,12 +252,20 @@ pub trait ExecutionControl {
     /// Applies an amendment to a running execution.
     ///
     /// Acceptance is not proof that the runtime consumed the content; the
-    /// stream reports the milestone.
+    /// stream reports the milestone. The runtime persists the result for
+    /// `(key, fingerprint)` before returning. Repeating an identical call
+    /// after a timeout or process restart returns the same steering identity
+    /// and state without applying the input twice; reusing the key with a
+    /// different fingerprint is rejected. The protocol uses this guarantee
+    /// to recover when the runtime accepted an amendment but its correlated
+    /// event and outcome were not committed yet.
     fn steer<'a>(
         &'a self,
         execution: &'a ExecutionId,
         input: UserInput,
-    ) -> BoxFuture<'a, Result<(), Self::Error>>;
+        key: &'a raep_core::OperationKey,
+        fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<raep_types::SteeringState, Self::Error>>;
 
     /// Requests cancellation and returns the observable outcome.
     fn cancel<'a>(
@@ -415,19 +423,25 @@ pub trait JobControl {
     /// Returns a job's state.
     fn state<'a>(
         &'a self,
+        resource: &'a EntityId,
         job: &'a EntityId,
     ) -> BoxFuture<'a, Result<Option<JobState>, Self::Error>>;
 
     /// Reads retained output from an index.
     fn output<'a>(
         &'a self,
+        resource: &'a EntityId,
         job: &'a EntityId,
         from_index: u64,
         limit: usize,
     ) -> BoxFuture<'a, Result<Vec<OutputChunk>, Self::Error>>;
 
     /// Requests cancellation.
-    fn cancel<'a>(&'a self, job: &'a EntityId) -> BoxFuture<'a, Result<(), Self::Error>>;
+    fn cancel<'a>(
+        &'a self,
+        resource: &'a EntityId,
+        job: &'a EntityId,
+    ) -> BoxFuture<'a, Result<(), Self::Error>>;
 
     /// Lists jobs matching a bounded query, newest first.
     ///
@@ -439,11 +453,36 @@ pub trait JobControl {
     ) -> BoxFuture<'a, Result<Vec<JobSummary>, Self::Error>>;
 }
 
+/// Invokes one runtime-defined operation registered in the server catalogue.
+///
+/// The runtime receives the same stable operation identity and fingerprint on
+/// retries. It must make an invocation idempotent across process restart: an
+/// identical `(key, fingerprint)` returns the original result without
+/// repeating effects, while a key reused for different input is rejected.
+/// The runtime also validates its complete input and output schemas; RAEP
+/// performs bounded descriptor validation and checks required input fields.
+///
+/// Calls for independent resources may run concurrently. The implementation
+/// owns any synchronization it needs.
+pub trait RuntimeOperationAccess: Send + Sync {
+    /// Invokes an operation on a resource and returns its opaque JSON result.
+    fn invoke<'a>(
+        &'a self,
+        descriptor: &'a raep_types::OperationDescriptor,
+        resource: &'a EntityId,
+        input: Value,
+        key: &'a raep_core::OperationKey,
+        fingerprint: &'a raep_core::Fingerprint,
+    ) -> BoxFuture<'a, Result<Value, RuntimeError>>;
+}
+
 /// A bounded query over a runtime's jobs.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct JobQuery {
+    /// Session resource whose jobs may be observed.
+    pub resource: EntityId,
     /// Optional status filter, compared case-insensitively with the job state.
-    pub status: Option<String>,
+    pub status: Option<Vec<String>>,
     /// Maximum results; `None` means the adapter's default bound.
     pub limit: Option<u64>,
 }

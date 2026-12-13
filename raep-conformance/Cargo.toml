@@ -26,6 +26,7 @@ raep-memory = { path = "../raep-memory" }
 # The black-box carrier driver serves the reference server and speaks to it
 # as a client would: real HTTP, WebSocket and SSE.
 raep-http = { path = "../raep-http" }
+raep-client = { path = "../raep-client" }
 axum = { version = "0.8", features = ["ws"] }
 reqwest = { version = "0.12", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "sync", "test-util"] }

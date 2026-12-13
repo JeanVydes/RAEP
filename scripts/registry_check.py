@@ -18,6 +18,7 @@ fails when they drift in a way that matters:
 Usage: python3 scripts/registry_check.py
 """
 import re
+import json
 import sys
 from pathlib import Path
 
@@ -30,8 +31,8 @@ HTTP_SOURCES = "\n".join(
 )
 
 # Capabilities a conforming core server may not implement. Every RFC
-# capability must be either advertised by the reference server or listed here;
-# a new RFC capability cannot be dropped silently.
+# capability must be advertised, explicitly conditional on an installed port,
+# or listed here; a new capability cannot be dropped silently.
 UNSUPPORTED_CAPABILITIES = {
     "approvals",
     "uploads",
@@ -57,15 +58,20 @@ UNSUPPORTED_CAPABILITIES = {
     "federation",
     "quota",
     "admin",
-    "history.item_pagination",
-    "steering",
-    "operations",
-    "presentation",
-    "usage",
     "reconfigure",
     "resume",
     "history",
     "jobs",
+}
+
+# The reference server advertises these only when its executable port is
+# installed (and, for operations, a handler has actually been registered).
+CONDITIONAL_CAPABILITIES = {
+    "history.item_pagination": "runtime.history.is_some()",
+    "presentation": "runtime.presentation.is_some()",
+    "usage": "runtime.observation.is_some()",
+    "steering": "runtime.supports_steering",
+    "operations": "self.operation_access",
 }
 
 
@@ -148,13 +154,39 @@ def main() -> int:
             + ", ".join(sorted(unimplemented))
         )
 
-    schemas = (ROOT / "schemas.json").read_text(encoding="utf-8")
-    schema_types = set(re.findall(r"payloads/([A-Z][A-Z0-9_]+)\.json", schemas))
+    schema_documents = json.loads((ROOT / "schemas.json").read_text(encoding="utf-8"))
+    schema_types = {
+        match.group(1)
+        for schema in schema_documents
+        if (match := re.search(r"/payloads/([A-Z][A-Z0-9_]+)\.json$", schema.get("$id", "")))
+    }
     orphan_schemas = schema_types - rfc_types
     if orphan_schemas:
         failures.append(
             "payload schemas with no RFC catalog frame: " + ", ".join(sorted(orphan_schemas))
         )
+    missing_schemas = rfc_types - schema_types
+    if missing_schemas:
+        failures.append(
+            "RFC catalog frames with no payload schema: " + ", ".join(sorted(missing_schemas))
+        )
+    frame_schema = next(
+        (schema for schema in schema_documents if schema.get("$id", "").endswith("/frame.json")),
+        None,
+    )
+    if frame_schema is None:
+        failures.append("schemas.json has no top-level frame schema")
+    else:
+        frame_conditions = {
+            condition.get("if", {}).get("properties", {}).get("type", {}).get("const")
+            for condition in frame_schema.get("allOf", [])
+        }
+        missing_conditions = rfc_types - frame_conditions
+        if missing_conditions:
+            failures.append(
+                "RFC catalog frames with no top-level payload condition: "
+                + ", ".join(sorted(missing_conditions))
+            )
 
     # Capabilities: RFC registry vs the server's advertised list.
     rfc_capabilities = rfc_table_names("### 6.1 Capability Registry", "### 6.2")
@@ -169,7 +201,8 @@ def main() -> int:
             "advertised capabilities the RFC does not define: "
             + ", ".join(sorted(unknown_advertised))
         )
-    undecided = rfc_capabilities - advertised - UNSUPPORTED_CAPABILITIES
+    conditional = set(CONDITIONAL_CAPABILITIES)
+    undecided = rfc_capabilities - advertised - UNSUPPORTED_CAPABILITIES - conditional
     if undecided:
         failures.append(
             "RFC capabilities with no decision (advertise or list as unsupported): "
@@ -186,6 +219,23 @@ def main() -> int:
         failures.append(
             "capabilities advertised and listed unsupported: " + ", ".join(sorted(both))
         )
+    both = advertised & conditional
+    if both:
+        failures.append(
+            "conditionally advertised capabilities appear unconditionally advertised: "
+            + ", ".join(sorted(both))
+        )
+    unknown_conditional = conditional - rfc_capabilities
+    if unknown_conditional:
+        failures.append(
+            "conditional capability list names entries absent from the RFC: "
+            + ", ".join(sorted(unknown_conditional))
+        )
+    for capability, marker in CONDITIONAL_CAPABILITIES.items():
+        if marker not in SERVER:
+            failures.append(
+                f"conditional capability {capability} has no matching server guard ({marker})"
+            )
 
     # Limits: every RFC limit row must have a Rust handshake field.
     rfc_limits = rfc_table_names("### 6.2 Limits Registry", "## 7.")
@@ -243,6 +293,7 @@ def main() -> int:
     print(
         f"registry OK: {len(rust_types)} Rust frame types in the RFC catalog, "
         f"{len(advertised)} capabilities advertised and "
+        f"{len(CONDITIONAL_CAPABILITIES)} conditional and "
         f"{len(UNSUPPORTED_CAPABILITIES)} declared unsupported, "
         f"{len(rust_limits)} handshake limits"
     )

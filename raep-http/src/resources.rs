@@ -19,6 +19,114 @@ use raep_types::{HistoryPageOutcome, HistoryPageRequest};
 use serde_json::json;
 use std::sync::Arc;
 
+/// Lists the runtime's registered operation descriptors.
+///
+/// Descriptors are public metadata, not authority. Every invocation still
+/// passes through authentication, authorization and idempotent admission.
+pub async fn operations<A, U>(State(state): State<Arc<SharedState<A, U>>>) -> Response
+where
+    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
+    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
+{
+    let descriptors: Vec<_> = state.server().operations().descriptors().cloned().collect();
+    if descriptors.is_empty() {
+        return error(
+            StatusCode::PRECONDITION_FAILED,
+            "CAPABILITY_REQUIRED",
+            "this runtime has no registered operations",
+        );
+    }
+    Json(descriptors).into_response()
+}
+
+/// Reads the current semantic presentation for a session resource.
+pub async fn presentation<A, U>(
+    State(state): State<Arc<SharedState<A, U>>>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<std::collections::BTreeMap<String, String>>,
+) -> Response
+where
+    A: raep_ports::Authorizer + Clone + Send + Sync + 'static,
+    U: raep_ports::Authenticator + Clone + Send + Sync + 'static,
+{
+    let identity = match state
+        .authenticate_header(
+            headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
+        )
+        .await
+    {
+        Ok(identity) => identity,
+        Err(_) => return unauthorized(),
+    };
+    if identity.is_expired(identity_now()) {
+        return unauthorized();
+    }
+    for key in query.keys() {
+        if key != "revision" {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_FRAME",
+                "unsupported presentation query parameter",
+            );
+        }
+    }
+    let known_revision = match query.get("revision") {
+        Some(value) => match value.parse::<u64>() {
+            Ok(revision) => Some(revision),
+            Err(_) => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_FRAME",
+                    "revision must be an unsigned integer",
+                )
+            }
+        },
+        None => None,
+    };
+    if let Err(response) =
+        crate::commands::authorize_operation(&state, &identity, "session:attach", &session_id).await
+    {
+        return *response;
+    }
+    if let Err(error) = crate::commands::directory_session(&state, &session_id).await {
+        return server_error_response(&error);
+    }
+    match state
+        .server()
+        .presentation_view(&session_id, known_revision)
+        .await
+    {
+        Ok(Some(raep_types::ViewOutcome::Current { view })) => Json(view).into_response(),
+        Ok(Some(raep_types::ViewOutcome::NotModified { revision })) => {
+            let mut response = StatusCode::NOT_MODIFIED.into_response();
+            if let Ok(value) = axum::http::HeaderValue::from_str(&format!("\"{revision}\"")) {
+                response.headers_mut().insert(axum::http::header::ETAG, value);
+            }
+            response
+        }
+        Ok(Some(raep_types::ViewOutcome::NotFound)) => {
+            error(StatusCode::NOT_FOUND, "SESSION_NOT_FOUND", "the resource has no presentation")
+        }
+        Ok(Some(raep_types::ViewOutcome::StaleRevision { oldest, current })) => (
+            StatusCode::CONFLICT,
+            Json(json!({"accepted": false, "error": {"code": "STALE_REVISION", "message": "the requested presentation revision is no longer retained", "details": {"oldest": oldest, "current": current}}})),
+        )
+            .into_response(),
+        Ok(Some(raep_types::ViewOutcome::Unavailable { retryable })) => {
+            let mut response = error(StatusCode::SERVICE_UNAVAILABLE, "UNAVAILABLE", "presentation is unavailable");
+            if retryable {
+                response.headers_mut().insert("retry-after", axum::http::HeaderValue::from_static("1"));
+            }
+            response
+        }
+        Ok(None) => error(StatusCode::PRECONDITION_FAILED, "CAPABILITY_REQUIRED", "this runtime does not expose semantic presentation"),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", "the runtime failed to read presentation"),
+    }
+}
+
 /// Reads a bounded page of a session's history.
 pub async fn history<A, U>(
     State(state): State<Arc<SharedState<A, U>>>,
@@ -439,6 +547,11 @@ where
         Ok(raep_server::dispatch::Outcome::Executed { outcome }) => {
             crate::commands::operation_response(outcome, false)
         }
+        Ok(raep_server::dispatch::Outcome::Response { kind, payload }) => (
+            StatusCode::OK,
+            Json(json!({"type": kind, "payload": payload})),
+        )
+            .into_response(),
         Ok(raep_server::dispatch::Outcome::Replayed {
             outcome: Some(outcome),
         }) => crate::commands::operation_response(outcome, true),

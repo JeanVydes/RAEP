@@ -27,6 +27,91 @@ pub struct JournalEntry {
     pub operation_principal: Option<String>,
 }
 
+impl JournalEntry {
+    /// Validates the sequence and session identity carried by the event.
+    /// Every backend calls this before a journal mutation so an envelope can
+    /// never be stored under a different resource or sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DurableStorageError::Integrity`] when the envelope disagrees
+    /// with the journal index fields.
+    pub fn validate(&self) -> Result<(), DurableStorageError> {
+        let envelope_session = self
+            .envelope
+            .get("session_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DurableStorageError::Integrity("event has no session_id".to_owned()))?;
+        if envelope_session != self.session {
+            return Err(DurableStorageError::Integrity(
+                "event session_id differs from its journal resource".to_owned(),
+            ));
+        }
+        let envelope_sequence = self
+            .envelope
+            .get("seq")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| DurableStorageError::Integrity("event has no sequence".to_owned()))?;
+        if envelope_sequence != self.sequence {
+            return Err(DurableStorageError::Integrity(
+                "event seq differs from its journal sequence".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Validates correlation and principal binding for an operation event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DurableStorageError::Integrity`] when the event does not
+    /// belong to the operation reservation.
+    pub fn validate_operation(&self, key: &OperationKey) -> Result<(), DurableStorageError> {
+        self.validate()?;
+        let reference = self.envelope.get("ref").and_then(Value::as_str);
+        if self.session != key.resource()
+            || reference != Some(key.operation())
+            || self.operation_principal.as_deref() != Some(key.principal())
+        {
+            return Err(DurableStorageError::Integrity(
+                "operation event identity differs from its reservation".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Validates a runtime-accepted input against its prepared turn.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DurableStorageError::Integrity`] when the acceptance event
+    /// does not identify the reserved turn and an execution.
+    pub fn validate_submission(
+        &self,
+        key: &OperationKey,
+        turn_id: &str,
+    ) -> Result<(), DurableStorageError> {
+        self.validate_operation(key)?;
+        let kind = self.envelope.get("type").and_then(Value::as_str);
+        let payload = self.envelope.get("payload");
+        let event_turn = payload
+            .and_then(|value| value.get("turn_id"))
+            .and_then(Value::as_str);
+        let execution = payload
+            .and_then(|value| value.get("execution_id"))
+            .and_then(Value::as_str);
+        if kind != Some("USER_INPUT_ACCEPTED")
+            || event_turn != Some(turn_id)
+            || execution.is_none_or(str::is_empty)
+        {
+            return Err(DurableStorageError::Integrity(
+                "accepted event differs from its prepared submission".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// One accepted execution that has not reached a terminal observation.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct PendingExecution {
@@ -51,21 +136,43 @@ pub struct PendingSubmission {
     pub input: UserInput,
 }
 
-/// Complete runtime-independent intent atomically admitted before execution.
+/// One consistent view of outstanding session work.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PendingWork {
+    /// Accepted executions awaiting terminal observations.
+    pub executions: Vec<PendingExecution>,
+    /// Prepared submissions awaiting stable-key runtime reconciliation.
+    pub submissions: Vec<PendingSubmission>,
+}
+
+/// Runtime-independent intent atomically admitted before execution.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SubmissionReservation {
+pub struct OperationReservation {
     /// Stable operation identity.
     pub key: OperationKey,
     /// Canonical request fingerprint.
     pub fingerprint: Fingerprint,
-    /// Client turn correlated with the operation.
-    pub turn_id: String,
-    /// Bounded input that the runtime will receive.
-    pub input: UserInput,
     /// Current admission time used to expire old terminal receipts.
     pub now_millis: i64,
     /// Minimum period for replaying terminal outcomes.
     pub retention_millis: i64,
+    /// Recovery data for a user input, absent for other operations.
+    pub intent: OperationIntent,
+}
+
+/// Typed recovery information associated with an admitted operation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OperationIntent {
+    /// The operation has no runtime input that RAEP must reconcile.
+    Command,
+    /// A user input that must be retried against the runtime using the same
+    /// stable key after an ambiguous process failure.
+    Submission {
+        /// Client turn correlated with the operation.
+        turn_id: String,
+        /// Bounded input that the runtime will receive.
+        input: Box<UserInput>,
+    },
 }
 
 /// A bounded snapshot used to restore one session before serving a client.
@@ -165,8 +272,11 @@ pub enum DurableStorageError {
 ///   in the same durable mutation, before any runtime side effect.
 /// - `append` advances the high-water mark and updates the pending-execution
 ///   index atomically with each event.
-/// - `append_accepted_submission` appends `USER_INPUT_ACCEPTED`, updates the
-///   pending-execution index and settles the operation outcome atomically.
+/// - `append_and_settle_operation` appends one sequenced event, updates the
+///   pending-execution index, removes a prepared submission when one exists,
+///   and settles the correlated operation outcome atomically. For
+///   `USER_INPUT_ACCEPTED`, the event's execution identity becomes pending in
+///   that same mutation.
 /// - Terminal operation outcomes remain replayable for the caller-supplied
 ///   retention interval measured from `recorded_at_millis`; admission may
 ///   forget them only after expiry. In-flight and indeterminate operations
@@ -207,21 +317,15 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<JournalRecovery, DurableStorageError>>;
 
-    /// Refreshes executions without terminal observations.
-    fn pending_executions<'a>(
+    /// Reads one consistent bounded snapshot of outstanding work after initial
+    /// journal recovery. Implementations reject the snapshot if either list
+    /// exceeds `max_operations` rather than truncating reconciliation data.
+    fn pending_work<'a>(
         &'a self,
         session: &'a str,
         max_operations: usize,
         fencing_token: u64,
-    ) -> BoxFuture<'a, Result<Vec<PendingExecution>, DurableStorageError>>;
-
-    /// Refreshes prepared submissions awaiting runtime reconciliation.
-    fn pending_submissions<'a>(
-        &'a self,
-        session: &'a str,
-        max_operations: usize,
-        fencing_token: u64,
-    ) -> BoxFuture<'a, Result<Vec<PendingSubmission>, DurableStorageError>>;
+    ) -> BoxFuture<'a, Result<PendingWork, DurableStorageError>>;
 
     /// Appends one contiguous event durably and updates execution recovery
     /// indexes in the same atomic mutation.
@@ -231,8 +335,10 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>>;
 
-    /// Atomically appends the accepted event and settles its operation result.
-    fn append_accepted_submission<'a>(
+    /// Atomically appends an operation-correlated event and settles its
+    /// retained outcome. `USER_INPUT_ACCEPTED` also adds the execution to the
+    /// pending index; terminal execution observations remove it.
+    fn append_and_settle_operation<'a>(
         &'a self,
         entry: JournalEntry,
         key: &'a OperationKey,
@@ -243,21 +349,11 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
     ) -> BoxFuture<'a, Result<(), DurableStorageError>>;
 
     /// Reserves or classifies an operation identity, expiring only terminal
-    /// outcomes older than the supplied retention interval.
+    /// outcomes older than the supplied retention interval. A submission
+    /// intent also stores its bounded input before any runtime side effect.
     fn reserve_operation<'a>(
         &'a self,
-        key: &'a OperationKey,
-        fingerprint: &'a Fingerprint,
-        now_millis: i64,
-        retention_millis: i64,
-        fencing_token: u64,
-    ) -> BoxFuture<'a, Result<DurableAdmission, DurableStorageError>>;
-
-    /// Atomically reserves a user input, stores its recovery payload and
-    /// applies terminal outcome retention.
-    fn reserve_submission<'a>(
-        &'a self,
-        submission: &'a SubmissionReservation,
+        reservation: &'a OperationReservation,
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<DurableAdmission, DurableStorageError>>;
 
@@ -267,7 +363,6 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
         key: &'a OperationKey,
         fingerprint: &'a Fingerprint,
         outcome: &'a Value,
-        accepted: bool,
         recorded_at_millis: i64,
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>>;

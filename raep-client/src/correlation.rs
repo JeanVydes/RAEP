@@ -23,6 +23,16 @@ pub enum Correlated {
         /// The answer frame id.
         answer: FrameId,
     },
+    /// The event is related to a pending request but does not finish it.
+    ///
+    /// For example, `USER_INPUT_ACCEPTED` can refer to the submitted frame;
+    /// the request remains pending until its `OPERATION_RESULT` arrives.
+    RelatedEvent {
+        /// The request this event relates to.
+        request: FrameId,
+        /// The related event frame id.
+        event: FrameId,
+    },
     /// The frame is an unsolicited event.
     Event,
     /// The frame answers an id the client never sent or already forgot.
@@ -107,6 +117,24 @@ impl Correlation {
                     }
                 }
             }
+        }
+    }
+
+    /// Observes an event reference without completing the request.
+    pub fn observe_event<F: FnOnce() -> FrameId>(
+        &self,
+        reference: Option<&FrameId>,
+        own_id: F,
+    ) -> Correlated {
+        match reference {
+            None => Correlated::Event,
+            Some(reference) if self.pending.contains(reference) => Correlated::RelatedEvent {
+                request: reference.clone(),
+                event: own_id(),
+            },
+            Some(reference) => Correlated::UnknownReference {
+                reference: reference.clone(),
+            },
         }
     }
 
