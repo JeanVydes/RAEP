@@ -196,3 +196,5 @@ async fn expired_selected_read_prevents_new_effect_even_before_next_receive() {
         assert_eq!(runtime.execution_count(), 0);
     }
 }
+
+mod partial;
