@@ -174,12 +174,12 @@ impl AttachmentSet {
     /// ordering permit. An existing binding alone cannot authorize effects
     /// during close, even if the caller retains its controller generation.
     pub fn accepts_effects(&self) -> bool {
-        !self.is_closed()
+        !self.closed && !self.closing
     }
 
-    /// Returns whether the session is closing or closed.
+    /// Returns whether the host confirmed session closure.
     pub fn is_closed(&self) -> bool {
-        self.closed || self.closing
+        self.closed
     }
 
     /// Returns the current controller.

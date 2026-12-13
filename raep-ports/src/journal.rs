@@ -9,7 +9,7 @@
 
 use crate::BoxFuture;
 use raep_core::{Fingerprint, OperationKey};
-use raep_types::{Response, SessionId, StreamId};
+use raep_types::{Response, SessionId};
 use thiserror::Error;
 
 mod entry;
