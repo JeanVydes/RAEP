@@ -50,7 +50,7 @@ pub(crate) struct RequestClock {
 }
 
 impl RequestClock {
-    fn new(base_millis: i64) -> Self {
+    pub(crate) fn new(base_millis: i64) -> Self {
         Self {
             base_millis,
             started: Instant::now(),

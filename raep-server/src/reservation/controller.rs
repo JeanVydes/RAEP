@@ -1,9 +1,30 @@
-//! Revalidate the original response binding, without extending its lifetime.
-use super::AdmittedOperation;
+//! Local, one-response admission. No application code executes under the lock.
+use super::{AdmittedOperation, Session};
 use crate::{connection::ConnectionContext, control::wall_millis, dispatch::RequestClock};
-use raep_ports::ControllerLease;
-use raep_types::{AttachMode, AttachmentId};
-use std::sync::Arc;
+use raep_ports::{
+    ControllerCheck, ControllerLease, InteractionAccess, InvocationContext, RuntimeError,
+};
+use raep_types::{AttachMode, AttachmentId, InteractionAnswer, InteractionId};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Weak,
+};
+
+/// Owned by the dispatcher, never by the runtime future or its lease clones.
+pub(crate) struct ResponseWindow {
+    lease: ControllerLease,
+    session: Weak<Session>,
+    open: Arc<AtomicBool>,
+}
+
+impl Drop for ResponseWindow {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.upgrade() {
+            let _state = session.state();
+            self.open.store(false, Ordering::Relaxed);
+        }
+    }
+}
 
 impl AdmittedOperation {
     pub(crate) fn controller(
@@ -12,29 +33,105 @@ impl AdmittedOperation {
         attachment: AttachmentId,
         generation: u64,
         clock: RequestClock,
-    ) -> ControllerLease {
-        // Reload can reset the attachment generation counter. Capture the
-        // admission epoch, never the epoch at callback or effect time.
-        let epoch = self.epoch;
-        let weak = Arc::downgrade(&self.session);
-        ControllerLease::new(self.session.id().clone(), attachment, move |id| {
+    ) -> ResponseWindow {
+        // Reload can reset the attachment generation counter. Never substitute
+        // the epoch at callback time for the one captured at admission.
+        ResponseWindow::new(
+            &self.session,
+            self.epoch,
+            connection,
+            attachment,
+            generation,
+            clock,
+        )
+    }
+}
+
+impl ResponseWindow {
+    // The dispatcher owns this guard until the callback resolves or is
+    // cancelled. Its Drop closes the window before receipt settlement.
+    pub(crate) async fn deliver(
+        self,
+        host: &dyn InteractionAccess,
+        context: &InvocationContext,
+        interaction: &InteractionId,
+        answer: InteractionAnswer,
+    ) -> Result<(), RuntimeError> {
+        let session = self.lease.session().clone();
+        let mut callback = host.respond_with_controller(
+            context,
+            &session,
+            interaction,
+            answer,
+            self.lease.clone(),
+        );
+        // Declare the guard last: even cancellation closes the window before
+        // dropping the application's future. No application destructor runs
+        // inside the session critical section.
+        let guard = self;
+        let result = callback.as_mut().await;
+        drop(guard);
+        result
+    }
+
+    fn new(
+        session: &Arc<Session>,
+        epoch: u64,
+        connection: ConnectionContext,
+        attachment: AttachmentId,
+        generation: u64,
+        clock: RequestClock,
+    ) -> Self {
+        // This bit is always read/written under the same session mutex.
+        // It does not need a second lock or a registration in a global table.
+        let open = Arc::new(AtomicBool::new(true));
+        let available = open.clone();
+        let weak = Arc::downgrade(session);
+        let lease = ControllerLease::new(session.id().clone(), attachment, move |id, check| {
             let Some(session) = weak.upgrade() else {
                 return false;
             };
             let state = session.state();
+            if state.epoch != epoch
+                || !state.attachments.accepts_effects()
+                || state.attachments.generation_for(
+                    id,
+                    connection.principal(),
+                    &AttachMode::Controller,
+                ) != Some(generation)
+                || (check == ControllerCheck::AdmitOnce && !available.load(Ordering::Relaxed))
+            {
+                return false;
+            }
+            // A success linearizes at this time sample, not at return. The
+            // session lock excludes detach, handoff, reload and other claims.
+            // The later connection RMW proves revocation had not occurred at
+            // the sample; release in between can conservatively reject.
             let (Ok(request), Ok(wall)) = (clock.now(), wall_millis()) else {
                 return false;
             };
             let now = request.max(wall);
-            state.epoch == epoch
-                && state.require_live_fence(now).is_ok()
-                && state.attachments.accepts_effects()
-                && state.attachments.generation_for(
-                    id,
-                    connection.principal(),
-                    &AttachMode::Controller,
-                ) == Some(generation)
-                && connection.check_live(now).is_ok()
-        })
+            if state.require_live_fence(now).is_err() {
+                return false;
+            }
+            match check {
+                ControllerCheck::Inspect => connection.check_live(now).is_ok(),
+                ControllerCheck::AdmitOnce => {
+                    if !connection.admits_at(now) {
+                        return false;
+                    }
+                    available.store(false, Ordering::Relaxed);
+                    true
+                }
+            }
+        });
+        Self {
+            lease,
+            session: Arc::downgrade(session),
+            open,
+        }
     }
 }
+
+#[cfg(test)]
+mod tests;

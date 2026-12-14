@@ -47,6 +47,9 @@ pub(super) async fn after_response(
     assert_eq!(lease.attachment(), &binding.attachment);
     assert_eq!(lease.session(), &binding.session);
     assert!(lease.is_current());
+    // The callback returned success without claiming. A live binding alone
+    // must not allow its retained clone to start a new decision.
+    assert!(lease.try_admit_once().is_none());
     let mut next = attach(SessionTarget::Existing(binding.session.clone()));
     next.after = original.cursor();
     let (release, wait) = oneshot::channel();

@@ -18,7 +18,7 @@ use raep_types::{
 };
 mod controller;
 mod error;
-pub use controller::{ControllerLease, InteractionAccess};
+pub use controller::{ControllerAdmission, ControllerCheck, ControllerLease, InteractionAccess};
 pub use error::{Recovery, RuntimeError};
 
 /// Admission metadata. The stable key is always available for correlation.
