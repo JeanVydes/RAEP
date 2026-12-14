@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+mod controller;
 mod settlement;
 mod submission;
 

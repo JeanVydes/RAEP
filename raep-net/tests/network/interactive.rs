@@ -1,6 +1,9 @@
 //! No sleeps or scheduler assumptions: a separate producer cannot release
 //! each user command until the client has actually polled the quiet stream.
 use super::*;
+use raep_ports::ControllerLease;
+#[path = "interactive/controller.rs"]
+mod controller;
 use raep_client::{Correlated, Processed};
 use raep_ports::{ExecutionControl, InteractionAccess, InvocationContext, RuntimeFuture};
 use raep_server::{operations::OperationRegistry, runtime::RuntimeBinding};
@@ -20,6 +23,7 @@ struct Calls {
     submits: AtomicUsize,
     cancels: AtomicUsize,
     answers: AtomicUsize,
+    response: std::sync::OnceLock<ControllerLease>,
 }
 impl ExecutionControl for Calls {
     fn submit<'a>(
@@ -40,19 +44,6 @@ impl ExecutionControl for Calls {
         self.host.cancel(ctx, execution)
     }
 }
-impl InteractionAccess for Calls {
-    fn respond<'a>(
-        &'a self,
-        ctx: &'a InvocationContext,
-        session: &'a SessionId,
-        interaction: &'a InteractionId,
-        answer: InteractionAnswer,
-    ) -> RuntimeFuture<'a, ()> {
-        self.answers.fetch_add(1, Ordering::SeqCst);
-        self.host.respond(ctx, session, interaction, answer)
-    }
-}
-
 type Connection = Client<NetworkCarrier>;
 
 async fn during_silence(client: &mut Connection, command: Request) -> FrameId {
@@ -267,6 +258,7 @@ async fn interactive(ws: bool) {
     assert_eq!(calls.submits.load(Ordering::SeqCst), 2);
     assert_eq!(calls.cancels.load(Ordering::SeqCst), 1);
     assert_eq!(calls.answers.load(Ordering::SeqCst), 1);
+    controller::after_response(&mut client, &ep, calls.response.get().unwrap(), ws).await;
     client.shutdown().await.unwrap();
 }
 

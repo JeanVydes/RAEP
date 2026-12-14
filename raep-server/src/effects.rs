@@ -166,6 +166,7 @@ pub(crate) async fn execute_admitted(
     context: &InvocationContext,
     session: &SessionId,
     request: Request,
+    controller: impl FnOnce() -> raep_ports::ControllerLease,
 ) -> Result<Response, EffectFailure> {
     let response = match request {
         Request::Close(_) => {
@@ -201,7 +202,13 @@ pub(crate) async fn execute_admitted(
                 answer => {
                     runtime
                         .interactions()
-                        .respond(context, session, &request.interaction, answer)
+                        .respond_with_controller(
+                            context,
+                            session,
+                            &request.interaction,
+                            answer,
+                            controller(),
+                        )
                         .await?;
                 }
             }
