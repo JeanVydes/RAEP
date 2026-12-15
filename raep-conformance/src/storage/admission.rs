@@ -73,7 +73,7 @@ impl Suite<'_> {
         });
         self.require(
             &r,
-            DurableAdmission::Reserved,
+            DurableAdmission::Fresh,
             "atomic operation and input reservation",
         )
         .await?;
@@ -182,7 +182,7 @@ impl Suite<'_> {
         let mut r = self.reservation(OperationIntent::Command);
         self.require(
             &r,
-            DurableAdmission::Reserved,
+            DurableAdmission::Fresh,
             "stable-key operation reservation",
         )
         .await?;
@@ -214,7 +214,7 @@ impl Suite<'_> {
         r.allow_effect = true;
         self.require(
             &r,
-            DurableAdmission::Reserved,
+            DurableAdmission::Reclaimed,
             "stable-key recovery reservation",
         )
         .await?;
@@ -248,12 +248,8 @@ impl Suite<'_> {
             contract: contract.clone(),
         });
         r.now_millis = NOW + RETENTION + 1;
-        self.require(
-            &r,
-            DurableAdmission::Reserved,
-            "operation event reservation",
-        )
-        .await?;
+        self.require(&r, DurableAdmission::Fresh, "operation event reservation")
+            .await?;
         let output = serde_json::json!({"published":true});
         let mut event = self.entry(
             5,

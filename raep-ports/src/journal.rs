@@ -27,7 +27,10 @@ pub enum DurableAdmission {
     /// The challenge is not eligible. No new reservation was made.
     InteractionDenied(InteractionDenial),
     /// No prior record exists and this call reserved execution.
-    Reserved,
+    Fresh,
+    /// Atomically reclaimed an exact indeterminate reservation under the fence.
+    /// For a submission this permits only lookup of the original host receipt.
+    Reclaimed,
     /// The exact operation is executing under another request.
     InFlight,
     /// A terminal outcome is available for replay.

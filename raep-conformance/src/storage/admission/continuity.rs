@@ -49,7 +49,7 @@ impl Suite<'_> {
         mut r: OperationReservation,
     ) -> Check {
         r.now_millis = NOW + 2 * RETENTION;
-        self.require(&r, DurableAdmission::Reserved, "terminal outcome retention")
+        self.require(&r, DurableAdmission::Fresh, "terminal outcome retention")
             .await?;
         self.journal
             .mark_operation_indeterminate(&self.session, &r.key, &r.fingerprint, self.token())

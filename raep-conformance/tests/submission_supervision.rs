@@ -25,6 +25,7 @@ use tokio::time::timeout;
 struct Delayed {
     host: Arc<ReferenceRuntime>,
     calls: AtomicUsize,
+    lookups: AtomicUsize,
     entered: Notify,
     finish: Notify,
     returned: Notify,
@@ -72,6 +73,21 @@ impl ExecutionControl for Delayed {
             }
         })
     }
+    fn reconcile_submission<'a>(
+        &'a self,
+        ctx: &'a InvocationContext,
+        session: &'a SessionId,
+    ) -> RuntimeFuture<'a, ExecutionId> {
+        Box::pin(async move {
+            assert_eq!(ctx.negotiated(), &CapabilitySet::new());
+            self.lookups.fetch_add(1, Ordering::SeqCst);
+            let id = self.host.reconcile_submission(ctx, session).await?;
+            self.entered.notify_one();
+            self.finish.notified().await;
+            self.returned.notify_one();
+            Ok(id)
+        })
+    }
     fn cancel<'a>(
         &'a self,
         ctx: &'a InvocationContext,
@@ -84,6 +100,7 @@ async fn seed(durable: bool) -> (Arc<Delayed>, Peer, Attachment, SubmitRequest) 
     let delayed = Arc::new(Delayed {
         host: Arc::new(ReferenceRuntime::new()),
         calls: AtomicUsize::new(0),
+        lookups: AtomicUsize::new(0),
         entered: Notify::new(),
         finish: Notify::new(),
         returned: Notify::new(),
@@ -165,6 +182,16 @@ async fn dropped_attach_does_not_abandon_reconciliation_under_the_same_fence() {
     }
     // At this point the losing Attach future is dropped, without deregistering
     // the first controller or triggering a server restart.
+    let duplicate = timeout(
+        Duration::from_secs(3),
+        peer.send(Request::Submit(input.clone())),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(duplicate, Response::Rejected(error)
+        if error.code == ErrorCode::Standard(StandardErrorCode::Conflict)));
+    assert_eq!(delayed.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(delayed.lookups.load(Ordering::SeqCst), 1);
     delayed.finish.notify_one();
     timeout(Duration::from_secs(3), delayed.returned.notified())
         .await
@@ -181,6 +208,7 @@ async fn dropped_attach_does_not_abandon_reconciliation_under_the_same_fence() {
     .await
     .unwrap();
     assert_eq!(peer.send(Request::Submit(input)).await, outcome);
-    assert_eq!(delayed.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(delayed.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(delayed.lookups.load(Ordering::SeqCst), 1);
     assert_eq!(delayed.host.execution_count(), 1);
 }

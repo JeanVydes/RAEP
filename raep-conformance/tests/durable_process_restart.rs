@@ -95,6 +95,11 @@ async fn recover(root: &Path, host: &Host, mut peer: Peer) {
     let original: StreamId =
         serde_json::from_slice(&fs::read(root.join("original-stream")).unwrap()).unwrap();
     assert_eq!(peer.binding.stream, original);
+    if !root.join("host-effect").exists() {
+        peer.check_unresolved().await;
+        peer.close().await;
+        return;
+    }
     // Deliberately do not resubmit. The journal alone must prompt reconciliation.
     let active = peer.event(1).await;
     assert_lifecycle(&active, ExecutionLifecycle::Active);
@@ -237,22 +242,24 @@ fn restart(stage: Stage) {
     );
     wait_for_fence(&root);
     run(&root, Stage::Recover);
+    assert_eq!(fs::read(root.join("submit-calls")).unwrap(), b"+");
+    if stage == Stage::Reserved {
+        verify_disk(&root, Stage::Reserved);
+        assert_eq!(fs::read(root.join("receipt-reads")).unwrap(), b"+++");
+        assert!(!root.join("host-effect").exists());
+        fs::remove_dir_all(root).unwrap();
+        return;
+    }
     verify_disk(&root, Stage::Recover);
     wait_for_fence(&root);
     run(&root, Stage::Resume);
     verify_disk(&root, Stage::Resume);
-    // Only an unfinished admission may re-enter the stable-key host. The
-    // File::create_new effect is never repeated, even on reconciliation.
-    let attempts = match stage {
-        Stage::Reserved | Stage::Applied => 2,
-        Stage::Committed | Stage::Running => 1,
-        Stage::ToolOpen
-        | Stage::ToolApplied
-        | Stage::ToolFinish
-        | Stage::Recover
-        | Stage::Resume => panic!("not a crash point"),
-    };
-    assert_eq!(fs::read(root.join("submit-calls")).unwrap().len(), attempts);
+    assert_eq!(fs::read(root.join("submit-calls")).unwrap(), b"+");
+    if stage == Stage::Applied {
+        assert_eq!(fs::read(root.join("receipt-reads")).unwrap(), b"+");
+    } else {
+        assert!(!root.join("receipt-reads").exists());
+    }
     assert_eq!(fs::read(root.join("cancel-calls")).unwrap(), b"+");
     assert_eq!(fs::read(root.join("read-active")).unwrap(), b"+");
     fs::remove_dir_all(root).unwrap();

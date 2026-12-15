@@ -42,6 +42,20 @@ impl EffectFailure {
     }
 }
 
+/// A lookup failure cannot settle or erase a previously uncertain effect.
+pub(crate) async fn reconcile_submission(
+    runtime: &RuntimeBinding,
+    context: &InvocationContext,
+    session: &SessionId,
+) -> Result<Response, EffectFailure> {
+    runtime
+        .execution()
+        .reconcile_submission(context, session)
+        .await
+        .map(|execution| Response::Accepted(ExecutionAccepted { execution }))
+        .map_err(|_| EffectFailure::unknown_effect())
+}
+
 pub(crate) fn protocol_error(code: StandardErrorCode, message: &'static str) -> ProtocolError {
     ProtocolError::new(ErrorCode::Standard(code), message)
 }

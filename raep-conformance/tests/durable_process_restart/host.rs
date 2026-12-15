@@ -127,6 +127,24 @@ impl ExecutionControl for Host {
         })
     }
 
+    fn reconcile_submission<'a>(
+        &'a self,
+        ctx: &'a InvocationContext,
+        target: &'a SessionId,
+    ) -> RuntimeFuture<'a, ExecutionId> {
+        Box::pin(async move {
+            self.record("receipt-reads");
+            assert_eq!(ctx.negotiated(), &initial_offer(Stage::Reserved));
+            assert_eq!(target, &session());
+            let file =
+                File::open(self.root.join("host-effect")).map_err(|_| RuntimeError::NotFound)?;
+            let effect: Effect = serde_json::from_reader(file).unwrap();
+            assert_eq!(&effect.key, ctx.key());
+            assert_eq!(&effect.fingerprint, ctx.fingerprint());
+            Ok(effect.execution)
+        })
+    }
+
     fn cancel<'a>(
         &'a self,
         _: &'a InvocationContext,

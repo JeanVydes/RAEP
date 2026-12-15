@@ -130,7 +130,7 @@ impl Session {
                         return Ok(DurableAdmission::EffectLimit);
                     }
                     record.state = Status::InFlight;
-                    DurableAdmission::Reserved
+                    DurableAdmission::Reclaimed
                 }
                 Status::Indeterminate => DurableAdmission::Indeterminate,
                 Status::Terminal { outcome, .. } => DurableAdmission::Replayed {
@@ -175,7 +175,7 @@ impl Session {
             contract,
             interaction,
         });
-        Ok(DurableAdmission::Reserved)
+        Ok(DurableAdmission::Fresh)
     }
     fn operation(
         &mut self,

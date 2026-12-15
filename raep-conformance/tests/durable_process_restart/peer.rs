@@ -189,6 +189,28 @@ impl Peer {
         );
     }
 
+    pub(super) async fn check_unresolved(&mut self) {
+        // An automatic lookup has already failed. Neither explicit retry
+        // nor a conflicting request may replace the original reservation.
+        for (text, code) in [
+            (
+                "survive process termination",
+                StandardErrorCode::Indeterminate,
+            ),
+            ("changed payload", StandardErrorCode::Conflict),
+            (
+                "survive process termination",
+                StandardErrorCode::Indeterminate,
+            ),
+        ] {
+            let id = self.submit(text).await;
+            let Response::Rejected(error) = self.reply(&id).await else {
+                panic!("missing receipt became fresh work");
+            };
+            assert_eq!(error.code, ErrorCode::Standard(code));
+        }
+    }
+
     pub(super) async fn check_receipt(&mut self) {
         let id = self.submit("survive process termination").await;
         assert_eq!(correlated(receive(&mut self.socket).await, &id), accepted());
