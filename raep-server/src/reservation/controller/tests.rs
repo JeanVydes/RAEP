@@ -62,10 +62,11 @@ impl Fixture {
         }
     }
 
-    fn window(&self) -> ResponseWindow {
-        ResponseWindow::new(
+    fn window(&self) -> ControllerWindow {
+        ControllerWindow::new(
             &self.session,
             0,
+            None,
             self.connection.clone(),
             self.id.clone(),
             self.generation,
@@ -233,9 +234,10 @@ fn narrower_request_expiry_denies_even_while_registered_connection_is_live() {
         .connection(f.connection.id(), &request, 0)
         .unwrap();
     assert!(f.connection.check_live(end).is_ok());
-    let window = ResponseWindow::new(
+    let window = ControllerWindow::new(
         &f.session,
         0,
+        None,
         narrowed,
         f.id.clone(),
         f.generation,
@@ -271,3 +273,5 @@ fn one_logical_decision_survives_later_takeover_without_rearming() {
 }
 
 mod completion;
+
+mod invoke;

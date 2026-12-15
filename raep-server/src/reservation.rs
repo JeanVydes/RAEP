@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 mod controller;
-pub(crate) use controller::ResponseWindow;
+pub(crate) use controller::ControllerWindow;
 mod settlement;
 mod submission;
 

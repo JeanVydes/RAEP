@@ -111,7 +111,7 @@ pub(crate) fn authority<'a>(
                 },
                 attachment: binding,
                 invocation: Some(&r.invocation),
-                controller_required: contract.side_effect != SideEffect::ReadOnly,
+                controller_required: requires_controller(contract),
             }
         }
         Request::RespondInteraction(r) => standard(
@@ -146,4 +146,8 @@ pub(crate) fn is_query_only(request: &Request) -> bool {
         request,
         Request::Discover(_) | Request::Resource(_) | Request::Presentation(_)
     )
+}
+
+pub(crate) fn requires_controller(contract: &OperationDescriptor) -> bool {
+    contract.side_effect != SideEffect::ReadOnly
 }
