@@ -60,7 +60,7 @@ async fn submit(
             .reserve_operation(&reservation, token)
             .await
             .unwrap(),
-        DurableAdmission::Reserved
+        DurableAdmission::Fresh
     ));
     let ctx = InvocationContext::new(
         reservation.key,

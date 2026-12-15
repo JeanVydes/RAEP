@@ -123,7 +123,7 @@ async fn prepare(journal: &dyn DurableSessionJournal) {
         );
         assert_eq!(
             journal.reserve_operation(r, token).await.unwrap(),
-            DurableAdmission::Reserved
+            DurableAdmission::Fresh
         );
         assert_eq!(
             journal.reserve_operation(&blocked, token).await.unwrap(),

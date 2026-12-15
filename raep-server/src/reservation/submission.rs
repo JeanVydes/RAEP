@@ -1,8 +1,41 @@
 //! The projection of unsettled submissions is shared by direct retries and
 //! durable recovery. It is never reconstructed from the current peer.
 use super::{AdmittedOperation, OperationIntent, OperationReceipt, Session};
-use raep_ports::{InvocationContext, PendingSubmission};
+use raep_ports::{DurableAdmission, InvocationContext, PendingSubmission};
 use raep_types::CapabilitySet;
+
+/// Only a reclaimed durable submission requires receipt-only dispatch.
+pub(crate) enum SubmissionPath {
+    Dispatch,
+    Reconcile,
+}
+
+/// Under the session permit, the journal's atomic decision must agree
+/// with the prepared projection. Never redispatch an inconsistent record.
+pub(super) fn path(
+    session: &Session,
+    result: &DurableAdmission,
+    receipt: &OperationReceipt,
+    intent: &OperationIntent,
+) -> Result<SubmissionPath, super::ServerError> {
+    let OperationIntent::Submission { input, .. } = intent else {
+        return Ok(SubmissionPath::Dispatch);
+    };
+    let mut state = session.state();
+    let prior = state.submissions.iter().find(|p| p.key == receipt.key);
+    match (result, prior) {
+        (DurableAdmission::Fresh, None) => Ok(SubmissionPath::Dispatch),
+        (DurableAdmission::Reclaimed, Some(p))
+            if p.fingerprint == receipt.fingerprint && &p.input == input.as_ref() =>
+        {
+            Ok(SubmissionPath::Reconcile)
+        }
+        _ => {
+            state.persistence = crate::session::PersistenceBinding::ReloadRequired;
+            Err(super::ServerError::InvalidDurableBinding)
+        }
+    }
+}
 
 /// Called only after successful reservation, under the ordered session permit.
 pub(super) fn bind(

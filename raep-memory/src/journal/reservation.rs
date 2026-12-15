@@ -75,7 +75,7 @@ impl State {
                 }
                 record.state = OperationState::InFlight;
                 record.recorded_at_millis = None;
-                return Ok(DurableAdmission::Reserved);
+                return Ok(DurableAdmission::Reclaimed);
             }
             return Ok(admission(record));
         }
@@ -136,6 +136,6 @@ impl State {
                 },
             );
         }
-        Ok(DurableAdmission::Reserved)
+        Ok(DurableAdmission::Fresh)
     }
 }

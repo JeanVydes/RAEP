@@ -131,7 +131,8 @@ pub struct OperationReservation {
     /// Recovery data for a user input, absent for other operations.
     pub intent: OperationIntent,
     /// Whether an exact retry may reclaim an indeterminate record because the
-    /// caller will repeat an external operation under the same stable key.
+    /// caller guarantees stable identity. Reclaiming a submission only permits
+    /// receipt lookup, never a new host effect.
     ///
     /// Implementations must transition the matching indeterminate record back
     /// to in-flight atomically with the supplied fencing token. The caller
@@ -156,12 +157,12 @@ pub enum OperationIntent {
     },
     /// The operation has no runtime input that RAEP must reconcile.
     Command,
-    /// A user input that must be retried against the runtime using the same
-    /// stable key after an ambiguous process failure.
+    /// A user input reconciled by stable key after an ambiguous process failure.
+    /// A reclaimed input must not be resubmitted to a runtime.
     Submission {
         /// Original negotiated mechanisms for host planning on retry.
         negotiated: raep_types::CapabilitySet,
-        /// Bounded input that the runtime will receive.
+        /// Bounded input retained with the original reservation.
         input: Box<Message>,
     },
 }

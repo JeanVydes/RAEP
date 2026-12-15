@@ -74,12 +74,31 @@ receipt did not commit, only the host can reconcile it. A journal cannot
 give an unrelated external service exactly-once execution. After retention
 expires a completed key may be admitted again.
 
+## Reclaiming a prepared submission
+
+Rust journal adapters must replace the former `DurableAdmission::Reserved`
+result with `Fresh` for a new reservation and `Reclaimed` for an exact
+indeterminate reservation moved back to in-flight. Decide which occurred
+in the fenced mutation, never from an earlier read or the retry flag.
+These are Rust port changes, not new wire frames.
+
+For both automatic recovery and a direct retry of a reclaimed submission,
+implement `ExecutionControl::reconcile_submission` as a read-only lookup
+by authenticated owner, session, operation key and fingerprint. Return
+only the original execution ID. A missing, inaccessible or uncertain
+receipt is not permission to start work. All lookup errors, including
+the default implementation, leave the prepared submission indeterminate.
+Only a fresh durable submission may start work. Volatile admission and
+non-submission operation retries are unchanged. Do not infer permission to
+reconcile from the capabilities offered by the reconnecting peer.
+
 ## Evidence to keep with the adapter
 
 Run the same test on the real backend in its own CI. Also race independent
 writers and restart **the adapter's own processes** before the host effect,
 after the effect but before the receipt, and after commit but before reply.
-Assert one host effect, the same execution identity and contiguous replay
+Assert zero host effects before host admission. For an accepted effect,
+assert one host effect, the same execution identity and contiguous replay
 from the last confirmed position. Where retry is unsafe, assert an
 indeterminate result and no second invocation.
 

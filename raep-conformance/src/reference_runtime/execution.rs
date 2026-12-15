@@ -180,6 +180,21 @@ impl ExecutionControl for ReferenceRuntime {
     ) -> RuntimeFuture<'a, ExecutionId> {
         Box::pin(async move { self.begin(ctx, session, input, None) })
     }
+    fn reconcile_submission<'a>(
+        &'a self,
+        ctx: &'a InvocationContext,
+        session: &'a SessionId,
+    ) -> RuntimeFuture<'a, ExecutionId> {
+        Box::pin(async move {
+            let state = self.state();
+            for (id, run) in &state.runs {
+                if run.session == *session && run.submit.matches(ctx)? {
+                    return Ok(id.clone());
+                }
+            }
+            Err(RuntimeError::NotFound)
+        })
+    }
     fn cancel<'a>(
         &'a self,
         ctx: &'a InvocationContext,

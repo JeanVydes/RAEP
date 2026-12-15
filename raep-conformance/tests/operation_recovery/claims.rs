@@ -51,7 +51,7 @@ pub(super) async fn prepare(journal: &dyn DurableSessionJournal) {
                 .reserve_operation(&case.reservation, token)
                 .await
                 .unwrap(),
-            DurableAdmission::Reserved
+            DurableAdmission::Fresh
         );
         settle(journal, &case.reservation, &case.outcome(), token).await;
         journal
@@ -76,7 +76,7 @@ pub(super) async fn prepare(journal: &dyn DurableSessionJournal) {
         );
         assert_eq!(
             journal.reserve_operation(&r, token).await.unwrap(),
-            DurableAdmission::Reserved
+            DurableAdmission::Fresh
         );
         let other = answer(&case, "loser");
         assert_eq!(
@@ -134,7 +134,7 @@ pub(super) async fn verify(journal: &dyn DurableSessionJournal) {
         next.now_millis = 900; // prior terminal receipt may now expire
         let admission = journal.reserve_operation(&next, token).await.unwrap();
         if name == "released" {
-            assert_eq!(admission, DurableAdmission::Reserved);
+            assert_eq!(admission, DurableAdmission::Fresh);
             // The terminal event wins against the definitive rejection.
             journal.append(case.completed(4), token).await.unwrap();
             settle(
@@ -195,7 +195,7 @@ fn concurrent_different_invocations_have_exactly_one_winner() {
     });
     let denied = DurableAdmission::InteractionDenied(InteractionDenial::Conflict);
     assert!(
-        (a == DurableAdmission::Reserved && b == denied)
-            || (b == DurableAdmission::Reserved && a == denied)
+        (a == DurableAdmission::Fresh && b == denied)
+            || (b == DurableAdmission::Fresh && a == denied)
     );
 }

@@ -8,6 +8,7 @@ mod controller;
 pub(crate) use controller::ControllerWindow;
 mod settlement;
 mod submission;
+pub(crate) use submission::SubmissionPath;
 
 use raep_core::Reservation;
 use raep_ports::{
@@ -62,6 +63,7 @@ enum ReservationOwner {
 
 pub(crate) struct AdmittedOperation {
     pub(crate) receipt: OperationReceipt,
+    pub(crate) submission_path: SubmissionPath,
     session: Arc<Session>,
     observer: Option<Box<crate::observations::ObservationReservation>>,
     owner: ReservationOwner,
@@ -176,9 +178,12 @@ impl ProtocolServer {
                 .reserve_operation(&reservation, fencing_token)
                 .await?;
             return match result {
-                DurableAdmission::Reserved => {
+                DurableAdmission::Fresh | DurableAdmission::Reclaimed => {
+                    let submission_path =
+                        submission::path(&session, &result, &receipt, &reservation.intent)?;
                     begin(&session, starts_execution, close);
                     Ok(AdmissionResult::Execute(AdmittedOperation {
+                        submission_path,
                         observer,
                         submission: submission::bind(&session, &receipt, &reservation.intent),
                         receipt,
@@ -253,6 +258,7 @@ impl ProtocolServer {
                     submission: submission::bind(&session, &receipt, &intent),
                     receipt,
                     session: session.clone(),
+                    submission_path: SubmissionPath::Dispatch,
                     owner: ReservationOwner::Volatile(Some(reservation)),
                     interaction,
                     starts_execution,

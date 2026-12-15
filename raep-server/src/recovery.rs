@@ -2,14 +2,14 @@
 //! ordinary admission. Dropping Attach only drops the wait, not a journal
 //! reservation or the task responsible for its settlement.
 use raep_ports::OperationIntent;
-use raep_types::{ExecutionAccepted, ResourceRef, Response};
+use raep_types::ResourceRef;
 use std::sync::Arc;
 
 use crate::{
     admission::OperationReceipt,
     bounds::ReplyLimit,
     connection::ConnectionContext,
-    effects::EffectFailure,
+    effects::reconcile_submission,
     reservation::{AdmissionAuthority, AdmissionPlan, AdmissionResult},
     server::ProtocolServer,
     session::Session,
@@ -52,7 +52,7 @@ impl ProtocolServer {
                         AdmissionPlan {
                             receipt,
                             intent: OperationIntent::Submission {
-                                input: Box::new(pending.input.clone()),
+                                input: Box::new(pending.input),
                                 negotiated: pending.negotiated.clone(),
                             },
                             now_millis,
@@ -77,12 +77,7 @@ impl ProtocolServer {
                 };
                 drop(server);
                 let context = operation.context(&pending.negotiated);
-                let outcome = runtime
-                    .execution()
-                    .submit(&context, session.id(), pending.input)
-                    .await
-                    .map(|execution| Response::Accepted(ExecutionAccepted { execution }))
-                    .map_err(EffectFailure::from);
+                let outcome = reconcile_submission(&runtime, &context, session.id()).await;
                 operation
                     .settle(None, outcome, crate::control::wall_millis()?, &reply)
                     .await?;

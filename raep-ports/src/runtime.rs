@@ -1,12 +1,6 @@
 #![warn(missing_docs)]
 
-//! Runtime capability contracts.
-//!
-//! RAEP does not define one universal agent runtime. A runtime exposes only
-//! the capabilities it actually has, each as its own small contract, and the
-//! protocol infrastructure composes them. There is deliberately no mandatory
-//! model/tool loop here: inference belongs to the runtime, and RAEP observes
-//! and controls it.
+//! Host-owned runtime capabilities. RAEP does not impose a model or tool loop.
 
 use crate::BoxFuture;
 use raep_core::{Fingerprint, OperationKey};
@@ -140,6 +134,19 @@ pub trait ExecutionControl: Send + Sync {
         session: &'a SessionId,
         message: Message,
     ) -> RuntimeFuture<'a, ExecutionId>;
+    /// Read the original execution receipt for this exact session, key and fingerprint.
+    /// Never admit work. Any error leaves the submission indeterminate.
+    fn reconcile_submission<'a>(
+        &'a self,
+        _ctx: &'a InvocationContext,
+        _session: &'a SessionId,
+    ) -> RuntimeFuture<'a, ExecutionId> {
+        Box::pin(async {
+            Err(RuntimeError::OutcomeUnknown {
+                message: "receipt unavailable".into(),
+            })
+        })
+    }
     /// Acknowledges the cancellation request only.
     fn cancel<'a>(
         &'a self,
