@@ -166,6 +166,7 @@ pub(crate) async fn execute_admitted(
     context: &InvocationContext,
     session: &SessionId,
     request: Request,
+    controller: impl FnOnce() -> crate::reservation::ResponseWindow,
 ) -> Result<Response, EffectFailure> {
     let response = match request {
         Request::Close(_) => {
@@ -199,9 +200,13 @@ pub(crate) async fn execute_admitted(
                         .await?;
                 }
                 answer => {
-                    runtime
-                        .interactions()
-                        .respond(context, session, &request.interaction, answer)
+                    controller()
+                        .deliver(
+                            runtime.interactions(),
+                            context,
+                            &request.interaction,
+                            answer,
+                        )
                         .await?;
                 }
             }

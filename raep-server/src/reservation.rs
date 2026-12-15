@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+mod controller;
+pub(crate) use controller::ResponseWindow;
 mod settlement;
 mod submission;
 

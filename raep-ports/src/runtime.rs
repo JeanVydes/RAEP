@@ -12,11 +12,13 @@ use crate::BoxFuture;
 use raep_core::{Fingerprint, OperationKey};
 pub use raep_types::ExecutionId;
 use raep_types::{
-    AgentDescriptor, AgentId, Event, InteractionAnswer, InteractionId, InvocationId, Message,
-    MessageId, Principal, ResourceId, ResourceRef, ResourceResult, SessionId, SteerRequest,
-    SteeringUpdate, StreamInputRequest, TransferRequest,
+    AgentDescriptor, AgentId, Event, InteractionId, InvocationId, Message, MessageId, Principal,
+    ResourceId, ResourceRef, ResourceResult, SessionId, SteerRequest, SteeringUpdate,
+    StreamInputRequest, TransferRequest,
 };
+mod controller;
 mod error;
+pub use controller::{ControllerAdmission, ControllerCheck, ControllerLease, InteractionAccess};
 pub use error::{Recovery, RuntimeError};
 
 /// Admission metadata. The stable key is always available for correlation.
@@ -175,18 +177,6 @@ pub trait ExecutionObservationPort: Send + Sync {
         execution: &'a ExecutionId,
         after: Option<&'a ObservationCursor>,
     ) -> RuntimeFuture<'a, Option<(ObservationCursor, Event)>>;
-}
-
-/// Concurrent response delivery under [`RuntimeFuture`] effect rules.
-pub trait InteractionAccess: Send + Sync {
-    /// Hands over one response. The host checks the session and caller against the pending interaction and any retained receipt.
-    fn respond<'a>(
-        &'a self,
-        ctx: &'a InvocationContext,
-        session: &'a SessionId,
-        interaction: &'a InteractionId,
-        answer: InteractionAnswer,
-    ) -> RuntimeFuture<'a, ()>;
 }
 
 /// Concurrent, read-only, cancellable [`RuntimeFuture`] resource lookup.

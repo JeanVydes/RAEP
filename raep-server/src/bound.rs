@@ -112,7 +112,11 @@ impl ProtocolServer {
             release(&mut barrier);
             let context = admitted.context(connection.capabilities());
             drop(server);
-            let result = effects::execute_admitted(&runtime, &context, session.id(), request).await;
+            let result =
+                effects::execute_admitted(&runtime, &context, session.id(), request, || {
+                    admitted.controller(connection, attachment, generation, clock)
+                })
+                .await;
             let response = admitted
                 .settle(contract, result, crate::control::wall_millis()?, &reply)
                 .await?;

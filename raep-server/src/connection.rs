@@ -117,6 +117,16 @@ impl ConnectionContext {
         check_expiry(&self.identity, now_millis)
     }
 
+    // A successful read-modify-write precedes release in the modification
+    // order of this exact connection. Never clear an already published revoke.
+    pub(crate) fn admits_at(&self, now_millis: i64) -> bool {
+        check_expiry(&self.identity, now_millis).is_ok()
+            && self
+                .revoked
+                .compare_exchange(false, false, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+    }
+
     /// Check the authenticated identity of a separate carrier request against
     /// the connection it presents. A lookup by connection ID alone is not
     /// authentication, and a new credential cannot extend this connection.
