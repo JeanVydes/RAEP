@@ -11,6 +11,7 @@ struct PausedHost {
     entered: Notify,
     release: Notify,
     creates: AtomicUsize,
+    closes: AtomicUsize,
 }
 
 impl PausedHost {
@@ -52,6 +53,7 @@ impl SessionAccess for PausedHost {
         self.runtime.exists(p, id)
     }
     fn close<'a>(&'a self, ctx: &'a InvocationContext, id: &'a SessionId) -> RuntimeFuture<'a, ()> {
+        self.closes.fetch_add(1, Ordering::SeqCst);
         self.runtime.close(ctx, id)
     }
 }
@@ -149,7 +151,11 @@ async fn concurrent_creates_reserve_the_last_session_before_entering_the_host() 
 
 async fn close_before_receipt(durable: bool) {
     let host = Arc::new(PausedHost::default());
-    let mut server = ProtocolServer::with_runtime(ServerConfig::default(), host.binding()).unwrap();
+    let mut config = ServerConfig::default();
+    if durable {
+        config.admission.receipt_retention = Duration::from_secs(1);
+    }
+    let mut server = ProtocolServer::with_runtime(config, host.binding()).unwrap();
     if durable {
         server = server.with_durable_journal(Arc::new(MemoryJournal::with_capacity(
             32.try_into().unwrap(),
@@ -169,7 +175,8 @@ async fn close_before_receipt(durable: bool) {
     });
     let receipt = peer.send(close.clone()).await;
     assert_eq!(receipt, Response::Closed(binding.session.clone()));
-    assert_eq!(peer.send(close).await, receipt);
+    assert_eq!(peer.send(close.clone()).await, receipt);
+    assert_eq!(host.closes.load(Ordering::SeqCst), 1);
     rejected(
         peer.send(submit(&binding)).await,
         StandardErrorCode::InvalidPrecondition,
@@ -206,6 +213,16 @@ async fn close_before_receipt(durable: bool) {
     }
     assert_eq!(sequence, 7);
     assert_eq!(host.runtime.execution_count(), 1);
+    if durable {
+        tokio::time::sleep(Duration::from_millis(1010)).await;
+        for _ in 0..2 {
+            rejected(
+                peer.send(close.clone()).await,
+                StandardErrorCode::InvalidPrecondition,
+            );
+        }
+        assert_eq!(host.closes.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[tokio::test]

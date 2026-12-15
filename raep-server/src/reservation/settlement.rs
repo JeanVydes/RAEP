@@ -80,6 +80,27 @@ impl AdmittedOperation {
                             *fencing_token,
                         )
                         .await
+                } else if self.close
+                    && matches!(&outcome, Response::Closed(id) if id == self.session.id())
+                {
+                    match journal
+                        .settle_closed(
+                            self.session.id(),
+                            &self.receipt.key,
+                            &self.receipt.fingerprint,
+                            now,
+                            *fencing_token,
+                        )
+                        .await
+                    {
+                        Ok(raep_ports::CloseSettlement::Confirmed) => Ok(()),
+                        Ok(raep_ports::CloseSettlement::RetiredExpired) => {
+                            self.session.state().attachments.close();
+                            self.session.wake();
+                            return Err(ServerError::Indeterminate);
+                        }
+                        Err(error) => Err(error),
+                    }
                 } else {
                     journal
                         .settle_operation(

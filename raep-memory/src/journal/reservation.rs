@@ -22,7 +22,7 @@ fn expire_terminal_operations(
             "operation retention must be positive".to_owned(),
         ));
     }
-    let cutoff = now.saturating_sub(retention);
+
     let pending: std::collections::BTreeSet<_> = state
         .pending_executions
         .get(resource)
@@ -37,7 +37,10 @@ fn expire_terminal_operations(
             record.session.as_str() == resource
                 && !pending.contains(*key)
                 && matches!(record.state, OperationState::Terminal(_))
-                && record.recorded_at_millis.is_some_and(|time| time < cutoff)
+                && record.recorded_at_millis.is_some_and(|time| {
+                    time < now
+                        .saturating_sub(record.close.map_or(retention, |(_, original)| original))
+                })
         })
         .map(|(key, _)| key.clone())
         .collect();
@@ -53,9 +56,49 @@ impl State {
         &mut self,
         reservation: &OperationReservation,
         max_operations: usize,
+        fencing_token: u64,
     ) -> Result<DurableAdmission, DurableStorageError> {
+        if reservation.retention_millis <= 0 {
+            return Err(DurableStorageError::Backend(
+                "operation retention must be positive".to_owned(),
+            ));
+        }
         let key = &reservation.key;
         let fingerprint = &reservation.fingerprint;
+        let close = if matches!(reservation.intent, OperationIntent::Close) {
+            if key.resource() != &raep_types::ResourceRef::Session(reservation.session.clone())
+                || reservation.retry_with_stable_key
+            {
+                return Err(DurableStorageError::Integrity(
+                    "invalid close reservation".into(),
+                ));
+            }
+            Some((fencing_token, reservation.retention_millis))
+        } else {
+            None
+        };
+        if let Some(record) = self.operations.get(key) {
+            if record.close.is_some() || close.is_some() {
+                if record.close.is_some() != close.is_some()
+                    || record.session != reservation.session
+                    || &record.fingerprint != fingerprint
+                {
+                    return Ok(DurableAdmission::Conflict);
+                }
+                if let Some((_, retention)) = record.close {
+                    if let Some(at) = record.recorded_at_millis {
+                        if at < reservation.now_millis.saturating_sub(retention) {
+                            self.operations.remove(key);
+                            return Ok(DurableAdmission::EffectLimit);
+                        }
+                        if at > reservation.now_millis {
+                            return Ok(DurableAdmission::EffectLimit);
+                        }
+                    }
+                }
+                return Ok(admission(record));
+            }
+        }
         expire_terminal_operations(
             self,
             reservation.session.as_str(),
@@ -114,9 +157,11 @@ impl State {
             OperationRecord {
                 session: reservation.session.clone(),
                 interaction,
+                close,
                 contract: match &reservation.intent {
                     OperationIntent::Invocation { contract } => Some(contract.clone()),
                     OperationIntent::RespondInteraction { .. }
+                    | OperationIntent::Close
                     | OperationIntent::Command
                     | OperationIntent::Submission { .. } => None,
                 },

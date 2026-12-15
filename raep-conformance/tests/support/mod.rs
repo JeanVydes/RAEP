@@ -3,9 +3,9 @@
 //! in sequence; there is no interprocess lock or production storage adapter.
 use raep_core::{Fingerprint, OperationKey};
 use raep_ports::{
-    BoxFuture, DurableAdmission, DurableSessionJournal, DurableStorageError, JournalEntry,
-    JournalRecovery, OperationIntent, OperationReservation, OwnershipLease, PendingExecution,
-    PendingSubmission, PendingWork,
+    BoxFuture, CloseSettlement, DurableAdmission, DurableSessionJournal, DurableStorageError,
+    JournalEntry, JournalRecovery, OperationIntent, OperationReservation, OwnershipLease,
+    PendingExecution, PendingSubmission, PendingWork,
 };
 use raep_types::{ExecutionId, Response, SessionId, StreamId};
 use serde::{Deserialize, Serialize};
@@ -169,6 +169,7 @@ impl DurableSessionJournal for DurableFixture {
             self.update(|state| {
                 let session = state.session(entry.session(), token)?;
                 entry.validate_operation(key)?;
+                session.prevent_close_append(key, outcome)?;
                 if matches!(
                     outcome,
                     Response::Accepted(_)
@@ -176,7 +177,7 @@ impl DurableSessionJournal for DurableFixture {
                 ) {
                     entry.validate_submission(key, outcome)?;
                 }
-                session.settle(key, fingerprint, outcome, now)?;
+                session.settle(key, fingerprint, outcome, (now, token))?;
                 session.append(entry)
             })?;
             after_commit(outcome);
@@ -200,7 +201,7 @@ impl DurableSessionJournal for DurableFixture {
                     .sessions
                     .entry(reservation.session.to_string())
                     .or_default()
-                    .reserve(reservation)
+                    .reserve(reservation, token)
             })
         })
     }
@@ -217,10 +218,30 @@ impl DurableSessionJournal for DurableFixture {
             self.update(|state| {
                 state
                     .session(session, token)?
-                    .settle(key, fingerprint, outcome, now)
+                    .settle(key, fingerprint, outcome, (now, token))
             })?;
             after_commit(outcome);
             Ok(())
+        })
+    }
+    fn settle_closed<'a>(
+        &'a self,
+        session: &'a SessionId,
+        key: &'a OperationKey,
+        fingerprint: &'a Fingerprint,
+        now: i64,
+        token: u64,
+    ) -> BoxFuture<'a, Result<CloseSettlement, DurableStorageError>> {
+        Box::pin(async move {
+            let outcome = self.update(|state| {
+                state
+                    .session(session, token)?
+                    .settle_closed(session, key, fingerprint, now, token)
+            })?;
+            if outcome == CloseSettlement::Confirmed {
+                after_commit(&Response::Closed(session.clone()));
+            }
+            Ok(outcome)
         })
     }
     fn mark_operation_indeterminate<'a>(
@@ -252,8 +273,9 @@ impl DurableSessionJournal for DurableFixture {
 // Only the subprocess exercising the response-loss window sets this variable.
 // update() has already synced the replacement and its parent directory.
 fn after_commit(outcome: &Response) {
-    if matches!(outcome, Response::Accepted(_))
-        && std::env::var("RAEP_TEST_EXIT_AFTER_COMMIT").as_deref() == Ok("1")
+    let window = std::env::var("RAEP_TEST_EXIT_AFTER_COMMIT");
+    if (matches!(outcome, Response::Accepted(_)) && window.as_deref() == Ok("1"))
+        || (matches!(outcome, Response::Closed(_)) && window.as_deref() == Ok("close"))
     {
         std::process::exit(87);
     }

@@ -21,12 +21,24 @@ use tokio::task::JoinSet;
 use ws::{attach, connect, connect_carrier, receive, request, response, Connection};
 
 async fn serve(host: &ReferenceRuntime, config: ServerConfig) -> (SocketAddr, JoinSet<()>) {
+    serve_with_journal(host, config, None).await
+}
+
+async fn serve_with_journal(
+    host: &ReferenceRuntime,
+    config: ServerConfig,
+    journal: Option<std::sync::Arc<raep_memory::MemoryJournal>>,
+) -> (SocketAddr, JoinSet<()>) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis();
     host.advance_to(i64::try_from(now).unwrap());
     let server = ProtocolServer::with_runtime(config, host.binding()).unwrap();
+    let server = match journal {
+        Some(journal) => server.with_durable_journal(journal),
+        None => server,
+    };
     let state = raep_http::shared_state(server, auth::AllowAlice, auth::Authenticator, 32).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -274,3 +286,6 @@ async fn client_tool_reply_must_match_once_and_late_cancel_cannot_reopen_work() 
     assert_eq!(host.execution_count(), 1);
     tasks.shutdown().await;
 }
+
+#[path = "scenarios/close.rs"]
+mod close;
