@@ -4,9 +4,9 @@
 
 use raep_core::{Fingerprint, OperationKey};
 use raep_ports::{
-    BoxFuture, DurableAdmission, DurableSessionJournal, DurableStorageError, InteractionLedger,
-    JournalEntry, JournalRecovery, OperationIntent, OperationReservation, OwnershipLease,
-    PendingExecution, PendingSubmission,
+    BoxFuture, CloseSettlement, DurableAdmission, DurableSessionJournal, DurableStorageError,
+    InteractionLedger, JournalEntry, JournalRecovery, OperationIntent, OperationReservation,
+    OwnershipLease, PendingExecution, PendingSubmission,
 };
 use raep_types::{
     ExecutionId, InteractionId, InvocationOutcome, OperationContractId, Response, SessionId,
@@ -27,6 +27,7 @@ pub enum Durability {
 struct OperationRecord {
     session: SessionId,
     contract: Option<OperationContractId>,
+    close: Option<(u64, i64)>,
     interaction: Option<InteractionId>,
     fingerprint: Fingerprint,
     state: OperationState,
@@ -66,12 +67,6 @@ pub struct MemoryJournal {
 }
 
 impl MemoryJournal {
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     /// Declares the reference implementation's durability.
     pub const DURABILITY: Durability = Durability::Volatile;
 
@@ -99,6 +94,7 @@ impl MemoryJournal {
     }
 }
 
+mod close;
 mod ownership;
 use ownership::ensure_fence;
 mod recovery;
@@ -220,7 +216,7 @@ impl DurableSessionJournal for MemoryJournal {
         Box::pin(async move {
             let mut state = self.lock();
             ensure_fence(&state, reservation.session.as_str(), fencing_token)?;
-            state.reserve(reservation, self.max_operations.get())
+            state.reserve(reservation, self.max_operations.get(), fencing_token)
         })
     }
 
@@ -233,19 +229,26 @@ impl DurableSessionJournal for MemoryJournal {
         recorded_at_millis: i64,
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
+        self.settle_receipt(
+            session,
+            key,
+            fingerprint,
+            outcome,
+            recorded_at_millis,
+            fencing_token,
+        )
+    }
+
+    fn settle_closed<'a>(
+        &'a self,
+        session: &'a SessionId,
+        key: &'a OperationKey,
+        fingerprint: &'a Fingerprint,
+        now_millis: i64,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<CloseSettlement, DurableStorageError>> {
         Box::pin(async move {
-            let mut state = self.lock();
-            ensure_fence(&state, session.as_str(), fencing_token)?;
-            settle(
-                &mut state,
-                session,
-                key,
-                fingerprint,
-                outcome,
-                (recorded_at_millis, self.max_operations.get()),
-                None,
-            )?;
-            Ok(())
+            self.confirm_closed(session, key, fingerprint, now_millis, fencing_token)
         })
     }
 

@@ -4,6 +4,8 @@ use super::*;
 pub(super) fn verify_disk(root: &Path, stage: Stage) {
     let (high, work) = store(root).inspect(session().as_str()).unwrap();
     match stage {
+        Stage::CloseCommitted => close::verify_receipt(root),
+        Stage::CloseExpired => close::verify_retired(root),
         Stage::Reserved | Stage::Applied => {
             assert_eq!(high, 0);
             assert!(work.executions.is_empty());

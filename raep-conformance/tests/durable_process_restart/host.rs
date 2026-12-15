@@ -28,6 +28,10 @@ pub(super) struct Host {
     pub(super) root: PathBuf,
     pub(super) stage: Stage,
     pub(super) finish: Notify,
+    pub(super) attach_checked: Notify,
+    pub(super) release_attach: Notify,
+    pub(super) close_journal: Arc<super::DurableFixture>,
+    pub(super) exists_calls: std::sync::atomic::AtomicUsize,
 }
 
 pub(super) fn initial_offer(stage: Stage) -> CapabilitySet {
@@ -40,11 +44,19 @@ pub(super) fn initial_offer(stage: Stage) -> CapabilitySet {
 }
 
 impl Host {
-    pub(super) fn new(root: &Path, stage: Stage) -> Arc<Self> {
+    pub(super) fn new(
+        root: &Path,
+        stage: Stage,
+        close_journal: Arc<super::DurableFixture>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             root: root.into(),
             stage,
             finish: Notify::new(),
+            attach_checked: Notify::new(),
+            release_attach: Notify::new(),
+            close_journal,
+            exists_calls: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -204,7 +216,7 @@ impl ExecutionObservationPort for Host {
 
 impl SessionAccess for Host {
     fn exists<'a>(&'a self, _: &'a Principal, id: &'a SessionId) -> RuntimeFuture<'a, bool> {
-        Box::pin(async move { Ok(id == &session()) })
+        Box::pin(super::close::host_exists(self, id))
     }
     fn create<'a>(
         &'a self,
@@ -213,8 +225,8 @@ impl SessionAccess for Host {
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async { Err(RuntimeError::Unsupported) })
     }
-    fn close<'a>(&'a self, _: &'a InvocationContext, _: &'a SessionId) -> RuntimeFuture<'a, ()> {
-        Box::pin(async { Err(RuntimeError::Unsupported) })
+    fn close<'a>(&'a self, ctx: &'a InvocationContext, id: &'a SessionId) -> RuntimeFuture<'a, ()> {
+        Box::pin(super::close::host_close(self, ctx, id))
     }
 }
 

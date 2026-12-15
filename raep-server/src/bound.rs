@@ -70,6 +70,7 @@ impl ProtocolServer {
             Request::Invoke(input) => OperationIntent::Invocation {
                 contract: input.contract.clone(),
             },
+            Request::Close(_) => OperationIntent::Close,
             _ => OperationIntent::Command,
         };
         let task_slot = self.tasks.reserve()?;

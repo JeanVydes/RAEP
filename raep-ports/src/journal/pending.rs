@@ -157,6 +157,8 @@ pub enum OperationIntent {
     },
     /// The operation has no runtime input that RAEP must reconcile.
     Command,
+    /// Session closure, never recovered by reissuing the effect.
+    Close,
     /// A user input reconciled by stable key after an ambiguous process failure.
     /// A reclaimed input must not be resubmitted to a runtime.
     Submission {

@@ -3,6 +3,8 @@
 //! Only disk artifacts cross the process boundary.
 #[path = "support/auth.rs"]
 mod auth;
+#[path = "durable_process_restart/close.rs"]
+mod close;
 #[path = "durable_process_restart/host.rs"]
 mod host;
 #[path = "durable_process_restart/peer.rs"]
@@ -31,6 +33,8 @@ enum Stage {
     Reserved,
     Applied,
     Committed,
+    CloseCommitted,
+    CloseExpired,
     Running,
     Recover,
     Resume,
@@ -136,13 +140,14 @@ async fn resume(root: &Path, mut peer: Peer) {
 }
 
 async fn child(root: &Path, stage: Stage) {
-    let host = Host::new(root, stage);
+    let journal = Arc::new(store(root));
+    let host = Host::new(root, stage, journal.clone());
     let server = raep_server::ProtocolServer::with_runtime(
         raep_server::ServerConfig::default(),
         host.binding(),
     )
     .unwrap()
-    .with_durable_journal(Arc::new(store(root)));
+    .with_durable_journal(journal);
     let state = raep_http::shared_state(server, auth::AllowAlice, auth::Authenticator, 32).unwrap();
     let app = raep_http::router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -151,15 +156,20 @@ async fn child(root: &Path, stage: Stage) {
         axum::serve(listener, app).await.unwrap();
     });
     let after = (stage == Stage::Resume).then(|| load(root, "active").header.metadata.position);
-    let peer = Peer::connect(address, stage, after).await;
+    let peer = Peer::connect(address, stage, after);
     match stage {
         Stage::Reserved | Stage::Applied | Stage::Committed | Stage::Running => {
-            seed(root, peer, stage).await
+            seed(root, peer.await, stage).await
         }
-        Stage::Recover => recover(root, &host, peer).await,
-        Stage::Resume => resume(root, peer).await,
+        Stage::Recover => recover(root, &host, peer.await).await,
+        Stage::Resume => resume(root, peer.await).await,
+        Stage::CloseCommitted => {
+            close::send_close(address).await;
+            panic!("close reply released after commit hook");
+        }
+        Stage::CloseExpired => close::expire_before_attach(&host, address).await,
         Stage::ToolOpen | Stage::ToolApplied | Stage::ToolFinish => {
-            tool::drive(root, &host, peer, stage).await
+            tool::drive(root, &host, peer.await, stage).await
         }
     }
     task.abort();
@@ -193,10 +203,14 @@ fn run(root: &Path, stage: Stage) {
             command.env(COMMIT_EXIT, "1");
             87
         }
+        Stage::CloseCommitted => {
+            command.env(COMMIT_EXIT, "close");
+            87
+        }
         Stage::Running => 88,
         Stage::ToolOpen => 89,
         Stage::ToolApplied => 90,
-        Stage::Recover | Stage::Resume | Stage::ToolFinish => 0,
+        Stage::Recover | Stage::Resume | Stage::ToolFinish | Stage::CloseExpired => 0,
     };
     let output = command.output().expect("launch independent test process");
     assert_eq!(

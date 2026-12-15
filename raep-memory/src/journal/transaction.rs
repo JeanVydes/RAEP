@@ -127,6 +127,11 @@ pub(super) fn settle(
 ) -> Result<(), DurableStorageError> {
     let (at, max_operations) = timestamp_and_capacity;
     let record = validate_record(state, session, key, fingerprint)?;
+    if entry.is_some() && (record.close.is_some() || matches!(outcome, Response::Closed(_))) {
+        return Err(DurableStorageError::Integrity(
+            "close receipt cannot append an event".into(),
+        ));
+    }
     let mut projection = entry
         .map(|e| project_interactions(state, e, max_operations))
         .transpose()?
@@ -217,4 +222,12 @@ fn expected_sequence(state: &State, resource: &str) -> Result<u64, DurableStorag
         .unwrap_or(0)
         .checked_add(1)
         .ok_or_else(|| DurableStorageError::Integrity("journal sequence exhausted".to_owned()))
+}
+
+impl MemoryJournal {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }

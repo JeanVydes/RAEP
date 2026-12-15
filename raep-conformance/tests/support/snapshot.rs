@@ -1,5 +1,6 @@
 //! Single-transaction snapshot mutations. A rejected change is never persisted.
 use super::*;
+mod close;
 mod recovery;
 const MAX_OPERATIONS: usize = 4096;
 
@@ -45,6 +46,7 @@ struct Operation {
     key: OperationKey,
     fingerprint: Fingerprint,
     state: Status,
+    close: Option<(u64, i64)>,
     input: Option<(raep_types::Message, raep_types::CapabilitySet)>,
     contract: Option<raep_types::OperationContractId>,
     interaction: Option<raep_types::InteractionId>,
@@ -108,14 +110,24 @@ impl Session {
     pub fn reserve(
         &mut self,
         r: &OperationReservation,
+        token: u64,
     ) -> Result<DurableAdmission, DurableStorageError> {
+        if matches!(r.intent, OperationIntent::Close)
+            && (r.key.resource() != &raep_types::ResourceRef::Session(r.session.clone())
+                || r.retry_with_stable_key)
+        {
+            return Err(integrity("invalid close reservation"));
+        }
         if r.retention_millis <= 0 {
             return Err(integrity("nonpositive retention"));
         }
-        let cutoff = r.now_millis.saturating_sub(r.retention_millis);
+        if let Some(classification) = self.classify_close(r) {
+            return Ok(classification);
+        }
+
         self.operations.retain(|record| {
             self.executions.values().any(|run| run.key == record.key)
-                || !matches!(record.state,Status::Terminal{recorded_at,..} if recorded_at<cutoff)
+                || !matches!(record.state,Status::Terminal{recorded_at,..} if recorded_at < r.now_millis.saturating_sub(record.close.map_or(r.retention_millis, |(_, original)| original)))
         });
         if let Some(record) = self.operations.iter_mut().find(|op| op.key == r.key) {
             if record.fingerprint != r.fingerprint {
@@ -164,13 +176,15 @@ impl Session {
                 None,
                 None,
             ),
-            OperationIntent::Command => (None, None, None),
+            OperationIntent::Command | OperationIntent::Close => (None, None, None),
             OperationIntent::Invocation { contract } => (None, Some(contract.clone()), None),
         };
         self.operations.push(Operation {
             key: r.key.clone(),
             fingerprint: r.fingerprint.clone(),
             state: Status::InFlight,
+            close: matches!(r.intent, OperationIntent::Close)
+                .then_some((token, r.retention_millis)),
             input,
             contract,
             interaction,
@@ -205,8 +219,10 @@ impl Session {
         key: &OperationKey,
         fingerprint: &Fingerprint,
         outcome: &Response,
-        recorded_at: i64,
+        timing: (i64, u64),
     ) -> Result<(), DurableStorageError> {
+        let (recorded_at, token) = timing;
+        self.reject_generic_close(key, outcome, token)?;
         match self.operation(key, fingerprint)?.interaction.clone() {
             Some(id) => self.interactions.settle(key, &id, outcome)?,
             None if matches!(outcome, Response::InteractionReceived(_)) => {

@@ -98,6 +98,15 @@ pub enum DurableStorageError {
     },
 }
 
+/// Result of committing or confirming the exact positive Close receipt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CloseSettlement {
+    /// The exact receipt is committed and still retained.
+    Confirmed,
+    /// The exact old receipt expired and was durably removed.
+    RetiredExpired,
+}
+
 /// The durable storage contract used by RAEP protocol servers.
 ///
 /// Every method takes `&self`. Implementations own their synchronization and
@@ -193,7 +202,11 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
 
     /// Reserves or classifies an operation identity, expiring only terminal
     /// outcomes older than the supplied retention interval whose execution
-    /// is no longer pending. Live work must retain its admission key. A submission
+    /// is no longer pending. Close retains its original interval. An exact
+    /// lookup that observes its elapsed interval retires it and refuses the
+    /// effect; earlier clocks cannot replay the removed receipt. After bounded
+    /// collection, the runtime's closed-session gate still forbids a new Close.
+    /// Live work must retain its admission key. A submission
     /// intent also stores its bounded input before any runtime side effect.
     fn reserve_operation<'a>(
         &'a self,
@@ -206,6 +219,7 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
     /// transaction, without manufacturing a host observation. A later append
     /// advances the opaque host cursor or removes the pending execution.
     /// Never overwrite a terminal receipt or change its owning session.
+    /// Positive Close outcomes use the dedicated closure settlement.
     fn settle_operation<'a>(
         &'a self,
         session: &'a SessionId,
@@ -215,6 +229,19 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
         recorded_at_millis: i64,
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>>;
+
+    /// Commit or confirm the exact positive outcome of a Close reservation.
+    /// Only its original live fence qualifies. An exact retained receipt keeps
+    /// its original timestamp and interval; an elapsed one is atomically
+    /// retired. Failures do not certify commitment or retirement.
+    fn settle_closed<'a>(
+        &'a self,
+        session: &'a SessionId,
+        key: &'a OperationKey,
+        fingerprint: &'a Fingerprint,
+        now_millis: i64,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<CloseSettlement, DurableStorageError>>;
 
     /// Marks an admitted operation indeterminate without making it retryable.
     fn mark_operation_indeterminate<'a>(
