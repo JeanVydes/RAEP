@@ -1,5 +1,6 @@
-//! Local, one-response admission. No application code executes under the lock.
-use super::{AdmittedOperation, Session};
+//! Local, single-use admission. No application code executes under the lock.
+use super::{AdmittedOperation, ReservationOwner, Session};
+use crate::session::PersistenceBinding;
 use crate::{connection::ConnectionContext, control::wall_millis, dispatch::RequestClock};
 use raep_ports::{
     ControllerCheck, ControllerLease, InteractionAccess, InvocationContext, RuntimeError,
@@ -11,13 +12,13 @@ use std::sync::{
 };
 
 /// Owned by the dispatcher, never by the runtime future or its lease clones.
-pub(crate) struct ResponseWindow {
+pub(crate) struct ControllerWindow {
     lease: ControllerLease,
     session: Weak<Session>,
     open: Arc<AtomicBool>,
 }
 
-impl Drop for ResponseWindow {
+impl Drop for ControllerWindow {
     fn drop(&mut self) {
         if let Some(session) = self.session.upgrade() {
             let _state = session.state();
@@ -33,12 +34,16 @@ impl AdmittedOperation {
         attachment: AttachmentId,
         generation: u64,
         clock: RequestClock,
-    ) -> ResponseWindow {
+    ) -> ControllerWindow {
         // Reload can reset the attachment generation counter. Never substitute
         // the epoch at callback time for the one captured at admission.
-        ResponseWindow::new(
+        ControllerWindow::new(
             &self.session,
             self.epoch,
+            match &self.owner {
+                ReservationOwner::Volatile(_) => None,
+                ReservationOwner::Durable { fencing_token, .. } => Some(*fencing_token),
+            },
             connection,
             attachment,
             generation,
@@ -47,7 +52,7 @@ impl AdmittedOperation {
     }
 }
 
-impl ResponseWindow {
+impl ControllerWindow {
     // The dispatcher owns this guard until the callback resolves or is
     // cancelled. Its Drop closes the window before receipt settlement.
     pub(crate) async fn deliver(
@@ -74,9 +79,21 @@ impl ResponseWindow {
         result
     }
 
+    // Consume before calling the handler; neither the guard nor any lock
+    // crosses into application code. A later revocation cannot undo admission.
+    pub(crate) fn admit_invoke(self) -> Result<(), RuntimeError> {
+        self.lease
+            .try_admit_once()
+            .map(|_| ())
+            .ok_or_else(|| RuntimeError::Denied {
+                reason: "controller authority unavailable".into(),
+            })
+    }
+
     fn new(
         session: &Arc<Session>,
         epoch: u64,
+        fence: Option<u64>,
         connection: ConnectionContext,
         attachment: AttachmentId,
         generation: u64,
@@ -92,7 +109,13 @@ impl ResponseWindow {
                 return false;
             };
             let state = session.state();
-            if state.epoch != epoch
+            let current = match &state.persistence {
+                PersistenceBinding::Volatile => None,
+                PersistenceBinding::Owned(lease) => Some(lease.fencing_token),
+                PersistenceBinding::Unloaded | PersistenceBinding::ReloadRequired => return false,
+            };
+            if current != fence
+                || state.epoch != epoch
                 || !state.attachments.accepts_effects()
                 || state.attachments.generation_for(
                     id,

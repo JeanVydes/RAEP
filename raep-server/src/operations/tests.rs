@@ -106,7 +106,9 @@ fn call(
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
-        .block_on(registry.invoke(&context, &request))
+        .block_on(registry.invoke(&context, &request, || {
+            panic!("read-only operation requested authority")
+        }))
 }
 
 #[test]
