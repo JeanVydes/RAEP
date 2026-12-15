@@ -1,4 +1,5 @@
 //! Exact contract registration and the only dynamic handler boundary.
+use crate::{request_policy::requires_controller, reservation::ControllerWindow};
 use jsonschema::JSONSchema;
 use raep_ports::{BoxFuture, InvocationContext, OperationHandler, RuntimeError};
 use raep_types::{
@@ -54,6 +55,7 @@ trait Erased: Send + Sync {
         ctx: &'a InvocationContext,
         resource: &'a ResourceRef,
         input: Value,
+        admission: Option<ControllerWindow>,
     ) -> BoxFuture<'a, DispatchResult>;
 }
 impl<H> Erased for H
@@ -67,9 +69,13 @@ where
         ctx: &'a InvocationContext,
         resource: &'a ResourceRef,
         input: Value,
+        admission: Option<ControllerWindow>,
     ) -> BoxFuture<'a, DispatchResult> {
         Box::pin(async move {
             let typed = serde_json::from_value(input).map_err(|_| OperationError::Input)?;
+            if let Some(window) = admission {
+                window.admit_invoke()?;
+            }
             match self.invoke(ctx, resource, typed).await? {
                 InvocationOutcome::Returned(value) => serde_json::to_value(value)
                     .map(InvocationOutcome::Returned)
@@ -244,6 +250,7 @@ impl OperationRegistry {
         &self,
         ctx: &InvocationContext,
         request: &InvokeRequest,
+        controller: impl FnOnce() -> ControllerWindow,
     ) -> DispatchResult {
         let entry = self.applicable(&request.contract, &request.resource, ctx.negotiated())?;
         let descriptor = &entry.descriptor;
@@ -254,9 +261,18 @@ impl OperationRegistry {
         {
             return Err(OperationError::Input);
         }
+        // Only a non-retryable Invoke is known to be fresh at this boundary.
+        // A stable-key retry may be reconciling an earlier uncertain effect.
+        let guarded = requires_controller(descriptor)
+            && descriptor.idempotency == raep_types::Idempotency::None;
         let outcome = entry
             .handler
-            .call(ctx, &request.resource, request.input.clone())
+            .call(
+                ctx,
+                &request.resource,
+                request.input.clone(),
+                guarded.then(controller),
+            )
             .await?;
         match (&descriptor.mode, &outcome) {
             (InvocationMode::Immediate, InvocationOutcome::Returned(value)) => {

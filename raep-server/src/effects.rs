@@ -180,6 +180,7 @@ pub(crate) async fn execute_admitted(
     context: &InvocationContext,
     session: &SessionId,
     request: Request,
+    controller: impl FnOnce() -> crate::reservation::ControllerWindow,
 ) -> Result<Response, EffectFailure> {
     let response = match request {
         Request::Close(_) => {
@@ -200,9 +201,12 @@ pub(crate) async fn execute_admitted(
                 .await?;
             Response::CancellationRequested(request.execution)
         }
-        Request::Invoke(request) => {
-            Response::Invoked(runtime.operations().invoke(context, &request).await?)
-        }
+        Request::Invoke(request) => Response::Invoked(
+            runtime
+                .operations()
+                .invoke(context, &request, controller)
+                .await?,
+        ),
         Request::RespondInteraction(request) => {
             match request.answer {
                 InteractionAnswer::ClientTool(result) => {
@@ -213,9 +217,13 @@ pub(crate) async fn execute_admitted(
                         .await?;
                 }
                 answer => {
-                    runtime
-                        .interactions()
-                        .respond(context, session, &request.interaction, answer)
+                    controller()
+                        .deliver(
+                            runtime.interactions(),
+                            context,
+                            &request.interaction,
+                            answer,
+                        )
                         .await?;
                 }
             }

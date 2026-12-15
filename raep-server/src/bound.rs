@@ -117,7 +117,10 @@ impl ProtocolServer {
                     effects::reconcile_submission(&runtime, &context, session.id()).await
                 }
                 SubmissionPath::Dispatch => {
-                    effects::execute_admitted(&runtime, &context, session.id(), request).await
+                    effects::execute_admitted(&runtime, &context, session.id(), request, || {
+                        admitted.controller(connection, attachment, generation, clock)
+                    })
+                    .await
                 }
             };
             let response = admitted

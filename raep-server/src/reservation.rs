@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+mod controller;
+pub(crate) use controller::ControllerWindow;
 mod settlement;
 mod submission;
 pub(crate) use submission::SubmissionPath;
