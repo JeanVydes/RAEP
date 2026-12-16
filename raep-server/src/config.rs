@@ -95,6 +95,30 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
+    /// Check the limits used to build a protocol server without creating one.
+    ///
+    /// Carrier-specific and runtime composition checks remain separate.
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error if an advertised or persisted limit
+    /// cannot be represented, or a required duration is below one millisecond.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validated_limits().map(|_| ())
+    }
+
+    pub(crate) fn validated_limits(&self) -> Result<(HelloLimits, i64, i64), ConfigError> {
+        let hello = self.hello_limits()?;
+        let lease = self.lease_millis()?;
+        let retention = self.retention_millis()?;
+        if self.admission.effect_tasks.get() > tokio::sync::Semaphore::MAX_PERMITS
+            || self.admission.observation_tasks.get() > tokio::sync::Semaphore::MAX_PERMITS
+        {
+            return Err(ConfigError::Unrepresentable);
+        }
+        Ok((hello, lease, retention))
+    }
+
     pub(crate) fn hello_limits(&self) -> Result<HelloLimits, ConfigError> {
         Ok(HelloLimits {
             max_frame_bytes: self.connection.frame_bytes.get(),
