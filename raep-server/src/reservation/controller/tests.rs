@@ -272,6 +272,7 @@ fn one_logical_decision_survives_later_takeover_without_rearming() {
     assert_eq!(decisions.load(Ordering::Relaxed), 1);
 }
 
+mod cancel;
 mod completion;
 
 mod invoke;

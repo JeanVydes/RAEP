@@ -195,9 +195,8 @@ pub(crate) async fn execute_admitted(
             Response::Accepted(ExecutionAccepted { execution })
         }
         Request::Cancel(request) => {
-            runtime
-                .execution()
-                .cancel(context, &request.execution)
+            controller()
+                .request_cancel(runtime.execution(), context, &request.execution)
                 .await?;
             Response::CancellationRequested(request.execution)
         }
