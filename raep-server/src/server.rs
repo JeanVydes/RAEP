@@ -66,18 +66,11 @@ impl ProtocolServer {
         config: ServerConfig,
         runtime: RuntimeBinding,
     ) -> Result<Self, ConfigError> {
-        let hello_limits = config.hello_limits()?;
-        let lease_millis = config.lease_millis()?;
-        let retention_millis = config.retention_millis()?;
+        let (hello_limits, lease_millis, retention_millis) = config.validated_limits()?;
         let bootstrap =
             raep_core::IdempotencyRegistry::retaining(config.admission.receipts_per_session.get())
                 .map_err(|_| ConfigError::Unrepresentable)?;
         let connections = ConnectionRegistry::new(config.connection.connections);
-        if config.admission.effect_tasks.get() > tokio::sync::Semaphore::MAX_PERMITS
-            || config.admission.observation_tasks.get() > tokio::sync::Semaphore::MAX_PERMITS
-        {
-            return Err(ConfigError::Unrepresentable);
-        }
         let tasks = Arc::new(ProtocolTasks::new(config.admission.effect_tasks));
         let observers = Arc::new(ProtocolTasks::new(config.admission.observation_tasks));
         Ok(Self {

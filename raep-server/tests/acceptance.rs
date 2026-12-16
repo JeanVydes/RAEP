@@ -259,3 +259,6 @@ fn peer_cannot_interrupt_delivery_by_sending_a_server_control() {
         assert_eq!(f.host.calls.load(Ordering::SeqCst), 0);
     })
 }
+
+#[path = "acceptance/config_preflight.rs"]
+mod config_preflight;
