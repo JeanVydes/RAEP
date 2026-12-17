@@ -3,9 +3,10 @@ use super::{AdmittedOperation, ReservationOwner, Session};
 use crate::session::PersistenceBinding;
 use crate::{connection::ConnectionContext, control::wall_millis, dispatch::RequestClock};
 use raep_ports::{
-    ControllerCheck, ControllerLease, InteractionAccess, InvocationContext, RuntimeError,
+    ControllerCheck, ControllerLease, ExecutionControl, InteractionAccess, InvocationContext,
+    RuntimeError,
 };
-use raep_types::{AttachMode, AttachmentId, InteractionAnswer, InteractionId};
+use raep_types::{AttachMode, AttachmentId, ExecutionId, InteractionAnswer, InteractionId};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Weak,
@@ -81,13 +82,25 @@ impl ControllerWindow {
 
     // Consume before calling the handler; neither the guard nor any lock
     // crosses into application code. A later revocation cannot undo admission.
-    pub(crate) fn admit_invoke(self) -> Result<(), RuntimeError> {
+    pub(crate) fn admit_handoff(self) -> Result<(), RuntimeError> {
         self.lease
             .try_admit_once()
             .map(|_| ())
             .ok_or_else(|| RuntimeError::Denied {
                 reason: "controller authority unavailable".into(),
             })
+    }
+
+    // Only the admitted cancellation request crosses into the host. The
+    // host owns its lifecycle mutation and confirmation.
+    pub(crate) async fn request_cancel(
+        self,
+        host: &dyn ExecutionControl,
+        context: &InvocationContext,
+        execution: &ExecutionId,
+    ) -> Result<(), RuntimeError> {
+        self.admit_handoff()?;
+        host.cancel(context, execution).await
     }
 
     fn new(

@@ -74,7 +74,7 @@ where
         Box::pin(async move {
             let typed = serde_json::from_value(input).map_err(|_| OperationError::Input)?;
             if let Some(window) = admission {
-                window.admit_invoke()?;
+                window.admit_handoff()?;
             }
             match self.invoke(ctx, resource, typed).await? {
                 InvocationOutcome::Returned(value) => serde_json::to_value(value)
