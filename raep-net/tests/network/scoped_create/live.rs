@@ -179,6 +179,7 @@ async fn uncertain_attempt_does_not_block_129_retires_on_independent_lane() {
     let mut ws = peer(endpoint.websocket().await.unwrap()).await;
     let stable = InvocationId::generate();
     let (uncertain, proof) = admin[0].issue().unwrap();
+    assert_eq!(uncertain.slot(), 0);
     let original = request(&unknown, proof, &stable);
     denied(
         command(&mut ws, original.clone()).await,
@@ -191,6 +192,7 @@ async fn uncertain_attempt_does_not_block_129_retires_on_independent_lane() {
     );
     for i in 0..129 {
         let (current, proof) = admin[1].issue().unwrap();
+        assert_eq!(current.slot(), 1);
         let create = request(&absent, proof.clone(), &stable);
         // Correct authenticated user, wrong original agent, legitimate slot bytes.
         denied(
