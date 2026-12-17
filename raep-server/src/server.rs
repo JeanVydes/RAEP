@@ -15,6 +15,7 @@ use raep_types::{
 use crate::{
     config::{ConfigError, ServerConfig},
     connection::{ConnectionContext, ConnectionRegistry},
+    create_scopes::Bootstrap,
     runtime::RuntimeBinding,
     session::Session,
     tasks::ProtocolTasks,
@@ -48,7 +49,7 @@ pub struct ProtocolServer {
     pub(crate) lease_millis: i64,
     pub(crate) retention_millis: i64,
     pub(crate) owner: String,
-    pub(crate) bootstrap: Arc<Mutex<raep_core::IdempotencyRegistry<SessionId>>>,
+    pub(crate) bootstrap: Arc<Mutex<Bootstrap>>,
     directory: Arc<Mutex<Directory>>,
     connections: Arc<ConnectionRegistry>,
     pub(crate) tasks: Arc<ProtocolTasks>,
@@ -70,6 +71,8 @@ impl ProtocolServer {
         let bootstrap =
             raep_core::IdempotencyRegistry::retaining(config.admission.receipts_per_session.get())
                 .map_err(|_| ConfigError::Unrepresentable)?;
+        let owner = uuid::Uuid::new_v4();
+        let bootstrap = Bootstrap::new(*owner.as_bytes(), bootstrap);
         let connections = ConnectionRegistry::new(config.connection.connections);
         let tasks = Arc::new(ProtocolTasks::new(config.admission.effect_tasks));
         let observers = Arc::new(ProtocolTasks::new(config.admission.observation_tasks));
@@ -80,7 +83,7 @@ impl ProtocolServer {
             journal: None,
             lease_millis,
             retention_millis,
-            owner: uuid::Uuid::new_v4().to_string(),
+            owner: owner.to_string(),
             bootstrap: Arc::new(Mutex::new(bootstrap)),
             directory: Arc::new(Mutex::new(Directory::default())),
             connections: Arc::new(connections),
@@ -105,6 +108,13 @@ impl ProtocolServer {
         let mut result = self.runtime.capabilities();
         if self.journal.is_some() {
             result.insert(StandardCapability::DurableRecovery);
+        } else if self
+            .bootstrap
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .installed()
+        {
+            result.insert(StandardCapability::ScopedCreate);
         }
         result
     }

@@ -2,16 +2,17 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use raep_core::{Admission, IdempotencyRegistry, OperationKey, Reservation};
+use raep_core::{Admission, OperationKey, Reservation};
 use raep_ports::InvocationContext;
 use raep_types::{
-    AttachAccess, AttachRequest, Attachment, AttachmentId, Request, ResourceRef, Response,
-    SessionId, SessionTarget,
+    AttachAccess, AttachRequest, Attachment, AttachmentId, ProtocolError, Request, ResourceRef,
+    Response, SessionId, SessionTarget,
 };
 
 use crate::{
     admission::OperationReceipt,
     connection::ConnectionContext,
+    create_scopes::{Bootstrap, LiveCreate},
     dispatch::{release, AdmissionBarrier, RequestClock},
     server::{Binding, ProtocolServer},
     session::Session,
@@ -26,7 +27,7 @@ impl ProtocolServer {
         clock: &RequestClock,
         mut barrier: Option<AdmissionBarrier>,
     ) -> Result<Response, ServerError> {
-        let session = match &request.target {
+        let (session, pin) = match &request.target {
             SessionTarget::Existing(id) => {
                 if !self
                     .runtime
@@ -36,9 +37,9 @@ impl ProtocolServer {
                 {
                     return Err(ServerError::ResourceUnavailable);
                 }
-                self.session(id)?
+                (self.session(id)?, None)
             }
-            SessionTarget::Create(agent) => {
+            SessionTarget::Create(agent) | SessionTarget::ScopedCreate { agent, .. } => {
                 if request.after.is_some() || request.access != AttachAccess::AcquireController {
                     return Err(ServerError::InvalidFrame(
                         "invalid initial session attachment".into(),
@@ -59,6 +60,7 @@ impl ProtocolServer {
             .await
             .map_err(|_| ServerError::SessionClosed)?;
         let response = self.bind_session(connection, &session, request, clock)?;
+        drop(pin); // A replay may release its generation only after binding.
         release(&mut barrier);
         Ok(Response::Attached(response))
     }
@@ -70,30 +72,54 @@ impl ProtocolServer {
         agent: &raep_types::AgentId,
         clock: &RequestClock,
         barrier: &mut Option<AdmissionBarrier>,
-    ) -> Result<Arc<Session>, ServerError> {
+    ) -> Result<(Arc<Session>, Option<Arc<LiveCreate>>), ServerError> {
         let key = OperationKey::new(
             connection.principal().clone(),
             ResourceRef::Agent(agent.clone()),
             request.invocation.clone(),
         );
-        let receipt = OperationReceipt::new(&Request::Attach(request.clone()), key)?;
-        let (reservation, slot, task_slot) = {
+        let evidence = match &request.target {
+            SessionTarget::ScopedCreate { evidence, .. } if self.journal.is_none() => {
+                Some(evidence)
+            }
+            SessionTarget::ScopedCreate { .. } => return Err(ServerError::CapabilityRequired),
+            SessionTarget::Create(_) => None,
+            SessionTarget::Existing(_) => return Err(ServerError::InvalidDurableBinding),
+        };
+        let (receipt, pin, reservation, slot, task_slot) = {
             let mut state = self
                 .bootstrap
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let now = clock.now()?;
             connection.check_live(now)?;
+            if !connection.admits_at(now) {
+                return Err(ServerError::Forbidden);
+            }
+            let pin = state.pin(connection.principal(), agent, evidence)?;
+            let key = match &pin {
+                Some(live) => key.in_lifetime(live.lifetime),
+                None => key,
+            };
+            let receipt = OperationReceipt::new(&Request::Attach(request.clone()), key)?;
             let expiry = now
                 .checked_sub(self.retention_millis)
                 .ok_or(ServerError::InvalidDurableBinding)?;
-            state.expire(expiry);
-            let retry = match state.inspect(&receipt.key, &receipt.fingerprint)? {
+            state
+                .receipts
+                .expire_unless(expiry, |key, _| key.lifetime().is_some());
+            let retry = match state.receipts.inspect(&receipt.key, &receipt.fingerprint)? {
                 Some(Admission::Recorded { outcome, .. }) => {
-                    return self.recorded_session(outcome);
+                    let id = outcome
+                        .as_ref()
+                        .map_err(|error| ServerError::Wire(error.clone()))?;
+                    return Ok((self.recorded_session(id)?, pin));
                 }
                 Some(Admission::InFlight) => return Err(ServerError::OperationInFlight),
                 Some(Admission::Conflict) => return Err(ServerError::IdempotencyConflict),
+                Some(Admission::Indeterminate) if pin.is_some() => {
+                    return Err(ServerError::Indeterminate)
+                }
                 Some(Admission::Indeterminate) => true,
                 None => false,
                 Some(Admission::Reserved(_)) => return Err(ServerError::InvalidDurableBinding),
@@ -101,12 +127,14 @@ impl ProtocolServer {
             let slot = self.reserve_created_session()?;
             let task_slot = self.tasks.reserve()?;
             let decision = if retry {
-                state.retry_indeterminate(&receipt.key, &receipt.fingerprint)?
+                state
+                    .receipts
+                    .retry_indeterminate(&receipt.key, &receipt.fingerprint)?
             } else {
-                state.admit(&receipt.key, &receipt.fingerprint)?
+                state.receipts.admit(&receipt.key, &receipt.fingerprint)?
             };
             match decision {
-                Admission::Reserved(value) => (value, slot, task_slot),
+                Admission::Reserved(value) => (receipt, pin, value, slot, task_slot),
                 _ => return Err(ServerError::InvalidDurableBinding),
             }
         };
@@ -125,14 +153,31 @@ impl ProtocolServer {
         let runtime = self.runtime.clone();
         let agent = agent.clone();
         let clock = *clock;
+        let worker_pin = pin.clone();
         let worker = self.tasks.spawn(task_slot, async move {
             release(&mut barrier);
-            let id = runtime.sessions().create(&context, &agent).await?;
+            let id = match runtime.sessions().create(&context, &agent).await {
+                Ok(id) => id,
+                Err(error) if worker_pin.is_some() => {
+                    return match crate::effects::EffectFailure::from(error) {
+                        crate::effects::EffectFailure::Rejected(reason) => {
+                            pending.complete(Err(reason.clone()), clock.now()?)?;
+                            Err(ServerError::Wire(reason))
+                        }
+                        crate::effects::EffectFailure::Indeterminate(reason) => {
+                            Err(ServerError::Wire(reason))
+                        }
+                    };
+                }
+                Err(error) => return Err(error.into()),
+            };
             let session = slot.materialize(&id)?;
-            pending.complete(id, clock.now()?)?;
+            pending.complete(Ok(id), clock.now()?)?;
+            drop(worker_pin);
             Ok::<_, ServerError>(session)
         })?;
-        worker.await.map_err(|_| ServerError::Indeterminate)?
+        let session = worker.await.map_err(|_| ServerError::Indeterminate)??;
+        Ok((session, pin))
     }
 
     fn bind_session(
@@ -210,12 +255,17 @@ impl ProtocolServer {
 }
 
 struct BootstrapReservation {
-    registry: Arc<Mutex<IdempotencyRegistry<SessionId>>>,
+    registry: Arc<Mutex<Bootstrap>>,
     reservation: Option<Reservation>,
 }
 
 impl BootstrapReservation {
-    fn complete(mut self, session: SessionId, now_millis: i64) -> Result<(), ServerError> {
+    fn complete(
+        mut self,
+        outcome: Result<SessionId, ProtocolError>,
+        now_millis: i64,
+    ) -> Result<(), ServerError> {
+        let accepted = outcome.is_ok();
         let reservation = self
             .reservation
             .as_ref()
@@ -223,7 +273,8 @@ impl BootstrapReservation {
         self.registry
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .settle(reservation, session, true, now_millis)?;
+            .receipts
+            .settle(reservation, outcome, accepted, now_millis)?;
         self.reservation = None;
         Ok(())
     }
@@ -235,6 +286,7 @@ impl Drop for BootstrapReservation {
             self.registry
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
+                .receipts
                 .abandon(reservation);
         }
     }

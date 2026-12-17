@@ -100,7 +100,7 @@ pub(crate) fn answers(request: &Request, response: &Response) -> bool {
         (Request::Attach(r), Response::Attached(actual)) => {
             let target = match &r.target {
                 SessionTarget::Existing(id) => *id == actual.session,
-                SessionTarget::Create(_) => true,
+                SessionTarget::Create(_) | SessionTarget::ScopedCreate { .. } => true,
             };
             target && r.access.mode() == actual.mode
         }

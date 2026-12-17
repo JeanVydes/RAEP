@@ -59,3 +59,23 @@ fn invalid_results_after_dispatch_are_indeterminate_not_rejections() {
         EffectFailure::Rejected(_)
     ));
 }
+
+#[test]
+fn scoped_target_requires_selection_within_core_attach() {
+    let attach = raep_types::AttachRequest {
+        target: raep_types::SessionTarget::ScopedCreate {
+            agent: raep_types::AgentId::new("demo").unwrap(),
+            evidence: raep_types::AdmissionEvidence::new(vec![1]).unwrap(),
+        },
+        access: raep_types::AttachAccess::AcquireController,
+        invocation: InvocationId::generate(),
+        after: None,
+    };
+    let core = Request::Attach(raep_types::AttachRequest {
+        target: raep_types::SessionTarget::Create(raep_types::AgentId::new("demo").unwrap()),
+        ..attach.clone()
+    });
+    let negotiated = CapabilitySet::new();
+    check_negotiated(&core, &negotiated).unwrap();
+    assert!(check_negotiated(&Request::Attach(attach), &negotiated).is_err());
+}

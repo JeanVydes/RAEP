@@ -120,7 +120,7 @@ allowing control by its successor. Detach releases one binding. Disconnect ends
 transport access. Close requests session closure. Cancel requests cessation of
 work. None is an implicit substitute for another.
 
-For a new session use `create`, `acquire_controller` and no resume cursor.
+For ordinary creation use `create`, `acquire_controller` and no resume cursor.
 For `existing`, choose `observe`, `acquire_controller` or `replace_controller`
 with the expected attachment ID. An observer cannot create a session.
 Check control before closing, cancelling or steering. Require a controller
@@ -130,6 +130,28 @@ actual resource; an operation with side effects also requires control.
 Verify that addressed subresources belong to the bound session. Recheck
 observation access for reads, delivery, ACK and replay. A former controller
 retaining observer access no longer has control, even on the same socket.
+
+A `scoped_create` target uses the same Attach request and
+`acquire_controller` without a resume cursor. It is available only when both
+peers negotiate `scoped_create`. Its bounded opaque octets carry the original
+admission lifetime evidence delivered by the authorized host. Neither
+negotiation, possession, decoding nor discovery establishes a grant. The
+server MUST establish current scope and verify the original evidence before
+any Create receipt lookup or reservation. A protected request without usable
+evidence must not fall through to an unprotected Create. A replay must also
+order the final attachment grant against the original lifetime. The client
+MUST NOT replace the evidence or retry as Core Create. An implementation
+without these guarantees MUST NOT offer the mechanism. A server that recognizes
+only the target shape rejects it without querying receipts or dispatching work.
+
+For a supported lifetime, the host and server MUST agree on a stable operation
+namespace independent of bearer evidence. The original lifetime MUST remain
+current through settlement of the Create and final binding for fresh or
+recorded requests. Receipts for an eligible lifetime MUST NOT be expired or
+evicted into fresh execution. Confirmed retirement may release that lifetime's
+settled Create receipts only; active, abandoned or uncertain attempts cannot
+be silently forgotten. Retirement is not session closure and a retirement
+acknowledgment is not confirmation or denial of any external effect.
 
 Treat all peer data as untrusted, including diagnostic and presentation
 strings. Do not execute embedded markup or grant authority from it. Bind

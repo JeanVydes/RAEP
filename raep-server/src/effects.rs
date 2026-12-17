@@ -6,7 +6,6 @@ use raep_ports::{InvocationContext, RuntimeError};
 use raep_types::{
     CapabilitySet, ContentPart, ErrorCode, ExecutionAccepted, InputChunk, InteractionAnswer,
     ProtocolError, Request, Response, SessionId, StandardCapability, StandardErrorCode,
-    WireMessage,
 };
 
 /// Distinguishes a definitive rejection from an effect that may have happened.
@@ -141,8 +140,7 @@ pub(crate) fn check_negotiated(
     negotiated: &CapabilitySet,
 ) -> Result<(), EffectFailure> {
     if request
-        .frame_kind()
-        .capability()
+        .required_standard_capability()
         .is_some_and(|required| !negotiated.contains(required))
     {
         return Err(EffectFailure::capability());

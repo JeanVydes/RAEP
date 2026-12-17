@@ -1,5 +1,6 @@
 #![warn(missing_docs)]
 
+use crate::PayloadError;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
@@ -50,6 +51,52 @@ impl fmt::Display for IdentifierError {
 }
 
 impl std::error::Error for IdentifierError {}
+
+/// Original opaque evidence supplied by the host for a scoped session creation.
+/// Bounds and syntax alone authenticate neither the evidence nor its holder.
+#[derive(
+    Clone, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(try_from = "Vec<u8>")]
+#[schemars(!try_from)]
+pub struct AdmissionEvidence(
+    #[schemars(length(min = 1, max = AdmissionEvidence::MAX_BYTES))] Vec<u8>,
+);
+
+impl AdmissionEvidence {
+    /// Maximum size of the evidence in octets, before the separate frame limit.
+    pub const MAX_BYTES: usize = 512;
+
+    /// Preserve the supplied bytes without interpreting or authenticating them.
+    ///
+    /// # Errors
+    /// Returns [PayloadError::InvalidLength] for empty or oversized evidence.
+    pub fn new(bytes: Vec<u8>) -> Result<Self, PayloadError> {
+        if bytes.is_empty() || bytes.len() > Self::MAX_BYTES {
+            return Err(PayloadError::InvalidLength);
+        }
+        Ok(Self(bytes))
+    }
+
+    /// Borrow exactly the supplied evidence for serialization or verification.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl TryFrom<Vec<u8>> for AdmissionEvidence {
+    type Error = PayloadError;
+
+    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+        Self::new(bytes)
+    }
+}
+
+impl fmt::Debug for AdmissionEvidence {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("AdmissionEvidence([redacted])")
+    }
+}
 
 macro_rules! identities {
 ($($name:ident),+)=>{$(
