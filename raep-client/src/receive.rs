@@ -55,7 +55,7 @@ impl<C: Carrier> Client<C> {
             self.carrier = None;
             return Ok(None);
         };
-        self.check_capability(frame.frame_kind())?;
+        self.check_capability(frame.frame_kind().capability())?;
         let (correlation, delivery) = match &frame {
             Frame::Event(event) => self.observation(event)?,
             Frame::Response(response) => self.answer(response)?,

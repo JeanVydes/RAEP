@@ -284,3 +284,6 @@ mod recovery;
 
 #[path = "network/interactive.rs"]
 mod interactive;
+
+#[path = "network/scoped_create.rs"]
+mod scoped_create;

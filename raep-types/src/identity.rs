@@ -120,6 +120,14 @@ pub enum ResourceKind {
 pub enum SessionTarget {
     /// Create variant.
     Create(AgentId),
+    /// Create using original host-issued evidence for a specific admission lifetime.
+    /// Requires the scoped creation mechanism and renewed authorization.
+    ScopedCreate {
+        /// Requested participant; the evidence must independently bind this agent.
+        agent: AgentId,
+        /// Exact original evidence, not a grant or a replacement credential.
+        evidence: AdmissionEvidence,
+    },
     /// Existing variant.
     Existing(SessionId),
 }

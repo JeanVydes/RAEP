@@ -242,7 +242,7 @@ impl<C: Carrier> Client<C> {
         {
             return Err(ClientError::Attachment.into());
         }
-        self.check_capability(envelope.message.frame_kind())?;
+        self.check_capability(envelope.message.required_standard_capability())?;
         if matches!(&envelope.message,Request::RespondInteraction(r) if matches!(r.answer,InteractionAnswer::ClientTool(_)))
             && !self
                 .handshake
@@ -270,11 +270,11 @@ impl<C: Carrier> Client<C> {
         self.state = State::Open;
         Ok(())
     }
-    pub(crate) fn check_capability(&self, kind: StandardFrameKind) -> Result<(), ClientError> {
-        if kind
-            .capability()
-            .is_some_and(|c| !self.handshake.welcome.capabilities.contains(c))
-        {
+    pub(crate) fn check_capability(
+        &self,
+        required: Option<StandardCapability>,
+    ) -> Result<(), ClientError> {
+        if required.is_some_and(|c| !self.handshake.welcome.capabilities.contains(c)) {
             return Err(ClientError::CapabilityRequired);
         }
         Ok(())

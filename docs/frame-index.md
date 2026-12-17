@@ -14,6 +14,7 @@ An empty dependency cell requires only Core. Support is negotiated per connectio
 | `streaming_input` |  | Submit input incrementally. |
 | `content_transfer` |  | Transfer bounded content fragments. |
 | `presentation` |  | Publish semantic resource views. |
+| `scoped_create` |  | Create a session with verified host-issued admission evidence. |
 
 ## Messages
 

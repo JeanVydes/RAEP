@@ -207,6 +207,23 @@ ControlReplay Replay(Replay) => "control.replay" None, "Resume a retained stream
 }
 }
 impl Request {
+    /// Standard capability for the frame or its scoped creation target.
+    /// Other nested payload requirements and authorization are independent.
+    #[must_use]
+    pub fn required_standard_capability(&self) -> Option<StandardCapability> {
+        if matches!(
+            self,
+            Self::Attach(AttachRequest {
+                target: SessionTarget::ScopedCreate { .. },
+                ..
+            })
+        ) {
+            Some(StandardCapability::ScopedCreate)
+        } else {
+            self.frame_kind().capability()
+        }
+    }
+
     /// Return the requested attachment address, without treating it as proof.
     pub fn attachment(&self) -> Option<&AttachmentId> {
         Some(match self {

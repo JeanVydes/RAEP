@@ -262,3 +262,28 @@ fn cancel_preserves_opaque_identity_and_correlates_only_the_actual_execution() {
     ));
     assert_eq!(c.take_unresolved_requests().len(), 1);
 }
+
+#[test]
+fn unselected_scoped_create_writes_no_frame() {
+    let scripted = Script::ready();
+    let mut options = offer();
+    options.capabilities.push(AdvertisedCapability::Known(
+        StandardCapability::ScopedCreate,
+    ));
+    let mut client = run(Client::connect(scripted.clone(), options, 8)).unwrap();
+    let before = scripted.outbound.lock().unwrap().len();
+    let scope = AttachRequest {
+        target: SessionTarget::ScopedCreate {
+            agent: AgentId::new("agent").unwrap(),
+            evidence: AdmissionEvidence::new(vec![11, 37]).unwrap(),
+        },
+        ..attach()
+    };
+    assert!(matches!(
+        run(client.send(request(Request::Attach(scope)))),
+        Err(SendError::Client(ClientError::CapabilityRequired))
+    ));
+    assert_eq!(scripted.outbound.lock().unwrap().len(), before);
+    assert_eq!(client.pending(), 0);
+    run(client.send(discover())).unwrap();
+}

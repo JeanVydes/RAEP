@@ -74,3 +74,59 @@ fn unknown_observations_cannot_settle() {
     }
     .is_terminal());
 }
+
+#[test]
+fn scoped_create_is_nested_under_core_attach() {
+    let agent = AgentId::new("agent").unwrap();
+    let scoped = SessionTarget::ScopedCreate {
+        agent: agent.clone(),
+        evidence: AdmissionEvidence::new(vec![0, 255]).unwrap(),
+    };
+    let scope_wire = json!({"scoped_create": {"agent": "agent", "evidence": [0, 255]}});
+    assert_eq!(serde_json::to_value(&scoped).unwrap(), scope_wire);
+    assert_eq!(
+        serde_json::from_value::<SessionTarget>(scope_wire).unwrap(),
+        scoped
+    );
+    assert_eq!(
+        serde_json::to_value(SessionTarget::Create(agent)).unwrap(),
+        json!({"create": "agent"})
+    );
+    assert_eq!(
+        serde_json::to_value(SessionTarget::Existing(SessionId::new("session").unwrap())).unwrap(),
+        json!({"existing": "session"})
+    );
+    assert!(serde_json::from_value::<SessionTarget>(
+        json!({"scoped_create": {"agent": "agent", "evidence": [0], "after": null}})
+    )
+    .is_err());
+
+    let request = Request::Attach(AttachRequest {
+        target: scoped,
+        access: AttachAccess::AcquireController,
+        invocation: InvocationId::new("intent").unwrap(),
+        after: None,
+    });
+    assert_eq!(request.frame_kind(), StandardFrameKind::RequestAttach);
+    assert_eq!(request.frame_kind().capability(), None);
+    assert_eq!(
+        request.required_standard_capability(),
+        Some(StandardCapability::ScopedCreate)
+    );
+}
+
+#[test]
+fn scoped_create_evidence_is_bounded_and_redacted() {
+    let bytes = vec![255; AdmissionEvidence::MAX_BYTES];
+    let evidence = AdmissionEvidence::new(bytes.clone()).unwrap();
+    assert_eq!(evidence.as_bytes(), &bytes);
+    assert_eq!(format!("{evidence:?}"), "AdmissionEvidence([redacted])");
+    assert_eq!(
+        serde_json::from_value::<AdmissionEvidence>(json!(bytes)).unwrap(),
+        evidence
+    );
+    assert!(AdmissionEvidence::new(vec![]).is_err());
+    assert!(serde_json::from_value::<AdmissionEvidence>(json!([])).is_err());
+    let excessive = AdmissionEvidence::MAX_BYTES.checked_add(1).unwrap();
+    assert!(serde_json::from_value::<AdmissionEvidence>(json!(vec![0; excessive])).is_err());
+}
