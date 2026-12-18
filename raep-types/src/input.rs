@@ -1,5 +1,6 @@
 use crate::*;
 use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 /// Visible input or assembled output, not private inference state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -19,6 +20,27 @@ pub struct ExtensionContent {
     pub name: ExtensionName,
     /// Extension-owned JSON subject to the carrier frame bound.
     pub payload: serde_json::Value,
+}
+
+impl ExtensionContent {
+    /// Constructs extension-owned payload data through its typed DTO.
+    pub fn from_typed<T>(name: ExtensionName, payload: &T) -> Result<Self, serde_json::Error>
+    where
+        T: Serialize,
+    {
+        Ok(Self {
+            name,
+            payload: serde_json::to_value(payload)?,
+        })
+    }
+
+    /// Decodes extension-owned payload data into its typed DTO.
+    pub fn decode_typed<T>(&self) -> Result<T, serde_json::Error>
+    where
+        T: DeserializeOwned,
+    {
+        serde_json::from_value(self.payload.clone())
+    }
 }
 
 /// Complete new part with a zero-based contiguous index.
@@ -161,3 +183,46 @@ bounded!(
     65536,
     "A nonempty transfer fragment of at most 64 KiB."
 );
+
+#[cfg(test)]
+mod extension_typed_tests {
+    use super::ExtensionContent;
+    use crate::ExtensionName;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    struct Payload {
+        alias: String,
+    }
+
+    #[test]
+    fn typed_round_trip_preserves_wire_payload() {
+        let name: ExtensionName = serde_json::from_value(serde_json::json!("north.inference"))
+            .expect("valid extension name");
+        let content = ExtensionContent::from_typed(
+            name,
+            &Payload {
+                alias: "main".into(),
+            },
+        )
+        .expect("typed payload");
+        assert_eq!(content.payload, serde_json::json!({"alias":"main"}));
+        assert_eq!(
+            content.decode_typed::<Payload>().expect("typed decode"),
+            Payload {
+                alias: "main".into()
+            }
+        );
+    }
+
+    #[test]
+    fn typed_decode_rejects_malformed_payload() {
+        let name: ExtensionName = serde_json::from_value(serde_json::json!("north.inference"))
+            .expect("valid extension name");
+        let content = ExtensionContent {
+            name,
+            payload: serde_json::json!({"alias":12}),
+        };
+        assert!(content.decode_typed::<Payload>().is_err());
+    }
+}
