@@ -28,6 +28,7 @@ ClientTools=>"client_tools" [] "Request tool execution from an authorized client
 StreamingInput=>"streaming_input" [] "Submit input incrementally.";
 ContentTransfer=>"content_transfer" [] "Transfer bounded content fragments.";
 Presentation=>"presentation" [] "Publish semantic resource views.";
+ScopedCreate=>"scoped_create" [] "Create a session with verified host-issued admission evidence.";
 }
 
 /// An offer may include future standard names. Dotted names are explicit extensions.

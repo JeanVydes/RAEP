@@ -1291,5 +1291,60 @@
         }
       }
     }
+  },
+  {
+    "id": "scoped-create-evidence",
+    "valid": true,
+    "frame": {
+      "header": {
+        "id": "f1",
+        "version": "2.0",
+        "timestamp": 1700000000000,
+        "metadata": null
+      },
+      "message": {
+        "type": "request.attach",
+        "payload": {
+          "after": null,
+          "target": {
+            "scoped_create": {
+              "agent": "agent",
+              "evidence": [
+                0,
+                255
+              ]
+            }
+          },
+          "access": "acquire_controller",
+          "invocation": "act1"
+        }
+      }
+    }
+  },
+  {
+    "id": "scoped-create-empty-evidence",
+    "valid": false,
+    "frame": {
+      "header": {
+        "id": "f1",
+        "version": "2.0",
+        "timestamp": 1700000000000,
+        "metadata": null
+      },
+      "message": {
+        "type": "request.attach",
+        "payload": {
+          "after": null,
+          "target": {
+            "scoped_create": {
+              "agent": "agent",
+              "evidence": []
+            }
+          },
+          "access": "acquire_controller",
+          "invocation": "act1"
+        }
+      }
+    }
   }
 ]

@@ -26,6 +26,8 @@ pub struct OperationKey {
     principal: Principal,
     resource: ResourceRef,
     invocation: InvocationId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lifetime: Option<AdmissionLifetime>,
 }
 impl OperationKey {
     /// Binds an invocation to an authenticated principal and authorized resource.
@@ -34,8 +36,21 @@ impl OperationKey {
             principal,
             resource,
             invocation,
+            lifetime: None,
         }
     }
+    /// Qualifies a key by its verified original lifetime. A namespace is not authority.
+    #[must_use]
+    pub fn in_lifetime(mut self, lifetime: AdmissionLifetime) -> Self {
+        self.lifetime = Some(lifetime);
+        self
+    }
+
+    /// Original admission namespace; absent for ordinary operations.
+    pub fn lifetime(&self) -> Option<&AdmissionLifetime> {
+        self.lifetime.as_ref()
+    }
+
     /// Structural subject and tenant; never flattened to delimited text.
     pub fn principal(&self) -> &Principal {
         &self.principal
@@ -265,5 +280,7 @@ pub struct IdempotencyRegistry<V> {
     generation: u64,
 }
 
+mod lifetime;
+pub use lifetime::AdmissionLifetime;
 mod registry;
 mod retention;

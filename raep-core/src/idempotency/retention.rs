@@ -25,6 +25,27 @@ impl<V> IdempotencyRegistry<V> {
         }
     }
 
+    /// Releases only the settled receipts of a retired namespace.
+    /// Its owner must exclude fresh admissions and bind continuations. An
+    /// unfinished or abandoned attempt prevents *all* removal in its lifetime.
+    pub fn release_settled_lifetime(&mut self, lifetime: &AdmissionLifetime) -> bool {
+        if self.entries.iter().any(|(key, entry)| {
+            key.lifetime() == Some(lifetime)
+                && matches!(
+                    entry.state,
+                    EntryState::Reserved | EntryState::Indeterminate
+                )
+        }) {
+            return false;
+        }
+        self.entries
+            .retain(|key, _| key.lifetime() != Some(lifetime));
+        if let Some(queue) = &mut self.evictable {
+            queue.retain(|(key, _)| key.lifetime() != Some(lifetime));
+        }
+        true
+    }
+
     /// Returns the number of retained entries.
     pub fn len(&self) -> usize {
         self.entries.len()

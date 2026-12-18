@@ -57,10 +57,13 @@ pub(crate) fn authority<'a>(
         Request::Attach(r) => {
             let (scope, resource) = match (&r.target, &r.access) {
                 (
-                    SessionTarget::Create(agent),
+                    SessionTarget::Create(agent) | SessionTarget::ScopedCreate { agent, .. },
                     AttachAccess::AcquireController | AttachAccess::ReplaceController { .. },
                 ) => (StandardScope::Control, ResourceRef::Agent(agent.clone())),
-                (SessionTarget::Create(_), AttachAccess::Observe) => {
+                (
+                    SessionTarget::Create(_) | SessionTarget::ScopedCreate { .. },
+                    AttachAccess::Observe,
+                ) => {
                     return Err(PolicyError::ObserverCannotCreate);
                 }
                 (

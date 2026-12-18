@@ -114,6 +114,18 @@
         "active"
       ]
     },
+    "AdmissionEvidence": {
+      "description": "Original opaque evidence supplied by the host for a scoped session creation.\nBounds and syntax alone authenticate neither the evidence nor its holder.",
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0
+      },
+      "maxItems": 512,
+      "minItems": 1
+    },
     "AdvertisedCapability": {
       "description": "An offer may include future standard names. Dotted names are explicit extensions.",
       "anyOf": [
@@ -3629,6 +3641,34 @@
           ]
         },
         {
+          "description": "Create using original host-issued evidence for a specific admission lifetime.\nRequires the scoped creation mechanism and renewed authorization.",
+          "type": "object",
+          "properties": {
+            "scoped_create": {
+              "type": "object",
+              "properties": {
+                "agent": {
+                  "description": "Requested participant; the evidence must independently bind this agent.",
+                  "$ref": "#/$defs/AgentId"
+                },
+                "evidence": {
+                  "description": "Exact original evidence, not a grant or a replacement credential.",
+                  "$ref": "#/$defs/AdmissionEvidence"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "agent",
+                "evidence"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "scoped_create"
+          ]
+        },
+        {
           "description": "Existing variant.",
           "type": "object",
           "properties": {
@@ -3700,6 +3740,11 @@
           "description": "Publish semantic resource views.",
           "type": "string",
           "const": "presentation"
+        },
+        {
+          "description": "Create a session with verified host-issued admission evidence.",
+          "type": "string",
+          "const": "scoped_create"
         }
       ]
     },

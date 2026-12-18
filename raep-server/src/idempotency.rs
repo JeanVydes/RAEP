@@ -59,12 +59,29 @@ pub fn request_fingerprint(
     key: &OperationKey,
 ) -> Result<Fingerprint, FingerprintError> {
     match request {
-        Request::Attach(r) => digest(
-            request,
-            key,
-            &r.invocation,
-            (&r.target, &r.access, &r.after),
-        ),
+        Request::Attach(r) => match (&r.target, key.lifetime()) {
+            (raep_types::SessionTarget::ScopedCreate { agent, .. }, Some(lifetime))
+                if key.resource() == &raep_types::ResourceRef::Agent(agent.clone()) =>
+            {
+                // The normalized namespace, not the bearer proof, defines the effect.
+                digest(
+                    request,
+                    key,
+                    &r.invocation,
+                    ("scoped_create", lifetime, &r.access, &r.after),
+                )
+            }
+            (raep_types::SessionTarget::ScopedCreate { .. }, _) | (_, Some(_)) => {
+                Err(FingerprintError::InvalidBinding)
+            }
+            (_, None) => digest(
+                request,
+                key,
+                &r.invocation,
+                (&r.target, &r.access, &r.after),
+            ),
+        },
+        _ if key.lifetime().is_some() => Err(FingerprintError::InvalidBinding),
         Request::Submit(r) => digest(request, key, &r.invocation, &r.message),
         Request::Cancel(r) => digest(request, key, &r.invocation, &r.execution),
         Request::Close(r) => digest(request, key, &r.invocation, ()),
