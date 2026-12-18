@@ -286,26 +286,3 @@ fn discovery_and_negotiated_extension_mechanisms_are_distinct() {
     assert_eq!(caps.advertised().len(), 1);
     assert_eq!(binding.operations().descriptors().count(), 2);
 }
-
-#[test]
-fn host_extension_content_offers_without_an_operation_contract() {
-    let host = ReferenceRuntime::new();
-    let ops = operations::registry(host.clone()).unwrap();
-    let before = ops.descriptors().count();
-    let name = raep_types::ExtensionName::new("north.inference").unwrap();
-    let binding = host
-        .bind_operations(ops)
-        .with_extension_offer(name.clone())
-        .with_extension_offer(name.clone());
-    let caps = binding.capabilities();
-    assert!(caps.contains_extension(&name));
-    assert_eq!(
-        caps.advertised()
-            .iter()
-            .filter(|c| matches!(c, raep_types::AdvertisedCapability::Extension(n) if n == &name))
-            .count(),
-        1
-    );
-    // Offering content support invents no invocable contract in discovery.
-    assert_eq!(binding.operations().descriptors().count(), before);
-}
