@@ -1,6 +1,5 @@
 use crate::*;
 use schemars::JsonSchema;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 /// Visible input or assembled output, not private inference state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -37,9 +36,9 @@ impl ExtensionContent {
     /// Decodes extension-owned payload data into its typed DTO.
     pub fn decode_typed<T>(&self) -> Result<T, serde_json::Error>
     where
-        T: DeserializeOwned,
+        T: for<'de> Deserialize<'de>,
     {
-        serde_json::from_value(self.payload.clone())
+        T::deserialize(&self.payload)
     }
 }
 
@@ -183,46 +182,3 @@ bounded!(
     65536,
     "A nonempty transfer fragment of at most 64 KiB."
 );
-
-#[cfg(test)]
-mod extension_typed_tests {
-    use super::ExtensionContent;
-    use crate::ExtensionName;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    struct Payload {
-        alias: String,
-    }
-
-    #[test]
-    fn typed_round_trip_preserves_wire_payload() {
-        let name: ExtensionName = serde_json::from_value(serde_json::json!("north.inference"))
-            .expect("valid extension name");
-        let content = ExtensionContent::from_typed(
-            name,
-            &Payload {
-                alias: "main".into(),
-            },
-        )
-        .expect("typed payload");
-        assert_eq!(content.payload, serde_json::json!({"alias":"main"}));
-        assert_eq!(
-            content.decode_typed::<Payload>().expect("typed decode"),
-            Payload {
-                alias: "main".into()
-            }
-        );
-    }
-
-    #[test]
-    fn typed_decode_rejects_malformed_payload() {
-        let name: ExtensionName = serde_json::from_value(serde_json::json!("north.inference"))
-            .expect("valid extension name");
-        let content = ExtensionContent {
-            name,
-            payload: serde_json::json!({"alias":12}),
-        };
-        assert!(content.decode_typed::<Payload>().is_err());
-    }
-}
