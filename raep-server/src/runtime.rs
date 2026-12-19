@@ -4,7 +4,7 @@ use raep_ports::{
     AgentDiscovery, ClientTools, ContentTransfer, ExecutionControl, ExecutionObservationPort,
     InteractionAccess, Presentation, ResourceAccess, SessionAccess, Steering, StreamingInput,
 };
-use raep_types::{CapabilitySet, StandardCapability};
+use raep_types::{CapabilitySet, ExtensionName, StandardCapability};
 use std::sync::Arc;
 
 /// Required runtime contracts plus optional installed providers. Consuming
@@ -23,6 +23,7 @@ pub struct RuntimeBinding {
     steering: Option<Arc<dyn Steering>>,
     streaming_input: Option<Arc<dyn StreamingInput>>,
     content_transfer: Option<Arc<dyn ContentTransfer>>,
+    extension_offers: Vec<ExtensionName>,
 }
 
 impl RuntimeBinding {
@@ -49,6 +50,7 @@ impl RuntimeBinding {
             steering: None,
             streaming_input: None,
             content_transfer: None,
+            extension_offers: Vec::new(),
         }
     }
     /// Public agent discovery.
@@ -129,9 +131,22 @@ impl RuntimeBinding {
     pub fn presentation(&self) -> Option<&dyn Presentation> {
         self.presentation.as_deref()
     }
+    /// Offers a host-defined extension content mechanism before negotiation.
+    /// The host that installs it interprets the payload; the offer grants no
+    /// permission and needs no invocable operation contract behind it.
+    #[must_use]
+    pub fn with_extension_offer(mut self, name: ExtensionName) -> Self {
+        if !self.extension_offers.contains(&name) {
+            self.extension_offers.push(name);
+        }
+        self
+    }
     /// Derives the optional runtime offer. An offer is never a permission.
     pub fn capabilities(&self) -> CapabilitySet {
         let mut set = self.operations.offers().clone();
+        for name in &self.extension_offers {
+            set.insert_extension(name.clone());
+        }
         if self.client_tools().is_some() {
             set.insert(StandardCapability::ClientTools);
         }

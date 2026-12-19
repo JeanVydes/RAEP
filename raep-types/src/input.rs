@@ -21,6 +21,27 @@ pub struct ExtensionContent {
     pub payload: serde_json::Value,
 }
 
+impl ExtensionContent {
+    /// Constructs extension-owned payload data through its typed DTO.
+    pub fn from_typed<T>(name: ExtensionName, payload: &T) -> Result<Self, serde_json::Error>
+    where
+        T: Serialize,
+    {
+        Ok(Self {
+            name,
+            payload: serde_json::to_value(payload)?,
+        })
+    }
+
+    /// Decodes extension-owned payload data into its typed DTO.
+    pub fn decode_typed<T>(&self) -> Result<T, serde_json::Error>
+    where
+        T: for<'de> Deserialize<'de>,
+    {
+        T::deserialize(&self.payload)
+    }
+}
+
 /// Complete new part with a zero-based contiguous index.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
