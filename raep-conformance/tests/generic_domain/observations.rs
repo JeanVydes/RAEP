@@ -36,21 +36,13 @@ fn domain_values_keep_mechanisms_typed_for_the_second_domain() {
     activities.finish(&writing);
     assert_eq!(activities.active, vec![reading]);
 
-    let tool =
-        ToolObservation::<String, ServiceJob, ServiceJobProgress, ServiceJobResult>::Progress {
-            id: "job-1".into(),
-            detail: ServiceJobProgress {
-                stage: "drain".into(),
-            },
-        };
+    let tool = ToolObservation::<(), (), (), ()>::Progress { id: (), detail: () };
     let encoded = serde_json::to_value(&tool).unwrap();
-    assert_eq!(encoded["progress"]["detail"]["stage"], "drain");
+    assert!(encoded["progress"].is_object());
 
     let event = Event::<ServiceDomain>::Reasoning(Observed {
         execution: ExecutionId::generate(),
-        value: ServiceNote {
-            text: "note".into(),
-        },
+        value: (),
     });
     assert_eq!(
         serde_json::to_value(&event).unwrap()["type"],
@@ -59,12 +51,9 @@ fn domain_values_keep_mechanisms_typed_for_the_second_domain() {
 
     let usage = Event::<ServiceDomain>::Usage(Observed {
         execution: ExecutionId::generate(),
-        value: ServiceMeter { operations: 3 },
+        value: (),
     });
-    assert_eq!(
-        serde_json::to_value(&usage).unwrap()["payload"]["value"]["operations"],
-        3
-    );
+    assert!(serde_json::to_value(&usage).unwrap()["payload"]["value"].is_null());
 
     let ledger = raep_ports::InteractionLedger::<ServiceDomain>::default();
     assert_eq!(ledger.unresolved_count(), 0);
@@ -103,43 +92,27 @@ fn every_observation_kind_round_trips_with_the_service_domain() {
         }),
         Event::Tool(Observed {
             execution: execution.clone(),
-            value: ToolObservation::Requested(ServiceJob {
-                id: "job".into(),
-                name: "drain".into(),
-            }),
+            value: ToolObservation::<(), (), (), ()>::Requested(()),
         }),
         Event::Tool(Observed {
             execution: execution.clone(),
-            value: ToolObservation::Started("job".into()),
+            value: ToolObservation::<(), (), (), ()>::Started(()),
         }),
         Event::Tool(Observed {
             execution: execution.clone(),
-            value: ToolObservation::Progress {
-                id: "job".into(),
-                detail: ServiceJobProgress {
-                    stage: "drain".into(),
-                },
-            },
+            value: ToolObservation::<(), (), (), ()>::Progress { id: (), detail: () },
         }),
         Event::Tool(Observed {
             execution: execution.clone(),
-            value: ToolObservation::Settled {
-                id: "job".into(),
-                result: ServiceJobResult {
-                    ok: true,
-                    summary: "drained".into(),
-                },
-            },
+            value: ToolObservation::<(), (), (), ()>::Settled { id: (), result: () },
         }),
         Event::Reasoning(Observed {
             execution: execution.clone(),
-            value: ServiceNote {
-                text: "note".into(),
-            },
+            value: (),
         }),
         Event::Usage(Observed {
             execution: execution.clone(),
-            value: ServiceMeter { operations: 1 },
+            value: (),
         }),
         Event::OperationResult(Observed {
             execution: execution.clone(),

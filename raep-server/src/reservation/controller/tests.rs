@@ -37,8 +37,10 @@ impl Fixture {
             },
             Negotiate {
                 client: ClientId::generate(),
+                domain: ReferenceDomain::identity().unwrap(),
                 capabilities: vec![],
             },
+            ReferenceDomain::identity().unwrap(),
             &CapabilitySet::new(),
             &CapabilitySet::new(),
             1,

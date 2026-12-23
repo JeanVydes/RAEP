@@ -64,6 +64,7 @@ impl Peer {
                 },
                 Negotiate {
                     client: ClientId::generate(),
+                    domain: ReferenceDomain::identity().unwrap(),
                     capabilities: capabilities.advertised(),
                 },
                 now(),

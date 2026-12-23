@@ -10,6 +10,12 @@ mod e2e;
 mod http_peer;
 #[path = "generic_domain/identity.rs"]
 mod identity;
+#[path = "generic_domain/identity_version.rs"]
+mod identity_version;
+#[path = "generic_domain/interaction_atomicity.rs"]
+mod interaction_atomicity;
+#[path = "generic_domain/negotiation.rs"]
+mod negotiation;
 #[path = "generic_domain/observations.rs"]
 mod observations;
 #[path = "generic_domain/presentation.rs"]

@@ -225,6 +225,7 @@ impl<D: Domain> ObservationWorker<D> {
         };
         if let (Some(journal), Some(token)) = (&self.journal, self.fence(session).await?) {
             let entry = JournalEntry {
+                domain: D::identity().map_err(|_| ServerError::InvalidDurableBinding)?,
                 envelope: envelope.clone(),
                 operation: Some(pending.key.clone()),
                 cursor: Some(cursor.clone()),

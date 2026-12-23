@@ -8,8 +8,8 @@ use std::{
 
 use raep_ports::DurableSessionJournal;
 use raep_types::{
-    Attachment, AttachmentId, CapabilitySet, ConnectionId, Control, Domain, Envelope, FrameId,
-    Hello, HelloLimits, SessionId, StandardCapability,
+    Attachment, AttachmentId, CapabilitySet, ConnectionId, Control, Domain, DomainIdentity,
+    Envelope, FrameId, Hello, HelloLimits, SessionId, StandardCapability,
 };
 
 use crate::{
@@ -52,6 +52,7 @@ impl<D: Domain> Default for Directory<D> {
 /// owns protocol admission, session attachments and delivery.
 pub struct ProtocolServer<D: Domain> {
     config: ServerConfig,
+    domain: DomainIdentity,
     hello_limits: HelloLimits,
     pub(crate) runtime: Arc<RuntimeBinding<D>>,
     pub(crate) journal: Option<Arc<dyn DurableSessionJournal<D>>>,
@@ -77,6 +78,7 @@ impl<D: Domain> ProtocolServer<D> {
         runtime: RuntimeBinding<D>,
     ) -> Result<Self, ConfigError> {
         let (hello_limits, lease_millis, retention_millis) = config.validated_limits()?;
+        let domain = D::identity().map_err(|_| ConfigError::Unrepresentable)?;
         let bootstrap =
             raep_core::IdempotencyRegistry::retaining(config.admission.receipts_per_session.get())
                 .map_err(|_| ConfigError::Unrepresentable)?;
@@ -87,6 +89,7 @@ impl<D: Domain> ProtocolServer<D> {
         let observers = Arc::new(ProtocolTasks::new(config.admission.observation_tasks));
         Ok(Self {
             config,
+            domain,
             hello_limits,
             runtime: Arc::new(runtime),
             journal: None,
@@ -141,6 +144,7 @@ impl<D: Domain> ProtocolServer<D> {
             (),
             Control::Hello(Hello {
                 server_version: self.config.server_version.clone(),
+                domain: self.domain.clone(),
                 capabilities: effective.advertised(),
                 limits: self.hello_limits.clone(),
             }),

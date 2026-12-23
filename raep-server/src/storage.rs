@@ -75,6 +75,12 @@ impl<D: Domain> ProtocolServer<D> {
         lease: OwnershipLease,
         snapshot: JournalRecovery<D>,
     ) -> Result<(), ServerError> {
+        for pending in &snapshot.pending_executions {
+            pending.validate_domain()?;
+        }
+        for submission in &snapshot.pending_submissions {
+            submission.validate_domain()?;
+        }
         let mut delivery = SessionDelivery::new(
             session.id().clone(),
             snapshot.stream,

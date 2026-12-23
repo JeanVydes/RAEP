@@ -4,7 +4,7 @@ use raep_core::{Fingerprint, OperationKey};
 use raep_memory::MemoryJournal;
 use raep_ports::{
     DurableAdmission, DurableSessionJournal, DurableStorageError, JournalEntry, OperationIntent,
-    OperationReservation,
+    OperationReservation, PendingExecution, PendingSubmission,
 };
 use raep_server::idempotency::request_fingerprint;
 use std::collections::{BTreeSet, HashMap};
@@ -148,6 +148,7 @@ async fn generic_resource_survives_journal_recovery_and_requires_evidence() {
     // An observation without a reservation, operation or host checkpoint is
     // rejected instead of fabricating recovery evidence.
     let missing = JournalEntry::<ServiceDomain> {
+        domain: ServiceDomain::identity().unwrap(),
         envelope: Envelope::new(
             FrameId::generate(),
             1,
@@ -179,5 +180,93 @@ async fn generic_resource_survives_journal_recovery_and_requires_evidence() {
         journal.reserve_operation(&retry, token).await.unwrap(),
         DurableAdmission::Reclaimed
     );
+    journal.release(&lease).await.unwrap();
+}
+
+#[tokio::test]
+async fn persisted_state_from_another_domain_is_rejected_without_mutation() {
+    let journal = MemoryJournal::<ServiceDomain>::with_capacity(NonZeroUsize::MIN);
+    let session = SessionId::generate();
+    let lease = journal
+        .acquire(session.as_str(), "owner", 30_000)
+        .await
+        .unwrap();
+    let token = lease.fencing_token;
+    let wrong_domain = raep_reference::ReferenceDomain::identity().unwrap();
+    let entry = JournalEntry::<ServiceDomain> {
+        domain: wrong_domain.clone(),
+        envelope: Envelope::new(
+            FrameId::generate(),
+            1,
+            EventPosition {
+                session: session.clone(),
+                position: StreamPosition {
+                    stream: StreamId::generate(),
+                    sequence: Sequence::new(1).unwrap(),
+                },
+                request: None,
+            },
+            Event::<ServiceDomain>::Execution(ExecutionObservationPayload {
+                execution_id: ExecutionId::generate(),
+                observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Active),
+            }),
+        ),
+        operation: None,
+        cursor: None,
+    };
+    assert!(matches!(
+        entry.validate(),
+        Err(DurableStorageError::Integrity(_))
+    ));
+    assert!(matches!(
+        journal.append(entry, token).await,
+        Err(DurableStorageError::Integrity(_))
+    ));
+    let recovered = journal
+        .recover(session.as_str(), 4, 64 * 1024, 4, token)
+        .await
+        .unwrap();
+    assert_eq!(recovered.high_water, 0);
+    assert!(recovered.entries.is_empty());
+    assert!(recovered.pending_executions.is_empty());
+    assert!(recovered.pending_submissions.is_empty());
+
+    let mut pending = PendingSubmission::<ServiceDomain> {
+        domain: wrong_domain.clone(),
+        key: OperationKey::<ServiceResource>::new(
+            principal(),
+            service("diagnostics"),
+            InvocationId::generate(),
+        ),
+        fingerprint: Fingerprint::new([1; 32]),
+        negotiated: CapabilitySet::new(),
+        input: ServiceMessage {
+            id: "bad".into(),
+            fragments: vec![],
+        },
+    };
+    assert!(matches!(
+        pending.validate_domain(),
+        Err(DurableStorageError::Integrity(_))
+    ));
+    pending.domain = ServiceDomain::identity().unwrap();
+    assert!(pending.validate_domain().is_ok());
+    let pending_execution = PendingExecution::<ServiceDomain> {
+        domain: wrong_domain,
+        contract: None,
+        execution_id: ExecutionId::generate(),
+        key: OperationKey::<ServiceResource>::new(
+            principal(),
+            service("diagnostics"),
+            InvocationId::generate(),
+        ),
+        cursor: None,
+        last_lifecycle: None,
+        output_cursor: None,
+    };
+    assert!(matches!(
+        pending_execution.validate_domain(),
+        Err(DurableStorageError::Integrity(_))
+    ));
     journal.release(&lease).await.unwrap();
 }

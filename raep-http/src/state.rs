@@ -155,6 +155,10 @@ pub(crate) fn connection_error(err: &raep_server::ConnectionError) -> ProtocolEr
     match err {
         Capacity | OfferTooLarge => failure(Code::ResourceExhausted, "connection limit exceeded"),
         IdentityConflict => failure(Code::Conflict, "connection identity conflict"),
+        DomainMismatch => failure(
+            Code::CapabilityRequired,
+            "domain vocabulary is not compatible",
+        ),
         Expired | PrincipalMismatch | Revoked | Unknown => {
             failure(Code::Unauthorized, "invalid or expired connection")
         }

@@ -89,11 +89,19 @@ identifies the resulting connection and its operational set. Authentication
 is required before access to protected information. Do not treat the server's
 initial offer or the client's offer as agreed support.
 
-Domain vocabulary compatibility is not negotiated by RAEP 2.0. Hello,
-Negotiate and Welcome are domain-neutral, so a peer using another `Domain`
-can complete negotiation before a domain-specific payload fails to decode.
-Both peers MUST use the same `Domain` contract; `schemas.json` describes only
-the reference domain.
+Domain vocabulary identity is negotiated explicitly: Hello, Negotiate and
+Welcome carry `domain: {"name": <namespaced name>, "version": <exact opaque
+version>}`. The domain name is independent of the RAEP wire version and is
+stable across vocabulary versions; the domain decides compatibility between
+versions through its typed contract. A client MUST reject an incompatible
+server identity before sending a domain-dependent request, and a server MUST
+reject an incompatible client identity before Welcome or any admission.
+Reconnect negotiates again and repeats the check. A successful decode or a
+matching JSON Schema does not prove semantic compatibility. RAEP 2.0 does not
+provide legacy-domain fallback; both peers MUST use a compatible `Domain`
+contract. `schemas.json` describes only the reference domain. Persisted state
+carries its exact creating domain identity and MUST be rejected, not
+reinterpreted, when opened by another identity or vocabulary version.
 
 Start with installed mechanisms enabled by configuration. Intersect with the
 peer's recognized offers. Repeatedly remove each entry missing any required
@@ -241,18 +249,21 @@ server issues a connection ID.
 
 ```json
 {"header":{"version":"2.0","id":"h","timestamp":1700000000000,"metadata":null},
- "message":{"type":"control.hello","payload":{"server_version":"sample","capabilities":[],
+ "message":{"type":"control.hello","payload":{"server_version":"sample",
+ "domain":{"name":"raep.reference.agent","version":"1"},"capabilities":[],
  "limits":{"max_frame_bytes":65536,"replay_buffer_events":10}}}}
 ```
 
 ```json
 {"header":{"version":"2.0","id":"n","timestamp":1700000000001,"metadata":null},
- "message":{"type":"control.negotiate","payload":{"client":"c","capabilities":[]}}}
+ "message":{"type":"control.negotiate","payload":{"client":"c",
+ "domain":{"name":"raep.reference.agent","version":"1"},"capabilities":[]}}}
 ```
 
 ```json
 {"header":{"version":"2.0","id":"w","timestamp":1700000000002,"metadata":null},
- "message":{"type":"control.welcome","payload":{"connection":"k","capabilities":{"standard":[],"extensions":[]}}}}
+ "message":{"type":"control.welcome","payload":{"connection":"k",
+ "domain":{"name":"raep.reference.agent","version":"1"},"capabilities":{"standard":[],"extensions":[]}}}}
 ```
 
 The client already knows the domain creation target (shown here as the

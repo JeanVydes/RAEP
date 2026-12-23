@@ -2,7 +2,7 @@
 use super::{AdmittedOperation, ReservationOwner};
 use crate::{bounds::ReplyLimit, effects::EffectFailure, session::PersistenceBinding, ServerError};
 use raep_ports::PendingExecution;
-use raep_types::{Domain, InvocationOutcome, OperationContractId, Response};
+use raep_types::{Domain, DomainIdentity, InvocationOutcome, OperationContractId, Response};
 
 impl<D: Domain> AdmittedOperation<D> {
     pub(crate) async fn settle(
@@ -29,7 +29,8 @@ impl<D: Domain> AdmittedOperation<D> {
         if self.session.state().epoch != self.epoch {
             return Err(ServerError::LostOwnership);
         }
-        let mut pending = self.pending(contract, &outcome);
+        let domain = D::identity().map_err(|_| ServerError::Indeterminate)?;
+        let mut pending = self.pending(domain, contract, &outcome);
         if pending.as_ref().is_some_and(|next| {
             self.observer.is_none()
                 || self
@@ -148,6 +149,7 @@ impl<D: Domain> AdmittedOperation<D> {
 
     fn pending(
         &self,
+        domain: DomainIdentity,
         contract: Option<OperationContractId>,
         outcome: &Response<D>,
     ) -> Option<PendingExecution<D>> {
@@ -157,6 +159,7 @@ impl<D: Domain> AdmittedOperation<D> {
             _ => return None,
         };
         Some(PendingExecution {
+            domain,
             contract,
             execution_id: execution.clone(),
             key: self.receipt.key.clone(),

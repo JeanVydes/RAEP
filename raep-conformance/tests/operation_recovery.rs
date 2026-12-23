@@ -208,3 +208,29 @@ fn output_evidence_survives_process_restart() {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(directory).unwrap();
 }
+
+#[test]
+fn persisted_snapshot_from_another_domain_is_rejected_without_deleting_data() {
+    let directory = std::env::temp_dir().join(format!("raep-domain-{}", FrameId::generate()));
+    std::fs::create_dir(&directory).unwrap();
+    let path = directory.join("snapshot.json");
+    let matching = serde_json::json!({
+        "domain": {"name": "raep.reference.agent", "version": "1"},
+        "sessions": {},
+        "leases": {},
+        "next_fence": 0
+    });
+    std::fs::write(&path, serde_json::to_vec(&matching).unwrap()).unwrap();
+    support::DurableFixture::open(&path).unwrap();
+    let foreign = serde_json::json!({
+        "domain": {"name": "raep.test.service", "version": "1"},
+        "sessions": {},
+        "leases": {},
+        "next_fence": 0
+    });
+    std::fs::write(&path, serde_json::to_vec(&foreign).unwrap()).unwrap();
+    assert!(support::DurableFixture::open(&path).is_err());
+    assert!(path.exists());
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(directory).unwrap();
+}

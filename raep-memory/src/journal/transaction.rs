@@ -176,6 +176,8 @@ pub(super) fn settle<D: Domain>(
     let contract = record.contract.clone();
     if let Some(execution) = accepted {
         let mut pending = PendingExecution {
+            domain: D::identity()
+                .map_err(|_| DurableStorageError::Integrity("invalid domain identity".into()))?,
             execution_id: execution.clone(),
             key: key.clone(),
             contract,

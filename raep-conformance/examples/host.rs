@@ -173,6 +173,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity()?,
         capabilities: vec![],
     };
     // No credentials or leases expire in this volatile example. Real carriers

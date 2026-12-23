@@ -2,6 +2,20 @@
 use super::*;
 
 impl Domain for ServiceDomain {
+    fn identity() -> Result<DomainIdentity, IdentifierError> {
+        Ok(DomainIdentity::new(
+            ExtensionName::new("raep.test.service")?,
+            ContractVersion::new("1")?,
+        ))
+    }
+
+    fn compatible_with(peer: &DomainIdentity) -> bool {
+        let Ok(local) = Self::identity() else {
+            return false;
+        };
+        peer == &local
+    }
+
     type Agent = ServiceFront;
     type AgentId = String;
     type Resource = ServiceResource;
@@ -14,13 +28,13 @@ impl Domain for ServiceDomain {
     type Content = ServiceDocument;
     type ContentPart = ServiceFragment;
 
-    type ToolCallId = String;
-    type ToolCall = ServiceJob;
-    type ToolProgress = ServiceJobProgress;
-    type ToolResult = ServiceJobResult;
+    type ToolCallId = ();
+    type ToolCall = ();
+    type ToolProgress = ();
+    type ToolResult = ();
 
-    type Reasoning = ServiceNote;
-    type Usage = ServiceMeter;
+    type Reasoning = ();
+    type Usage = ();
     type Activity = ServiceActivity;
 
     type InteractionRequest = ServiceChallenge;

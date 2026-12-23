@@ -10,6 +10,17 @@ impl InteractionAccess<ServiceDomain> for ServiceHost {
         answer: ServiceDecision,
     ) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
+            if self.fail_requested() {
+                return Err(RuntimeError::Failed {
+                    message: "injected definitive failure".into(),
+                    retryable: false,
+                });
+            }
+            if self.uncertainty_requested() {
+                return Err(RuntimeError::OutcomeUnknown {
+                    message: "injected uncertain outcome".into(),
+                });
+            }
             let mut state = self.lock();
             let (execution, run) = state
                 .runs
@@ -36,6 +47,7 @@ impl InteractionAccess<ServiceDomain> for ServiceHost {
                     },
                 },
             ));
+            state.answers = state.answers.saturating_add(1);
             Ok(())
         })
     }

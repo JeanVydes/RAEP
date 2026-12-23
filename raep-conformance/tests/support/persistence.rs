@@ -16,7 +16,15 @@ impl DurableFixture {
     // cached value cannot hide a missing or malformed persisted field.
     pub(super) fn load(&self) -> Result<Snapshot, DurableStorageError> {
         match std::fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(backend),
+            Ok(bytes) => {
+                let snapshot: Snapshot = serde_json::from_slice(&bytes).map_err(backend)?;
+                if snapshot.domain != ReferenceDomain::identity().unwrap() {
+                    return Err(DurableStorageError::Integrity(
+                        "journal belongs to another domain".into(),
+                    ));
+                }
+                Ok(snapshot)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Snapshot::default()),
             Err(error) => Err(backend(error)),
         }

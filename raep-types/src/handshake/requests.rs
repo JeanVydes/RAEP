@@ -3,9 +3,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Submit a complete message for execution.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(bound(serialize = "", deserialize = ""))]
-#[schemars(bound = "D: Domain")]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(deny_unknown_fields)]
 pub struct SubmitRequest<D: Domain> {
     /// Logical binding, rechecked for authority on each use.
@@ -37,9 +37,9 @@ pub struct CancelRequest {
 }
 
 /// Input is validated by the exact registered contract.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(bound(serialize = "", deserialize = ""))]
-#[schemars(bound = "D: Domain")]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(deny_unknown_fields)]
 pub struct InvokeRequest<D: Domain> {
     /// Logical binding, rechecked for authority on each use.
@@ -71,9 +71,9 @@ pub struct InteractionResponse<A> {
 }
 
 /// Input addressed to an active execution.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(bound(serialize = "", deserialize = ""))]
-#[schemars(bound = "D: Domain")]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(deny_unknown_fields)]
 pub struct SteerRequest<D: Domain> {
     /// Logical binding, rechecked for authority on each use.
@@ -99,9 +99,9 @@ pub struct SteeringUpdate {
 }
 
 /// Ordered input fragment.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(bound(serialize = "", deserialize = ""))]
-#[schemars(bound = "D: Domain")]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(deny_unknown_fields)]
 pub struct StreamInputRequest<D: Domain> {
     /// Logical binding, rechecked for authority on each use.
@@ -117,9 +117,9 @@ pub struct StreamInputRequest<D: Domain> {
 }
 
 /// Transfer one bounded fragment.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(bound(serialize = "", deserialize = ""))]
-#[schemars(bound = "D: Domain")]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(deny_unknown_fields)]
 pub struct TransferRequest<D: Domain> {
     /// Logical binding, rechecked for authority on each use.
@@ -235,5 +235,35 @@ impl<D: Domain> PartialEq for TransferRequest<D> {
             && self.resource == other.resource
             && self.offset == other.offset
             && self.chunk == other.chunk
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for SubmitRequest<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for InvokeRequest<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for SteerRequest<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for StreamInputRequest<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for TransferRequest<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
     }
 }

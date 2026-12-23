@@ -53,6 +53,7 @@ async fn serve(app: axum::Router) -> (String, JoinSet<()>) {
 fn offer() -> Negotiate {
     Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![],
     }
 }

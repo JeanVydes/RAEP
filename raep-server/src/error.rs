@@ -93,6 +93,10 @@ impl ServerError {
                 Code::BackendFailure,
                 "the server could not complete the request",
             ),
+            Self::Connection(ConnectionError::DomainMismatch) => (
+                Code::CapabilityRequired,
+                "domain vocabulary is not compatible",
+            ),
             Self::Connection(_) => (Code::Unauthorized, "no valid negotiated connection"),
             Self::Forbidden | Self::NotAuthorizedAttachment => {
                 (Code::Forbidden, "the requested authority is not granted")

@@ -59,6 +59,7 @@ impl DerefMut for Connection {
 pub(crate) async fn connect(address: SocketAddr) -> Connection {
     let offer = Negotiate {
         client: ClientId::new("rust").unwrap(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: Vec::new(),
     };
     Client::connect(connect_carrier(address).await, offer, 8)

@@ -235,6 +235,7 @@ async fn client_tool_reply_must_match_once_and_late_cancel_cannot_reopen_work() 
     let (address, mut tasks) = serve(&host, ServerConfig::default()).await;
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![AdvertisedCapability::Known(StandardCapability::ClientTools)],
     };
     let mut client: Connection = Client::connect(connect_carrier(address).await, offer, 8)

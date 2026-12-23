@@ -2,13 +2,17 @@
 use super::DurableStorageError;
 use crate::ObservationCursor;
 use raep_core::OperationKey;
-use raep_types::{Domain, Envelope, Event, InvocationOutcome, Response, SessionId, StreamId};
+use raep_types::{
+    Domain, DomainIdentity, Envelope, Event, InvocationOutcome, Response, SessionId, StreamId,
+};
 
 /// One retained event. Index the position from the envelope, never from an independent counter.
-#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(bound(serialize = "", deserialize = ""))]
 #[serde(deny_unknown_fields)]
 pub struct JournalEntry<D: Domain> {
+    /// Exact domain vocabulary that created this entry.
+    pub domain: DomainIdentity,
     /// Complete event returned verbatim on replay.
     pub envelope: Envelope<Event<D>>,
     /// Stable invocation, not a retransmission identity.
@@ -32,6 +36,13 @@ impl<D: Domain> JournalEntry<D> {
     }
     /// A host checkpoint belongs to an execution observation, not a receipt.
     pub fn validate(&self) -> Result<(), DurableStorageError> {
+        let local = D::identity()
+            .map_err(|_| DurableStorageError::Integrity("invalid local domain identity".into()))?;
+        if self.domain != local {
+            return Err(DurableStorageError::Integrity(
+                "journal entry belongs to another domain".into(),
+            ));
+        }
         if matches!(&self.envelope.message, raep_types::Event::Withheld(_)) {
             return Err(DurableStorageError::Integrity(
                 "delivery projection cannot be journaled".into(),
@@ -85,9 +96,16 @@ impl<D: Domain> JournalEntry<D> {
 impl<D: Domain> Clone for JournalEntry<D> {
     fn clone(&self) -> Self {
         Self {
+            domain: self.domain.clone(),
             envelope: self.envelope.clone(),
             operation: self.operation.clone(),
             cursor: self.cursor.clone(),
         }
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for JournalEntry<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("JournalEntry")
     }
 }

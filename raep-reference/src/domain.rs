@@ -5,7 +5,10 @@ use crate::{
     Message, MessageEvent, MessageId, Reasoning, ToolCall, ToolCallId, ToolProgress, ToolResult,
     UsageObservation,
 };
-use raep_types::{CapabilitySet, Domain, InteractionRoute, ResourceRef, StandardCapability};
+use raep_types::{
+    CapabilitySet, ContractVersion, Domain, DomainIdentity, ExtensionName, IdentifierError,
+    InteractionRoute, ResourceRef, StandardCapability,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -70,6 +73,20 @@ fn content_references(content: &Content) -> Vec<ResourceRef<ReferenceResource>> 
 }
 
 impl Domain for ReferenceDomain {
+    fn identity() -> Result<DomainIdentity, IdentifierError> {
+        Ok(DomainIdentity::new(
+            ExtensionName::new("raep.reference.agent")?,
+            ContractVersion::new("1")?,
+        ))
+    }
+
+    fn compatible_with(peer: &DomainIdentity) -> bool {
+        let Ok(local) = Self::identity() else {
+            return false;
+        };
+        peer == &local
+    }
+
     type Agent = Agent;
     type AgentId = AgentId;
     type Resource = ReferenceResource;

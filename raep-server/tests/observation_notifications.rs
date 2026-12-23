@@ -179,6 +179,7 @@ impl Fixture {
         };
         let offer = Negotiate {
             client: ClientId::generate(),
+            domain: ReferenceDomain::identity().unwrap(),
             capabilities: vec![],
         };
         let (connection, _) = server.negotiate(auth, offer, 0).unwrap();

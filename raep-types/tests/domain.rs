@@ -37,6 +37,20 @@ impl InteractionChallenge for Challenge {
 }
 
 impl Domain for BareDomain {
+    fn identity() -> Result<DomainIdentity, IdentifierError> {
+        Ok(DomainIdentity::new(
+            ExtensionName::new("raep.test.bare")?,
+            ContractVersion::new("1")?,
+        ))
+    }
+
+    fn compatible_with(peer: &DomainIdentity) -> bool {
+        let Ok(local) = Self::identity() else {
+            return false;
+        };
+        peer.name == local.name && (peer.version == local.version || peer.version.as_str() == "0")
+    }
+
     type Agent = String;
     type AgentId = String;
     type Resource = String;
@@ -130,4 +144,22 @@ fn a_domain_marker_needs_no_clone_debug_partial_eq_eq_or_default() {
     assert!(validated.operations().is_empty());
     assert_eq!(BareDomain::agent_id(&"agent".into()), "agent");
     assert!(Challenge.accepts(&"yes".into()));
+}
+
+#[test]
+fn domain_identity_models_explicit_version_compatibility() {
+    let current = BareDomain::identity().unwrap();
+    let previous = DomainIdentity::new(
+        ExtensionName::new("raep.test.bare").unwrap(),
+        ContractVersion::new("0").unwrap(),
+    );
+    let future = DomainIdentity::new(
+        ExtensionName::new("raep.test.bare").unwrap(),
+        ContractVersion::new("2").unwrap(),
+    );
+    assert_eq!(current.name.as_str(), "raep.test.bare");
+    assert_eq!(current.version.as_str(), "1");
+    assert!(BareDomain::compatible_with(&current));
+    assert!(BareDomain::compatible_with(&previous));
+    assert!(!BareDomain::compatible_with(&future));
 }

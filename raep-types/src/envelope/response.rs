@@ -4,9 +4,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Response messages for one domain.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(bound(serialize = "", deserialize = ""))]
-#[schemars(bound = "D: Domain")]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(tag = "type", content = "payload", deny_unknown_fields)]
 pub enum Response<D: Domain> {
     /// Return visible public descriptors.
@@ -116,5 +116,11 @@ impl<D: Domain> PartialEq for Response<D> {
             (Self::Rejected(a), Self::Rejected(b)) => a == b,
             _ => false,
         }
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for Response<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
     }
 }

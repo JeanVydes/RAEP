@@ -50,6 +50,20 @@ impl PresentationVocabulary for Panel {
 }
 
 impl Domain for ServiceDomain {
+    fn identity() -> Result<DomainIdentity, IdentifierError> {
+        Ok(DomainIdentity::new(
+            ExtensionName::new("external.service")?,
+            ContractVersion::new("1")?,
+        ))
+    }
+
+    fn compatible_with(peer: &DomainIdentity) -> bool {
+        let Ok(local) = Self::identity() else {
+            return false;
+        };
+        peer == &local
+    }
+
     type Agent = String;
     type AgentId = String;
     type Resource = ServiceResource;

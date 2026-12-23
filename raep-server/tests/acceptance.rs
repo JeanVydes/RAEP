@@ -49,6 +49,7 @@ impl Fixture {
                 auth,
                 Negotiate {
                     client: ClientId::generate(),
+                    domain: ReferenceDomain::identity().unwrap(),
                     capabilities: vec![],
                 },
                 0,

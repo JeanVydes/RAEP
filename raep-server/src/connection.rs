@@ -1,6 +1,8 @@
 //! Server-owned authenticated negotiation, shared by every transport.
 use raep_ports::Authentication;
-use raep_types::{CapabilitySet, ClientId, ConnectionId, Negotiate, Principal, Welcome};
+use raep_types::{
+    CapabilitySet, ClientId, ConnectionId, DomainIdentity, Negotiate, Principal, Welcome,
+};
 use std::{
     collections::{btree_map::Entry, BTreeMap},
     num::NonZeroUsize,
@@ -45,12 +47,16 @@ pub enum ConnectionError {
     /// Server-generated connection identity already exists.
     #[error("connection identity conflict")]
     IdentityConflict,
+    /// The client declared an incompatible domain vocabulary identity.
+    #[error("domain vocabulary is not compatible")]
+    DomainMismatch,
 }
 
 impl ConnectionContext {
     pub(crate) fn establish(
         identity: Authentication,
         offer: Negotiate,
+        domain: DomainIdentity,
         installed: &CapabilitySet,
         allowed: &CapabilitySet,
         max_offer_items: usize,
@@ -64,6 +70,7 @@ impl ConnectionContext {
         let negotiated = installed.negotiate(allowed, &offer.capabilities);
         let welcome = Welcome {
             connection: id.clone(),
+            domain,
             capabilities: negotiated.clone(),
         };
         Ok((

@@ -42,9 +42,9 @@ pub(super) fn bind<D: Domain>(
     session: &Session<D>,
     receipt: &OperationReceipt<D>,
     intent: &OperationIntent<D>,
-) -> Option<Box<CapabilitySet>> {
+) -> Result<Option<Box<CapabilitySet>>, super::ServerError> {
     let OperationIntent::Submission { input, negotiated } = intent else {
-        return None;
+        return Ok(None);
     };
     let mut state = session.state();
     if let Some(existing) = state
@@ -52,15 +52,16 @@ pub(super) fn bind<D: Domain>(
         .iter()
         .find(|pending| pending.key == receipt.key)
     {
-        return Some(Box::new(existing.negotiated.clone()));
+        return Ok(Some(Box::new(existing.negotiated.clone())));
     }
     state.submissions.push(PendingSubmission {
+        domain: D::identity().map_err(|_| super::ServerError::InvalidDurableBinding)?,
         key: receipt.key.clone(),
         fingerprint: receipt.fingerprint.clone(),
         input: input.as_ref().clone(),
         negotiated: negotiated.clone(),
     });
-    Some(Box::new(negotiated.clone()))
+    Ok(Some(Box::new(negotiated.clone())))
 }
 
 impl<D: Domain> AdmittedOperation<D> {

@@ -120,13 +120,19 @@ fn digest<D: Domain>(
     if invocation != key.invocation() {
         return Err(FingerprintError::InvalidBinding);
     }
+    let domain = D::identity().map_err(|_| FingerprintError::Unrepresentable)?;
     let mut writer = BoundedDigest {
         digest: Sha256::new(),
         remaining: MAX_FINGERPRINT_INPUT_BYTES,
     };
-    let mut payload =
-        serde_json::to_value((WireVersion::V2, request.frame_kind(), key.resource(), args))
-            .map_err(|_| FingerprintError::Unrepresentable)?;
+    let mut payload = serde_json::to_value((
+        WireVersion::V2,
+        domain,
+        request.frame_kind(),
+        key.resource(),
+        args,
+    ))
+    .map_err(|_| FingerprintError::Unrepresentable)?;
     payload.sort_all_objects();
     serde_json::to_writer(&mut writer, &payload).map_err(|e| {
         if e.is_io() {

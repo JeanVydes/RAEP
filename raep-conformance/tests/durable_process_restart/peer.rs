@@ -72,6 +72,7 @@ async fn negotiate(address: SocketAddr, stage: Stage) -> Socket {
             (),
             Control::Negotiate(Negotiate {
                 client: ClientId::generate(),
+                domain: ReferenceDomain::identity().unwrap(),
                 capabilities: offered.advertised(),
             }),
         )

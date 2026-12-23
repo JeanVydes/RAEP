@@ -200,6 +200,7 @@ async fn lost_http_welcome_without_credential_expiry_is_reclaimed_on_negotiation
     let app = router(state.clone());
     let offer = || Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![],
     };
     let negotiation = Frame::Control(Envelope::new(

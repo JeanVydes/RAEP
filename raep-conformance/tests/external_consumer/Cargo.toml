@@ -8,4 +8,15 @@ publish = false
 
 [dependencies]
 raep-client = { path = "../../../raep-client" }
+raep-net = { path = "../../../raep-net" }
 service-domain = { path = "service-domain" }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "1.2.3"
+raep-http = { path = "../../../raep-http" }
+raep-ports = { path = "../../../raep-ports" }
+raep-server = { path = "../../../raep-server" }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "sync"] }

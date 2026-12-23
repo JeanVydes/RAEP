@@ -3,6 +3,7 @@ use super::View;
 use crate::{Domain, PresentationVocabulary};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::io::{self, Write};
 
 /// Bounds applied at the protocol presentation boundary.
 ///
@@ -101,11 +102,9 @@ impl<D: Domain> View<D> {
             fallback.validate(limits)?;
         }
         validate_metadata(&self.metadata, limits)?;
-        let bytes = serde_json::to_vec(self).map_err(|error| PresentationError::Invalid {
-            reason: error.to_string(),
-        })?;
-        if bytes.len() > limits.max_bytes {
-            return Err(PresentationError::TooLarge { bytes: bytes.len() });
+        let mut writer = LimitWriter::new(Some(limits.max_bytes), None);
+        if let Err(error) = serde_json::to_writer(&mut writer, self) {
+            return Err(writer.error(error));
         }
         Ok(())
     }
@@ -123,12 +122,72 @@ fn validate_metadata(
     check_len(metadata.len(), limits)?;
     for (key, value) in metadata {
         validate_str(key, limits)?;
-        let text = serde_json::to_string(value).map_err(|error| PresentationError::Invalid {
-            reason: error.to_string(),
-        })?;
-        validate_str(&text, limits)?;
+        let mut writer = LimitWriter::new(Some(limits.max_bytes), Some(limits.max_string_chars));
+        if let Err(error) = serde_json::to_writer(&mut writer, value) {
+            return Err(writer.error(error));
+        }
     }
     Ok(())
+}
+
+/// Counting writer that aborts as soon as a byte or character bound is crossed,
+/// without buffering the complete serialized document.
+struct LimitWriter {
+    bytes: usize,
+    chars: usize,
+    max_bytes: Option<usize>,
+    max_chars: Option<usize>,
+    failure: Option<PresentationError>,
+}
+
+impl LimitWriter {
+    fn new(max_bytes: Option<usize>, max_chars: Option<usize>) -> Self {
+        Self {
+            bytes: 0,
+            chars: 0,
+            max_bytes,
+            max_chars,
+            failure: None,
+        }
+    }
+
+    fn error(&mut self, fallback: serde_json::Error) -> PresentationError {
+        self.failure
+            .take()
+            .unwrap_or_else(|| PresentationError::Invalid {
+                reason: fallback.to_string(),
+            })
+    }
+}
+
+impl Write for LimitWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let next_bytes = self.bytes.checked_add(buffer.len()).ok_or_else(|| {
+            self.failure = Some(PresentationError::TooLarge { bytes: usize::MAX });
+            io::Error::other("presentation byte limit")
+        })?;
+        let added_chars = buffer.iter().filter(|byte| (**byte & 0xc0) != 0x80).count();
+        let next_chars = self.chars.checked_add(added_chars);
+        if self.max_bytes.is_some_and(|max| next_bytes > max) {
+            self.failure = Some(PresentationError::TooLarge { bytes: next_bytes });
+            return Err(io::Error::other("presentation byte limit"));
+        }
+        let Some(next_chars) = next_chars else {
+            self.failure = Some(PresentationError::StringTooLong);
+            return Err(io::Error::other("presentation character limit"));
+        };
+        if self.max_chars.is_some_and(|max| next_chars > max) {
+            self.failure = Some(PresentationError::StringTooLong);
+            return Err(io::Error::other("presentation character limit"));
+        }
+        self.bytes = next_bytes;
+        self.chars = next_chars;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn validate_str(value: &str, limits: &PresentationLimits) -> Result<(), PresentationError> {

@@ -12,6 +12,7 @@ impl Session {
                     return Err(DurableStorageError::RecoveryLimit { max });
                 }
                 submissions.push(PendingSubmission::<ReferenceDomain> {
+                    domain: ReferenceDomain::identity().unwrap(),
                     key: op.key.clone(),
                     fingerprint: op.fingerprint.clone(),
                     input: input.clone(),

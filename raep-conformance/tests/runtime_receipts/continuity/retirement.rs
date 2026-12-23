@@ -100,6 +100,7 @@ async fn scoped_create_keeps_original_waiter_pinned_after_the_worker_settles() {
             },
             Negotiate {
                 client: ClientId::generate(),
+                domain: ReferenceDomain::identity().unwrap(),
                 capabilities: caps.advertised(),
             },
             now(),

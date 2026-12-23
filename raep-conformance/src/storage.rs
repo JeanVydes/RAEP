@@ -75,6 +75,8 @@ impl Suite<'_> {
             request: Some(FrameId::generate()),
         };
         Ok(JournalEntry {
+            domain: ReferenceDomain::identity()
+                .map_err(|_| failure("domain identity", "invalid reference domain identity"))?,
             envelope: Envelope::new(FrameId::generate(), 1, metadata, message),
             operation: None,
             cursor: None,

@@ -11,6 +11,8 @@ pub use requests::*;
 pub struct Hello {
     /// Implementation version, not a wire version.
     pub server_version: String,
+    /// Domain vocabulary identity and exact version, independent of the wire version.
+    pub domain: DomainIdentity,
     /// Offered mechanisms, not authority grants.
     pub capabilities: Vec<AdvertisedCapability>,
     /// Effective server resource bounds.
@@ -33,6 +35,8 @@ pub struct HelloLimits {
 pub struct Negotiate {
     /// Client-supplied correlation identity, not proof of access.
     pub client: ClientId,
+    /// Domain vocabulary identity and exact version declared by the client.
+    pub domain: DomainIdentity,
     /// Offered mechanisms, not authority grants.
     pub capabilities: Vec<AdvertisedCapability>,
 }
@@ -43,6 +47,8 @@ pub struct Negotiate {
 pub struct Welcome {
     /// Server-issued negotiated context, shared across requests on HTTP.
     pub connection: ConnectionId,
+    /// Effective domain vocabulary identity agreed for this connection.
+    pub domain: DomainIdentity,
     /// Final support intersection for this connection.
     pub capabilities: CapabilitySet,
 }
@@ -88,9 +94,9 @@ pub struct DeliveryInterrupted {
 pub struct DiscoverRequest {}
 
 /// Authorized discovery projection.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(bound(serialize = "", deserialize = ""))]
-#[schemars(bound = "D: Domain")]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(deny_unknown_fields)]
 pub struct DiscoveryResult<D: Domain> {
     /// Public domain agent descriptors visible to this principal.
@@ -114,9 +120,9 @@ pub struct AgentDescriptor<A, R> {
 }
 
 /// Create or open a session with a new attachment.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(bound(serialize = "", deserialize = ""))]
-#[schemars(bound = "D: Domain")]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(deny_unknown_fields)]
 pub struct AttachRequest<D: Domain> {
     /// Replay strictly after this position, or from origin if absent.
@@ -166,9 +172,9 @@ pub struct CloseRequest {
 }
 
 /// Resolve a public reference.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(bound(serialize = "", deserialize = ""))]
-#[schemars(bound = "D: Domain")]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(deny_unknown_fields)]
 pub struct ResourceRequest<D: Domain> {
     /// Logical binding, rechecked for authority on each use.
@@ -178,9 +184,9 @@ pub struct ResourceRequest<D: Domain> {
 }
 
 /// Authorized public resource projection.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(bound(serialize = "", deserialize = ""))]
-#[schemars(bound = "D: Domain")]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(deny_unknown_fields)]
 pub struct ResourceResult<D: Domain> {
     /// Target to authorize independently of the calling session.
@@ -251,5 +257,29 @@ impl<D: Domain> PartialEq for ResourceRequest<D> {
 impl<D: Domain> PartialEq for ResourceResult<D> {
     fn eq(&self, other: &Self) -> bool {
         self.resource == other.resource && self.content == other.content
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for DiscoveryResult<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for AttachRequest<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for ResourceRequest<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for ResourceResult<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
     }
 }

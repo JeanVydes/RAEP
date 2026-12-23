@@ -4,9 +4,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Event messages for one domain.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(bound(serialize = "", deserialize = ""))]
-#[schemars(bound = "D: Domain")]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(tag = "type", content = "payload", deny_unknown_fields)]
 pub enum Event<D: Domain> {
     /// Advance delivery at an undisclosed event without revealing its body or request.
@@ -127,5 +127,11 @@ impl<D: Domain> PartialEq for Event<D> {
             (Self::Extension(a), Self::Extension(b)) => a == b,
             _ => false,
         }
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for Event<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
     }
 }

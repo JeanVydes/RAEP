@@ -49,6 +49,9 @@ impl<D: Domain> ProtocolServer<D> {
         now_millis: i64,
         claim_before: Option<i64>,
     ) -> Result<(ConnectionContext, Welcome), ConnectionError> {
+        if offer.domain.name != self.domain.name || !D::compatible_with(&offer.domain) {
+            return Err(ConnectionError::DomainMismatch);
+        }
         let installed = self.installed();
         let allowed = self
             .config
@@ -58,6 +61,7 @@ impl<D: Domain> ProtocolServer<D> {
         let (context, welcome) = ConnectionContext::establish(
             authentication,
             offer,
+            self.domain.clone(),
             &installed,
             allowed,
             self.config.connection.offer_items.get(),

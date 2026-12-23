@@ -185,7 +185,7 @@ impl<D: Domain> ProtocolServer<D> {
                     Ok(AdmissionResult::Execute(Box::new(AdmittedOperation {
                         submission_path,
                         observer,
-                        submission: submission::bind(&session, &receipt, &reservation.intent),
+                        submission: submission::bind(&session, &receipt, &reservation.intent)?,
                         receipt,
                         session: session.clone(),
                         interaction,
@@ -255,7 +255,7 @@ impl<D: Domain> ProtocolServer<D> {
                 begin(&session, starts_execution, close);
                 Ok(AdmissionResult::Execute(Box::new(AdmittedOperation {
                     observer,
-                    submission: submission::bind(&session, &receipt, &intent),
+                    submission: submission::bind(&session, &receipt, &intent)?,
                     receipt,
                     session: session.clone(),
                     submission_path: SubmissionPath::Dispatch,

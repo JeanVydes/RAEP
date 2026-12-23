@@ -96,6 +96,7 @@ fn negotiation() -> Frame {
         (),
         Control::Negotiate(Negotiate {
             client: ClientId::generate(),
+            domain: ReferenceDomain::identity().unwrap(),
             capabilities: vec![],
         }),
     )

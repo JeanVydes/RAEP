@@ -223,6 +223,7 @@ pub async fn post(
 pub async fn negotiate(app: &Router) -> ConnectionId {
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: Vec::new(),
     };
     let frame = Frame::Control(Envelope::new(

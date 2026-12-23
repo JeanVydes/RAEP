@@ -19,6 +19,10 @@ use tokio::sync::Notify;
 mod host;
 use host::Host;
 
+#[path = "observation_progress/gate.rs"]
+mod gate;
+use gate::Gate;
+
 #[derive(Default)]
 struct SlowRead(AtomicUsize);
 
@@ -108,6 +112,7 @@ async fn deliver(journal: Option<Arc<MemoryJournal<ReferenceDomain>>>) {
     };
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![],
     };
     let (connection, _) = server.negotiate(auth, offer, 0).unwrap();
@@ -173,31 +178,6 @@ fn slow_observation_survives_fence_renewals_without_restarting() {
     )));
 }
 
-#[derive(Default)]
-struct Gate(Notify);
-
-impl ExecutionObservationPort<ReferenceDomain> for Gate {
-    fn next<'a>(
-        &'a self,
-        id: &'a ExecutionId,
-        after: Option<&'a ObservationCursor>,
-    ) -> RuntimeFuture<'a, Option<(ObservationCursor, Event)>> {
-        Box::pin(async move {
-            assert!(after.is_none());
-            self.0.notified().await;
-            Ok(Some((
-                ObservationCursor::new("done".into())?,
-                Event::Execution(ExecutionObservationPayload {
-                    execution_id: id.clone(),
-                    observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {
-                        outcome: ExecutionOutcome::Completed { stop_reason: None },
-                    }),
-                }),
-            )))
-        })
-    }
-}
-
 #[test]
 fn one_observer_globally_gates_new_effects_not_replay_and_releases_after_terminal() {
     tokio::runtime::Builder::new_current_thread()
@@ -231,6 +211,7 @@ async fn check_capacity(durable: bool) {
     };
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![],
     };
     let (connection, _) = server.negotiate(auth, offer, 0).unwrap();

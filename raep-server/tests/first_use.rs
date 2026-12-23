@@ -43,6 +43,7 @@ fn auth(subject: &str, expires_at_millis: Option<i64>) -> Authentication {
 fn offer() -> Negotiate {
     Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![],
     }
 }

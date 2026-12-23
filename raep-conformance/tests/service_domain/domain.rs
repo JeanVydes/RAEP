@@ -86,45 +86,6 @@ pub struct ServiceProgress {
     pub percent: u8,
 }
 
-/// Domain-defined tool call: a maintenance job.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ServiceJob {
-    /// Job identity.
-    pub id: String,
-    /// Job name.
-    pub name: String,
-}
-
-/// Domain-defined tool progress detail.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ServiceJobProgress {
-    /// Current stage.
-    pub stage: String,
-}
-
-/// Domain-defined tool result.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ServiceJobResult {
-    /// Whether the job succeeded.
-    pub ok: bool,
-    /// Bounded diagnostic summary.
-    pub summary: String,
-}
-
-/// Domain reasoning/note value.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ServiceNote {
-    /// Note text.
-    pub text: String,
-}
-
-/// Domain usage value, measured in operations rather than tokens.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ServiceMeter {
-    /// Operations performed.
-    pub operations: u64,
-}
-
 /// Domain-defined activity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ServiceActivity {

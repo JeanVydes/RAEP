@@ -26,7 +26,7 @@ enum Phase<R> {
     Consumed,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 #[serde(bound(serialize = "", deserialize = ""))]
 #[serde(deny_unknown_fields)]
 struct Challenge<D: Domain> {
@@ -39,7 +39,7 @@ struct Challenge<D: Domain> {
 /// Persist one per session independently of retained replay. Apply each
 /// operation in the same transaction as the corresponding journal change.
 /// Never replay historical opens into an existing ledger.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 #[serde(bound(serialize = "", deserialize = ""))]
 pub struct InteractionLedger<D: Domain>(BTreeMap<InteractionId, Challenge<D>>);
@@ -171,5 +171,17 @@ impl<D: Domain> Default for InteractionLedger<D> {
 impl<D: Domain> Clone for InteractionLedger<D> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for Challenge<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Challenge")
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for InteractionLedger<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("InteractionLedger")
     }
 }

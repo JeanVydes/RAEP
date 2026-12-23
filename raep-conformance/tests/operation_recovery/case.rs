@@ -57,6 +57,7 @@ impl Case {
             request: None,
         };
         JournalEntry::<ReferenceDomain> {
+            domain: ReferenceDomain::identity().unwrap(),
             envelope: Envelope::new(FrameId::generate(), 1, metadata, event),
             operation: Some(self.reservation.key.clone()),
             cursor: Some(ObservationCursor::new(format!("checkpoint-{n}")).unwrap()),

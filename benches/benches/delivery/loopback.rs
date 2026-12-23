@@ -51,6 +51,7 @@ async fn connect(address: SocketAddr) -> Peer {
     );
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: measured(ReferenceDomain::identity()),
         capabilities: vec![],
     };
     measured(Client::connect(WebSocketCarrier(socket), offer, 32).await)

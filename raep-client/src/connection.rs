@@ -1,6 +1,10 @@
 //! Executor-independent, single-reader connection and checked negotiation.
 use crate::*;
 use raep_types::*;
+
+mod negotiation;
+pub(crate) use negotiation::negotiate;
+pub use negotiation::{ConnectError, Handshake};
 use std::{collections::BTreeMap, future::Future};
 
 /// An exclusive bidirectional connection. Implementations bound frame bytes,
@@ -31,76 +35,6 @@ pub trait Carrier<D: Domain> {
 /// This is a behavioral promise, not a Rust memory-safety requirement.
 /// It makes no guarantee about cancelled writes, negotiation or shutdown.
 pub trait CancelSafeRead<D: Domain>: Carrier<D> {}
-
-/// Both offers are checked against the server's effective result.
-#[derive(Clone, Debug)]
-pub struct Handshake {
-    /// Operational information and actual server limits.
-    pub hello: Hello,
-    /// Negotiated connection identity and options; not authorization.
-    pub welcome: Welcome,
-}
-
-/// Establishment failure. No application request has been sent.
-#[derive(Debug, thiserror::Error)]
-pub enum ConnectError<E: std::error::Error> {
-    /// Connecting or negotiating failed in the carrier.
-    #[error("carrier failed: {0}")]
-    Carrier(E),
-    /// Peer skipped mandatory negotiation.
-    #[error("missing or inconsistent hello/welcome")]
-    Negotiation,
-    /// Local limits are invalid.
-    #[error(transparent)]
-    Client(#[from] ClientError),
-}
-
-pub(crate) async fn negotiate<D: Domain, C: Carrier<D>>(
-    carrier: &mut C,
-    offer: &Negotiate,
-) -> Result<Handshake, ConnectError<C::Error>> {
-    let Some(Frame::Control(Envelope {
-        message: Control::Hello(hello),
-        ..
-    })) = carrier.recv().await.map_err(ConnectError::Carrier)?
-    else {
-        return Err(ConnectError::Negotiation);
-    };
-    if hello.limits.max_frame_bytes == 0 {
-        return Err(ConnectError::Negotiation);
-    }
-    let control = Envelope::new(
-        FrameId::generate(),
-        timestamp()?,
-        (),
-        Control::Negotiate(offer.clone()),
-    );
-    carrier
-        .send(control.into())
-        .await
-        .map_err(ConnectError::Carrier)?;
-    let Some(Frame::Control(Envelope {
-        message: Control::Welcome(welcome),
-        ..
-    })) = carrier.recv().await.map_err(ConnectError::Carrier)?
-    else {
-        return Err(ConnectError::Negotiation);
-    };
-    let selected = &welcome.capabilities;
-    if selected.negotiate(selected, &hello.capabilities) != *selected
-        || selected.negotiate(selected, &offer.capabilities) != *selected
-    {
-        return Err(ConnectError::Negotiation);
-    }
-    Ok(Handshake { hello, welcome })
-}
-
-fn timestamp() -> Result<i64, ClientError> {
-    let elapsed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| ClientError::Protocol)?;
-    i64::try_from(elapsed.as_millis()).map_err(|_| ClientError::Protocol)
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum State {

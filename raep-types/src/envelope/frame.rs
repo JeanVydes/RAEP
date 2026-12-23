@@ -1,5 +1,5 @@
 use super::{Control, Envelope, Event, Request, Response, WireMessage};
-use crate::{Domain, FrameId, StandardFrameKind};
+use crate::{Domain, DomainSchema, FrameId, StandardFrameKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -18,9 +18,9 @@ pub enum Direction {
 }
 
 /// Transport boundary. Disjoint message names make the family unambiguous.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(bound(serialize = "", deserialize = ""))]
-#[schemars(bound = "D: Domain")]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(untagged)]
 pub enum Frame<D: Domain> {
     /// Request direction.
@@ -95,5 +95,11 @@ impl<D: Domain> PartialEq for Frame<D> {
             (Self::Control(a), Self::Control(b)) => a == b,
             _ => false,
         }
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for Frame<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
     }
 }

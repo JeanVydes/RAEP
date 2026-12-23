@@ -8,35 +8,66 @@
 //! presentation. None of these associated types has a default vocabulary.
 
 use crate::{
-    CapabilitySet, OperationContractId, PresentationError, PresentationLimits, ResourceRef,
+    CapabilitySet, ContractVersion, ExtensionName, IdentifierError, OperationContractId,
+    PresentationError, PresentationLimits, ResourceRef,
 };
 use schemars::JsonSchema;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::fmt::Debug;
 use std::hash::Hash;
+
+mod schema;
+pub use schema::DomainSchema;
+
+pub(crate) fn debug_serialized<T: Serialize + ?Sized>(
+    value: &T,
+    formatter: &mut std::fmt::Formatter<'_>,
+) -> std::fmt::Result {
+    match serde_json::to_string(value) {
+        Ok(text) => formatter.write_str(&text),
+        Err(_) => formatter.write_str("<unprintable>"),
+    }
+}
 
 /// A domain value carried on the wire.
 ///
-/// The bounds are limited to what the protocol actually needs: cloning and
-/// equality for in-process protocol state, serialization for the wire and
-/// the async worker boundary. No default, ordering, hashing or numeric
-/// interpretation is imposed on a domain value.
+/// The bounds are limited to what communication and protocol state need:
+/// cloning and equality for in-process delivery/replay, serialization for the
+/// wire and durable journal, and thread-safety for async workers and shared
+/// server state. Debug and schema generation are not required to communicate.
+/// No default, ordering, hashing or numeric interpretation is imposed on a
+/// domain value.
 pub trait DomainValue:
-    Clone + Debug + PartialEq + Serialize + DeserializeOwned + JsonSchema + Send + Sync + 'static
+    Clone + PartialEq + Serialize + DeserializeOwned + Send + Sync + 'static
 {
 }
 
 impl<T> DomainValue for T where
-    T: Clone
-        + Debug
-        + PartialEq
-        + Serialize
-        + DeserializeOwned
-        + JsonSchema
-        + Send
-        + Sync
-        + 'static
+    T: Clone + PartialEq + Serialize + DeserializeOwned + Send + Sync + 'static
 {
+}
+
+/// Stable identity and exact version of a domain vocabulary.
+///
+/// `name` identifies the semantic domain independently of the RAEP wire
+/// version. `version` is an opaque exact vocabulary version, never compared
+/// as an ordered or “latest” string. Compatibility between versions is an
+/// explicit domain decision, not a JSON Schema hash.
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, Ord, PartialOrd, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct DomainIdentity {
+    /// Namespaced domain name, independent of the RAEP wire version.
+    pub name: ExtensionName,
+    /// Exact vocabulary version.
+    pub version: ContractVersion,
+}
+
+impl DomainIdentity {
+    /// Binds one domain name to one exact vocabulary version.
+    pub fn new(name: ExtensionName, version: ContractVersion) -> Self {
+        Self { name, version }
+    }
 }
 
 /// A domain-defined interaction challenge.
@@ -80,6 +111,10 @@ pub trait PresentationVocabulary: DomainValue {
 
     /// Validates the domain vocabulary against the caller's limits.
     ///
+    /// The implementation owns all component-specific depth, node, string,
+    /// item and semantic checks. Returning `Ok(())` asserts that this value
+    /// satisfies its vocabulary limits.
+    ///
     /// # Errors
     /// Returns the first domain or structural bound violated.
     fn validate(&self, limits: &PresentationLimits) -> Result<(), PresentationError>;
@@ -87,6 +122,9 @@ pub trait PresentationVocabulary: DomainValue {
     /// Exact operation references that must be checked against the registry,
     /// negotiated capabilities and caller authorization. References without a
     /// more specific target must use `default_resource` (the view's resource).
+    ///
+    /// Completeness is a domain obligation: RAEP cannot inspect an opaque
+    /// presentation value to discover an omitted operation reference.
     fn operations(
         &self,
         default_resource: &ResourceRef<Self::Resource>,
@@ -111,11 +149,30 @@ pub enum InteractionRoute {
 /// pure projections and semantic predicates used at those protocol boundaries;
 /// none replaces an authority decision.
 pub trait Domain: Sized + 'static {
+    /// Stable identity and exact version of this domain vocabulary.
+    ///
+    /// # Errors
+    /// Returns an identifier error if the declared name or version is invalid.
+    fn identity() -> Result<DomainIdentity, IdentifierError>;
+
+    /// Whether this domain accepts a peer's declared domain identity.
+    ///
+    /// This is an explicit semantic compatibility decision, independent of
+    /// the RAEP wire version and of JSON Schema shape. Returning true does
+    /// not authorize any operation; returning false rejects negotiation
+    /// before a connection can admit domain-dependent requests.
+    fn compatible_with(peer: &DomainIdentity) -> bool;
+
     /// Public agent representation returned by discovery.
     type Agent: DomainValue;
     /// Stable identity of an agent.
     type AgentId: DomainValue;
     /// Application resource vocabulary.
+    ///
+    /// `Eq`, `Hash`, `Ord`, serialization and deserialization MUST describe
+    /// the same semantic resource identity consistently and deterministically.
+    /// RAEP uses these implementations directly; it cannot enforce their
+    /// coherence for an arbitrary host type.
     type Resource: DomainValue + Eq + Hash + Ord;
     /// Applicability class of an application resource.
     type ResourceKind: DomainValue;

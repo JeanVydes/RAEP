@@ -1,4 +1,5 @@
 use super::*;
+mod defective;
 use raep_reference::{
     AdmissionEvidence, AgentId, AttachAccess, AttachRequest, AttachmentId, CapabilitySet, Content,
     ContentPart, ExtensionContent, ExtensionName, InputChunk, InteractionAnswer, InteractionId,

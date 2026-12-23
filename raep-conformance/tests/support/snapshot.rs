@@ -4,11 +4,23 @@ mod close;
 mod recovery;
 const MAX_OPERATIONS: usize = 4096;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Snapshot {
+    pub domain: DomainIdentity,
     pub sessions: BTreeMap<String, Session>,
     pub leases: BTreeMap<String, OwnershipLease>,
     pub next_fence: u64,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            domain: ReferenceDomain::identity().unwrap(),
+            sessions: BTreeMap::new(),
+            leases: BTreeMap::new(),
+            next_fence: 0,
+        }
+    }
 }
 
 impl Snapshot {
@@ -262,6 +274,7 @@ impl Session {
         };
         if let Some((id, contract)) = started {
             let run = PendingExecution::<ReferenceDomain> {
+                domain: ReferenceDomain::identity().unwrap(),
                 execution_id: id.clone(),
                 key: key.clone(),
                 cursor: None,

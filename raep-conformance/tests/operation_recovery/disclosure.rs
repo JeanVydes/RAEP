@@ -120,6 +120,7 @@ async fn exact_result_grant_is_checked_on_every_read_without_mutating_retention(
             auth,
             Negotiate {
                 client: ClientId::generate(),
+                domain: ReferenceDomain::identity().unwrap(),
                 capabilities: vec![],
             },
             1,

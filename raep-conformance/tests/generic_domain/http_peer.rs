@@ -128,6 +128,7 @@ impl ServicePeer {
             (),
             Control::Negotiate(Negotiate {
                 client: ClientId::generate(),
+                domain: ServiceDomain::identity().unwrap(),
                 capabilities: vec![
                     AdvertisedCapability::Known(StandardCapability::Presentation),
                     AdvertisedCapability::Known(StandardCapability::Steering),

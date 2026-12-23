@@ -51,6 +51,7 @@ fn external_consumer_builds_requests_and_interprets_responses() {
     let script = Script::default();
     script.push(Script::control(Control::Hello(Hello {
         server_version: "external-peer".into(),
+        domain: ServiceDomain::identity().unwrap(),
         capabilities: vec![AdvertisedCapability::Known(StandardCapability::Presentation)],
         limits: HelloLimits {
             max_frame_bytes: 65_536,
@@ -59,10 +60,12 @@ fn external_consumer_builds_requests_and_interprets_responses() {
     })));
     script.push(Script::control(Control::Welcome(Welcome {
         connection: ConnectionId::generate(),
+        domain: ServiceDomain::identity().unwrap(),
         capabilities: [StandardCapability::Presentation].into_iter().collect(),
     })));
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: ServiceDomain::identity().unwrap(),
         capabilities: vec![AdvertisedCapability::Known(StandardCapability::Presentation)],
     };
     let mut client = block_on(Client::<ServiceDomain, Script>::connect(

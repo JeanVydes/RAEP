@@ -1119,6 +1119,25 @@
       ],
       "type": "object"
     },
+    "DomainIdentity": {
+      "additionalProperties": false,
+      "description": "Stable identity and exact version of a domain vocabulary.\n\n`name` identifies the semantic domain independently of the RAEP wire\nversion. `version` is an opaque exact vocabulary version, never compared\nas an ordered or “latest” string. Compatibility between versions is an\nexplicit domain decision, not a JSON Schema hash.",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/ExtensionName",
+          "description": "Namespaced domain name, independent of the RAEP wire version."
+        },
+        "version": {
+          "$ref": "#/$defs/ContractVersion",
+          "description": "Exact vocabulary version."
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
     "Envelope": {
       "additionalProperties": false,
       "description": "A typed frame with the exact header required by the message family.",
@@ -1984,6 +2003,10 @@
           },
           "type": "array"
         },
+        "domain": {
+          "$ref": "#/$defs/DomainIdentity",
+          "description": "Domain vocabulary identity and exact version, independent of the wire version."
+        },
         "limits": {
           "$ref": "#/$defs/HelloLimits",
           "description": "Effective server resource bounds."
@@ -1995,6 +2018,7 @@
       },
       "required": [
         "server_version",
+        "domain",
         "capabilities",
         "limits"
       ],
@@ -2516,10 +2540,15 @@
         "client": {
           "$ref": "#/$defs/ClientId",
           "description": "Client-supplied correlation identity, not proof of access."
+        },
+        "domain": {
+          "$ref": "#/$defs/DomainIdentity",
+          "description": "Domain vocabulary identity and exact version declared by the client."
         }
       },
       "required": [
         "client",
+        "domain",
         "capabilities"
       ],
       "type": "object"
@@ -4538,10 +4567,15 @@
         "connection": {
           "$ref": "#/$defs/ConnectionId",
           "description": "Server-issued negotiated context, shared across requests on HTTP."
+        },
+        "domain": {
+          "$ref": "#/$defs/DomainIdentity",
+          "description": "Effective domain vocabulary identity agreed for this connection."
         }
       },
       "required": [
         "connection",
+        "domain",
         "capabilities"
       ],
       "type": "object"

@@ -168,6 +168,7 @@ def connect_websocket(url, token):
 
 IDS = count(1)
 CORE = {"standard": [], "extensions": []}
+DOMAIN = {"name": "raep.reference.agent", "version": "1"}
 
 
 def send(ws, kind, payload, metadata=None):
@@ -201,7 +202,7 @@ class Peer:
         self.sequence = 0 if after is None else after["sequence"]
         _, _, offer = receive(ws, "control.hello")
         assert offer["limits"]["max_frame_bytes"] > 0
-        send(ws, "control.negotiate", {"client": "python", "capabilities": ["future_feature", *capabilities]})
+        send(ws, "control.negotiate", {"client": "python", "domain": DOMAIN, "capabilities": ["future_feature", *capabilities]})
         _, _, welcome = receive(ws, "control.welcome")
         assert welcome["connection"] and welcome["capabilities"] == dict(CORE, standard=list(capabilities))
 
@@ -251,12 +252,12 @@ class Peer:
 
 def interop_server(ws, index):
     send(ws, "control.hello", {
-        "server_version": "python-peer", "capabilities": ["future_feature"],
+        "server_version": "python-peer", "domain": DOMAIN, "capabilities": ["future_feature"],
         "limits": {"max_frame_bytes": 1048576, "replay_buffer_events": 16},
     })
     _, _, offer = receive(ws, "control.negotiate")
-    assert offer["client"]
-    send(ws, "control.welcome", {"connection": f"connection-{index}", "capabilities": CORE})
+    assert offer["client"] and offer["domain"] == DOMAIN
+    send(ws, "control.welcome", {"connection": f"connection-{index}", "domain": DOMAIN, "capabilities": CORE})
     header, _, attach = receive(ws, "request.attach")
     assert attach["target"] == {"existing": "session-1"} and attach["access"] == "acquire_controller"
     after = {"stream": "stream-1", "sequence": 1} if index == 2 else None

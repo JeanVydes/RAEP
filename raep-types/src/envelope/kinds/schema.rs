@@ -3,7 +3,7 @@ use crate::*;
 
 impl StandardFrameKind {
     /// Draft 2020-12 payload contract for a concrete domain.
-    pub fn payload_schema<D: Domain>(self) -> schemars::Schema {
+    pub fn payload_schema<D: DomainSchema>(self) -> schemars::Schema {
         match self {
             Self::RequestDiscover => schemars::schema_for!(DiscoverRequest),
             Self::RequestAttach => schemars::schema_for!(AttachRequest<D>),

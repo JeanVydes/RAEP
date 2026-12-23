@@ -56,6 +56,7 @@ async fn main() -> Result<()> {
     let endpoint = Endpoint::new(&origin, &env::var("RAEP_DEMO_TOKEN")?)?;
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity()?,
         capabilities: vec![AdvertisedCapability::Known(
             StandardCapability::Presentation,
         )],

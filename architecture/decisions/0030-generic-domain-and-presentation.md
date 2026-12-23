@@ -39,7 +39,9 @@ presentation validation know tables, forms, Markdown and charts.
    calls `View::validate`, which always calls the domain validator for root
    and fallback before the server checks every operation reference against the
    registry, its exact target resource kind, session ownership and caller
-   authority.
+   authority. The total serialized byte bound is enforced incrementally by a
+   counting writer (`LimitWriter`), so an oversized presentation is rejected
+   before allocating its complete serialization.
 4. `InteractionChallenge` is the mandatory typed boundary on
    `D::InteractionRequest`. It declares `type Answer`, `route()` and
    `accepts(answer)`. `InteractionLedger::claim` invokes `accepts` and requires
@@ -57,6 +59,31 @@ presentation validation know tables, forms, Markdown and charts.
    `raep-reference::MessageAssembler`, because interpreting message parts is
    domain behavior. The client still owns delivery order, correlation,
    confirmation and replay.
+
+## Domain identity and persisted state
+
+`Domain::identity() -> Result<DomainIdentity, IdentifierError>` returns a
+namespaced `name: ExtensionName` and an exact opaque `version: ContractVersion`.
+`Domain::compatible_with(&DomainIdentity)` is the explicit compatibility policy
+between vocabulary versions; exact names are always required. `DomainIdentity`
+is distinct from `WIRE_VERSION` (`2.0`).
+
+- `Hello`, `Negotiate` and `Welcome` carry `domain: DomainIdentity`.
+  `ProtocolServer<D>` validates its own identity during construction,
+  rejects incompatible client identities in `negotiate`, and echoes the
+  effective witness in `Welcome`. `Client<D, C>` rejects an incompatible local
+  offer, an incompatible server Hello, and a Welcome that changes the Hello
+  domain. An incompatible domain cannot open a connection or admit requests.
+- Journal entries and pending executions/submissions carry the exact
+  `DomainIdentity`; `JournalEntry::validate`,
+  `PendingExecution::validate_domain` and
+  `PendingSubmission::validate_domain` reject foreign identities with
+  `DurableStorageError::Integrity`. Recovered state is validated before use,
+  without deleting or reinterpreting stored data. Durable journal
+  implementations must persist and verify this metadata.
+- Live `compatible_with` negotiation never authorizes interpreting previously
+  persisted values under another domain/version; persisted state requires exact
+  identity unless an explicit external migration exists.
 
 ## Inventories
 
@@ -125,24 +152,40 @@ protocol frame:
 - `Presentation`: root of the semantic view vocabulary, with mandatory
   validation and operation-reference reporting.
 
-The `DomainValue` convenience bound requires `Clone`, `Debug`, `PartialEq`,
-Serde, JSON Schema, `Send`, `Sync` and `'static`. Only `Resource` additionally
-requires `Eq + Hash + Ord` because it is part of the stable operation key. No
-domain associated type requires `Default`.
+The `DomainValue` convenience bound requires `Clone`, `PartialEq`,
+`Serialize`, `DeserializeOwned`, `Send`, `Sync` and `'static`. Only `Resource`
+additionally requires `Eq + Hash + Ord` because it is part of the stable
+operation key. No domain associated type requires `Default`, `Debug` or
+`JsonSchema` merely to communicate. `DomainSchema` is an opt-in capability used
+only by `StandardFrameKind::payload_schema<D>()` and the reference generator;
+wire `Debug` is implemented diagnostically without imposing `D: Debug`.
 
 ### Bounds matrix (GD-R01)
 
 | Bound | Real consumer / evidence | Removal consequence |
 | --- | --- | --- |
 | `Clone` | D-generic `Request<D>`, `Response<D>`, `Event<D>`, `Frame<D>`, `JournalEntry<D>`, pending/submission records, delivery replay and idempotent admission | Protocol cannot retain, replay or reproject an observation or request |
-| `Debug` | Derived diagnostics for generic wire types (`envelope/{request,response,event,frame}.rs`, `presentation.rs`, `handshake.rs`) and public error/test diagnostics | Removing it fails to compile those derives with associated types; not removed |
+| `Debug` | Not a `DomainValue` bound. Wire types implement `Debug` through `raep-types/src/domain.rs::debug_serialized`; a domain can omit `Debug` and still communicate. |
 | `PartialEq` | `raep-client` duplicate conflict detection (`StreamTracker::accept` compares retained `Envelope<Event<D>>`), journal/pending equality and tests | Cannot distinguish a duplicate from a conflicting redelivery |
 | `Serialize` / `DeserializeOwned` | Wire encoding/decoding for `Envelope<Event<D>>` and request/response enums; durable journal snapshots | No wire or recovery representation |
-| `JsonSchema` | `StandardFrameKind::payload_schema<D>` and `raep-types/examples/reference.rs` schema generation | Cannot generate a domain schema |
+| `JsonSchema` | Not a `DomainValue` bound. The opt-in `raep_types::DomainSchema` is required only by `StandardFrameKind::payload_schema<D>` and schema generation; a communicating domain need not implement it. |
 | `Send` | Tokio workers, boxed `RuntimeFuture`s, Axum handlers and journal futures carry frames/values across awaits | Futures are not `Send` |
 | `Sync` | Shared `Arc<ProtocolServer<D>>`/Axum router state and `Mutex`-protected session/journal state | Empirical removal breaks `Send` futures in `raep-memory/src/journal/{close,contract}.rs` and `raep-server/src/{attach,bound}.rs` |
 | `'static` | Boxed futures, trait objects, Axum state and spawned protocol tasks | Cannot be stored in protocol tasks/trait objects |
 | `Resource: Eq + Hash + Ord` | `OperationKey<R>` is a `HashMap`/`BTreeMap` key in `raep-core/src/idempotency.rs` and `raep-memory/src/journal.rs` | Stable operation identity could not be indexed or ordered |
+
+Categories of bounds (GD-R15): `Serialize`/`DeserializeOwned` are
+transport-and-storage requirements; `Send`/`Sync`/`'static` are concurrency
+requirements for async server/client/shared router state; `Clone` and
+`PartialEq` are protocol semantics for delivery/replay/deduplication and
+retained outcomes; `Resource: Eq + Hash + Ord` is the storage/key identity
+requirement; `JsonSchema` is documentation/schema generation only (opt-in
+`DomainSchema`); `Debug` is diagnostic convenience only (not in `DomainValue`).
+Removing `Sync` was checked against the workspace and produces non-`Send`
+futures in `raep-memory/src/journal/{close,contract}.rs` and
+`raep-server/src/{attach,bound}.rs`; removing `Debug` from the old contract
+produced derive errors on generic wire types, which is why wire `Debug` now uses
+the serde-based diagnostic helper instead of imposing a domain bound.
 
 ### Domain method responsibilities (GD-R02)
 
@@ -277,11 +320,27 @@ Primary evidence paths:
   WebSocket + `ProtocolServer<ServiceDomain>` journey with admission,
   execution, activities, observations, custom interaction, reconnect replay
   and settlement.
-- `raep-conformance/tests/external_consumer/`: standalone Cargo consumer that
-  declares only `raep-client` and a concrete `service-domain`, builds requests
-  through `raep_client::types`, validates a presented view and processes an
-  observation without depending on `raep-types`, `raep-ports`, the server or
-  conformance helpers directly.
+- `raep-conformance/tests/external_consumer/`: standalone Cargo consumer whose
+  normal dependencies are only `raep-client`, `raep-net` and a concrete
+  `service-domain`. It builds requests through `raep_client::types`, validates
+  a presented view, processes an observation in-process, and in `tests/transport.rs`
+  connects through `NetworkCarrier` to a real loopback server, negotiates,
+  attaches, invokes an operation, submits, reconnects, processes replay and
+  confirms observations. Dev-dependencies host the ephemeral server only; the
+  consumer does not use conformance helpers or `ReferenceDomain`.
+- `raep-types/tests/domain.rs`: bare domain marker without extra derives and
+  explicit version-compatibility policy; `tests/minimal_domain.rs`: minimal
+  domain with unit associated values and no AI/presentation vocabulary.
+- `raep-conformance/tests/generic_domain/identity.rs` and
+  `identity_version.rs`: generic resource equality/hash/order, canonical
+  fingerprints, journal recovery, cross-domain rejection and domain-version
+  separation in fingerprints and persisted state.
+- `raep-conformance/tests/generic_domain/negotiation.rs` and
+  `client.rs`: domain identity compatibility and rejection before connection
+  or after Hello.
+- `raep-reference/tests/domain.rs`: nested reference extraction and routes.
+- `raep-server/src/effects/tests/defective.rs`: deliberately defective domain
+  demonstrating the documented extraction trust boundary.
 - `raep-conformance/tests/presentation.rs`: reference-domain view projection,
   revision conflict, operation registry and operation authority separation.
 - `raep-types/tests/profiles/view_decode.rs`,

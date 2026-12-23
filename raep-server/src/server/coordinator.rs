@@ -8,6 +8,7 @@ impl<D: Domain> ProtocolServer<D> {
     pub(crate) fn shared_for_task(&self) -> Self {
         Self {
             config: self.config.clone(),
+            domain: self.domain.clone(),
             hello_limits: self.hello_limits.clone(),
             runtime: self.runtime.clone(),
             journal: self.journal.clone(),

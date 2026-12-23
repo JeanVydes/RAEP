@@ -4,7 +4,7 @@ use super::{event, measured, runtime};
 use criterion::{Criterion, Throughput};
 use raep_memory::MemoryJournal;
 use raep_ports::{DurableSessionJournal, JournalEntry};
-use raep_reference::{ReferenceDomain, SessionId, StreamId};
+use raep_reference::{Domain, ReferenceDomain, SessionId, StreamId};
 use std::hint::black_box;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -50,6 +50,7 @@ impl Writer {
     async fn append(&mut self) {
         let n = measured(self.high.checked_add(1).ok_or("sequence overflow"));
         let entry = JournalEntry {
+            domain: measured(ReferenceDomain::identity()),
             envelope: event(&self.session, &self.stream, n),
             operation: None,
             cursor: None,

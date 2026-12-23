@@ -45,6 +45,10 @@
         "type": "control.negotiate",
         "payload": {
           "client": "c1",
+          "domain": {
+            "name": "raep.reference.agent",
+            "version": "1"
+          },
           "capabilities": [
             "future_support",
             "example.sample"
@@ -67,6 +71,10 @@
         "type": "control.negotiate",
         "payload": {
           "client": "c1",
+          "domain": {
+            "name": "raep.reference.agent",
+            "version": "1"
+          },
           "capabilities": [
             "bad..name"
           ]
@@ -337,6 +345,10 @@
         "type": "control.hello",
         "payload": {
           "server_version": "sample",
+          "domain": {
+            "name": "raep.reference.agent",
+            "version": "1"
+          },
           "capabilities": [],
           "limits": {
             "max_frame_bytes": 65536,

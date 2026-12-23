@@ -174,6 +174,9 @@ impl<D: Domain> State<D> {
             self.pending_submissions.insert(
                 key.clone(),
                 PendingSubmission {
+                    domain: D::identity().map_err(|_| {
+                        DurableStorageError::Integrity("invalid domain identity".into())
+                    })?,
                     key: key.clone(),
                     fingerprint: fingerprint.clone(),
                     input: input.as_ref().clone(),

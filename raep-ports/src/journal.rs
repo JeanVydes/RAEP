@@ -20,7 +20,7 @@ pub use interactions::{InteractionDenial, InteractionLedger};
 pub use pending::*;
 
 /// Durable operation admission classification.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 pub enum DurableAdmission<D: Domain> {
     /// Execution capacity was unavailable. No record was created or reclaimed.
     EffectLimit,
@@ -108,6 +108,14 @@ pub enum CloseSettlement {
 }
 
 /// The durable storage contract used by RAEP protocol servers.
+///
+/// Implementations MUST store the exact `DomainIdentity` (available as
+/// `D::identity()`) with persisted state and MUST verify it before returning
+/// entries, pending executions or pending submissions. Opening state from a
+/// different domain or vocabulary version MUST fail with
+/// `DurableStorageError::Integrity` without modifying, deleting or silently
+/// reinterpreting the stored data. Live compatibility declared by a domain
+/// does not authorize interpreting previously persisted values.
 ///
 /// Every method takes `&self`. Implementations own their synchronization and
 /// may execute independent session operations concurrently. The contract
@@ -274,5 +282,11 @@ impl<D: Domain> Clone for DurableAdmission<D> {
             Self::Indeterminate => Self::Indeterminate,
             Self::Conflict => Self::Conflict,
         }
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for DurableAdmission<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DurableAdmission")
     }
 }

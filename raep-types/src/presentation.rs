@@ -18,7 +18,9 @@
 mod validation;
 pub use validation::{PresentationError, PresentationLimits};
 
-use crate::{Domain, OperationReference, PresentationVocabulary, ResourceRef, ViewId};
+use crate::{
+    Domain, DomainSchema, OperationReference, PresentationVocabulary, ResourceRef, ViewId,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -27,9 +29,9 @@ use std::collections::BTreeMap;
 ///
 /// Raw wire projection; require [`ValidatedView`] before rendering under
 /// negotiated limits. The domain owns `root` and `fallback`.
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(bound(serialize = "", deserialize = ""))]
-#[schemars(bound = "D: Domain")]
+#[schemars(bound = "D: DomainSchema")]
 pub struct View<D: Domain> {
     /// View identity, stable across revisions.
     pub id: ViewId,
@@ -59,7 +61,7 @@ pub struct View<D: Domain> {
 /// The type deliberately has no `Deserialize`: decoding without the limits a
 /// deployment negotiated would silently substitute the default profile.
 /// Construction always calls the domain's mandatory validation.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(transparent)]
 #[serde(bound(serialize = ""))]
 pub struct ValidatedView<D: Domain>(View<D>);
@@ -140,7 +142,7 @@ impl<D: Domain> ValidatedView<D> {
 /// A view is revisioned: a client discards a view whose revision it has already
 /// passed, and a request that names an old revision is answered with the current
 /// one so the client can resynchronize instead of mixing two snapshots.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 #[serde(bound(serialize = ""))]
 pub enum ViewOutcome<D: Domain> {
@@ -259,5 +261,23 @@ impl<D: Domain> PartialEq for ViewOutcome<D> {
             (Self::Unavailable { retryable: a }, Self::Unavailable { retryable: b }) => a == b,
             _ => false,
         }
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for View<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for ValidatedView<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for ViewOutcome<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::domain::debug_serialized(self, formatter)
     }
 }

@@ -46,6 +46,7 @@ async fn prepare(
     let mut input = VecDeque::from([
         control(Control::Hello(Hello {
             server_version: "fixture".into(),
+            domain: measured(ReferenceDomain::identity()),
             capabilities: vec![],
             limits: HelloLimits {
                 max_frame_bytes: 65536,
@@ -54,6 +55,7 @@ async fn prepare(
         })),
         control(Control::Welcome(Welcome {
             connection: ConnectionId::generate(),
+            domain: measured(ReferenceDomain::identity()),
             capabilities: CapabilitySet::new(),
         })),
         Frame::Response(Envelope::new(
@@ -78,6 +80,7 @@ async fn prepare(
             Input(input),
             Negotiate {
                 client: ClientId::generate(),
+                domain: measured(ReferenceDomain::identity()),
                 capabilities: vec![],
             },
             2048,

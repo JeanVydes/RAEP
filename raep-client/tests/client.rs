@@ -48,6 +48,7 @@ impl Script {
         let s = Self::default();
         s.push(control(Control::Hello(Hello {
             server_version: "peer".into(),
+            domain: ReferenceDomain::identity().unwrap(),
             capabilities: vec![],
             limits: HelloLimits {
                 max_frame_bytes: 65536,
@@ -56,6 +57,7 @@ impl Script {
         })));
         s.push(control(Control::Welcome(Welcome {
             connection: ConnectionId::generate(),
+            domain: ReferenceDomain::identity().unwrap(),
             capabilities: CapabilitySet::new(),
         })));
         s
@@ -102,6 +104,7 @@ fn control(body: Control) -> Frame {
 fn offer() -> Negotiate {
     Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![],
     }
 }
@@ -171,6 +174,7 @@ fn negotiation_requires_hello_and_valid_intersection() {
     script.inbound.lock().unwrap().pop_back();
     script.push(control(Control::Welcome(Welcome {
         connection: ConnectionId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: [StandardCapability::Presentation].into_iter().collect(),
     })));
     assert!(matches!(
