@@ -176,7 +176,10 @@ where
         let Some(mut frame) = completion.answer else {
             return Ok(());
         };
-        if let Some(delivery) = completion.delivery.as_ref() {
+        if let (Some(delivery), Frame::Response(answer)) = (completion.delivery.as_ref(), &frame) {
+            if !matches!(answer.message, Reply::Invoked(_)) {
+                return send(&self.state, socket, &frame).await;
+            }
             let denied = self
                 .state
                 .server

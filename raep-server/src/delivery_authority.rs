@@ -23,10 +23,10 @@ impl ProtocolServer {
         result: Result<Response, ServerError>,
     ) -> Result<Response, ServerError> {
         match (result, delivery) {
-            (result, Some(authority)) => {
+            (Ok(response), Some(authority)) => {
                 self.authorize_invocation_delivery(authorizer, connection, &authority, clock)
                     .await?;
-                result
+                Ok(response)
             }
             (result, _) => result,
         }
@@ -77,6 +77,8 @@ impl ProtocolServer {
         clock: &RequestClock,
     ) -> Result<(), ServerError> {
         self.validate_connection(connection, clock.now()?)?;
+        self.authorize(authorizer, connection, &delivery.check)
+            .await?;
         let (session, generation) = self.find_binding(connection, &delivery.attachment)?;
         self.require_bound_resource(connection, session.id(), &delivery.check.resource)
             .await?;

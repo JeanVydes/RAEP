@@ -27,6 +27,7 @@ mod host;
 struct Grants {
     allowed: Arc<AtomicBool>,
     checks: AtomicUsize,
+    deny_all: AtomicBool,
 }
 
 impl Authorizer for Grants {
@@ -40,7 +41,9 @@ impl Authorizer for Grants {
             if check.operation.is_some() && self.checks.fetch_add(1, Ordering::SeqCst) == 1 {
                 self.allowed.store(false, Ordering::SeqCst);
             }
-            if check.operation.is_some() && !self.allowed.load(Ordering::SeqCst) {
+            if check.operation.is_some()
+                && (self.deny_all.load(Ordering::SeqCst) || !self.allowed.load(Ordering::SeqCst))
+            {
                 Ok(Authorization::Denied {
                     reason: "revoked".into(),
                 })
@@ -109,6 +112,7 @@ async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
     let grants = Grants {
         allowed: allowed.clone(),
         checks: AtomicUsize::new(0),
+        deny_all: AtomicBool::new(false),
     };
     let host = Arc::new(host::Host::default());
     let mut operations = OperationRegistry::new(1, 4096, 4096);
@@ -125,7 +129,7 @@ async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
         host.clone(),
         host.clone(),
         host.clone(),
-        host,
+        host.clone(),
         operations,
     );
     let server = ProtocolServer::with_runtime(ServerConfig::default(), runtime).unwrap();
@@ -207,7 +211,7 @@ async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
     allowed.store(true, Ordering::SeqCst);
     grants.checks.store(0, Ordering::SeqCst);
     assert!(matches!(
-        dispatch(Request::Invoke(failed)).await,
+        dispatch(Request::Invoke(failed.clone())).await,
         Response::Rejected(raep_types::ProtocolError {
             code: raep_types::ErrorCode::Standard(raep_types::StandardErrorCode::Forbidden),
             ..
@@ -215,4 +219,14 @@ async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
     ));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(grants.checks.load(Ordering::SeqCst), 2);
+    grants.deny_all.store(true, Ordering::SeqCst);
+    failed.resource = ResourceRef::Execution(ExecutionId::generate());
+    assert!(matches!(
+        dispatch(Request::Invoke(failed)).await,
+        Response::Rejected(raep_types::ProtocolError {
+            code: raep_types::ErrorCode::Standard(raep_types::StandardErrorCode::Forbidden),
+            ..
+        })
+    ));
+    assert_eq!(host.belongs_calls.load(Ordering::SeqCst), 0);
 }

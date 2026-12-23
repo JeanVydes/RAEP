@@ -7,6 +7,7 @@ use super::{
 };
 #[derive(Default)]
 pub(super) struct Host {
+    pub(super) belongs_calls: AtomicUsize,
     pub(super) entered: Notify,
     pub(super) resume: Notify,
     pub(super) calls: AtomicUsize,
@@ -88,6 +89,7 @@ impl ResourceAccess for Host {
         _: &'a SessionId,
         _: &'a ResourceRef,
     ) -> RuntimeFuture<'a, bool> {
+        self.belongs_calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(false) })
     }
     fn resolve<'a>(
