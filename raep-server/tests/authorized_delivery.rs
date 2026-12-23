@@ -53,72 +53,9 @@ impl Authorizer for Grants {
     }
 }
 
-struct Work {
-    contract: OperationContractId,
-    allowed: Arc<AtomicBool>,
-    calls: Arc<AtomicUsize>,
-    revoke_on_work: Arc<AtomicBool>,
-    available: Arc<AtomicBool>,
-    reads: Arc<AtomicUsize>,
-}
-
-impl OperationSpec for Work {
-    type Input = Value;
-    type Output = Value;
-    fn descriptor(&self) -> OperationDescriptor {
-        OperationDescriptor {
-            id: self.contract.clone(),
-            scope: Scope::Extension(self.contract.name.clone()),
-            title: "Read".into(),
-            description: None,
-            input_schema: json!({}),
-            output_schema: json!({}),
-            resources: vec![ResourceKind::Session],
-            requires: CapabilitySet::default(),
-            side_effect: SideEffect::ReadOnly,
-            mode: InvocationMode::Immediate,
-            idempotency: Idempotency::RequestId,
-        }
-    }
-}
-
-impl OperationHandler for Work {
-    fn invoke<'a>(
-        &'a self,
-        _: &'a InvocationContext,
-        _: &'a ResourceRef,
-        input: Value,
-    ) -> RuntimeFuture<'a, InvocationOutcome<Value>> {
-        Box::pin(async move {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            if self.revoke_on_work.load(Ordering::SeqCst) {
-                self.allowed.store(false, Ordering::SeqCst);
-            }
-            if input == json!(true) {
-                return Err(RuntimeError::Failed {
-                    message: "private failure".into(),
-                    retryable: false,
-                });
-            }
-            Ok(InvocationOutcome::Returned(json!("private")))
-        })
-    }
-
-    fn reconcile<'a>(
-        &'a self,
-        _: &'a InvocationContext,
-        _: &'a ResourceRef,
-        _: Value,
-    ) -> RuntimeFuture<'a, InvocationOutcome<Value>> {
-        Box::pin(async move {
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            if !self.available.load(Ordering::SeqCst) {
-                return Err(RuntimeError::NotFound);
-            }
-            Ok(InvocationOutcome::Returned(json!("private")))
-        })
-    }
-}
+#[path = "authorized_delivery/work.rs"]
+mod work;
+use work::Work;
 
 #[tokio::test]
 async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
@@ -305,3 +242,6 @@ async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
         .await
         .is_err());
 }
+
+#[path = "authorized_delivery/pending.rs"]
+mod pending;

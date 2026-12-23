@@ -59,7 +59,15 @@ impl fmt::Display for RuntimeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ResultUnavailable { state } => {
-                write!(formatter, "retained result unavailable: {state:?}")
+                let label = match state {
+                    RetainedResultState::Pending => "pending",
+                    RetainedResultState::Expired => "expired",
+                    RetainedResultState::Failed => "failed",
+                    RetainedResultState::Cancelled => "cancelled",
+                    RetainedResultState::Indeterminate => "indeterminate",
+                    RetainedResultState::NotRetained => "not retained",
+                };
+                write!(formatter, "retained result unavailable: {label}")
             }
             Self::Unsupported => formatter.write_str("the runtime does not support this operation"),
             Self::InvalidIdentifier => formatter.write_str("the identifier is invalid"),

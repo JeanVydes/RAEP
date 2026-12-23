@@ -57,6 +57,7 @@ impl ProtocolServer {
             },
             response,
         );
+        let mut delivery = delivery;
         if crate::encoded_size(&output, reply.bytes).is_none() {
             let error = if read {
                 ServerError::TaskLimit
@@ -64,6 +65,7 @@ impl ProtocolServer {
                 ServerError::Indeterminate
             };
             output.message = Response::Rejected(error.protocol_error());
+            delivery = None;
         }
         (output, delivery)
     }

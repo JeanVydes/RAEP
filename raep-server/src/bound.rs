@@ -55,7 +55,7 @@ impl ProtocolServer {
             .as_ref()
             .is_some_and(|id| self.runtime.operations().reconciles(id));
         if reconcile && self.journal.is_some() {
-            return Err(ServerError::CapabilityRequired);
+            return Err(ServerError::Runtime(raep_ports::RuntimeError::Unsupported));
         }
         let retry = matches!(&request, Request::Submit(_))
             || descriptor.is_some_and(|d| {

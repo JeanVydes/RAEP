@@ -72,7 +72,8 @@ pub enum ServerError {
 }
 
 impl ServerError {
-    pub(crate) fn protocol_error(self) -> ProtocolError {
+    /// Converts this internal failure into its safe wire-facing protocol error.
+    pub fn protocol_error(self) -> ProtocolError {
         use StandardErrorCode as Code;
         let (code, message) = match self {
             Self::Wire(error) => return error,

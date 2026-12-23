@@ -177,16 +177,15 @@ where
             return Ok(());
         };
         if let (Some(delivery), Frame::Response(answer)) = (completion.delivery.as_ref(), &frame) {
-            let denied = self
+            if let Err(error) = self
                 .state
                 .server
                 .check_invocation_delivery(&self.state.authorizer, &self.context, delivery, now())
                 .await
-                .is_err();
-            if denied {
+            {
                 frame = reject(
                     answer.header.metadata.request.clone(),
-                    failure(Code::Forbidden, "invocation authority changed"),
+                    error.protocol_error(),
                 );
             }
         }

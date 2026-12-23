@@ -90,11 +90,12 @@ pub(crate) async fn commands<A: Authorizer + Sync, U: Authenticator>(
                                 now(),
                             )
                             .await
-                            .is_err(),
-                        None => false,
+                            .err()
+                            .map(raep_server::ServerError::protocol_error),
+                        None => None,
                     };
-                    if denied {
-                        reject(id, failure(Code::Forbidden, "invocation authority changed"))
+                    if let Some(error) = denied {
+                        reject(id, error)
                     } else {
                         Frame::Response(response)
                     }

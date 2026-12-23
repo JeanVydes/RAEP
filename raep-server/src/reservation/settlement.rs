@@ -13,10 +13,11 @@ impl AdmittedOperation {
         now: i64,
         reply: &ReplyLimit,
     ) -> Result<Response, ServerError> {
-        let (outcome, mut indeterminate) = match result {
-            Ok(response) => (response, false),
-            Err(EffectFailure::Rejected(error)) => (Response::Rejected(error), false),
-            Err(EffectFailure::Indeterminate(error)) => (Response::Rejected(error), true),
+        let (outcome, mut indeterminate, reconcile_pending) = match result {
+            Ok(response) => (response, false, false),
+            Err(EffectFailure::Rejected(error)) => (Response::Rejected(error), false, false),
+            Err(EffectFailure::Pending(error)) => (Response::Rejected(error), false, true),
+            Err(EffectFailure::Indeterminate(error)) => (Response::Rejected(error), true, false),
         };
         let mut outcome = reply.check(outcome).unwrap_or_else(|| {
             indeterminate = true;
@@ -62,7 +63,11 @@ impl AdmittedOperation {
                         None
                     };
                     if reconcile
-                        && matches!(&outcome, Response::Invoked(InvocationOutcome::Returned(_)))
+                        && (reconcile_pending
+                            || matches!(
+                                &outcome,
+                                Response::Invoked(InvocationOutcome::Returned(_))
+                            ))
                     {
                         state.admission.settle_reconciled(key, now)?;
                     } else {

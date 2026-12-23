@@ -1,6 +1,8 @@
 //! Runtime calls made only after authorization and admission. These routines
 //! produce receipts, not synthetic execution observations.
 
+mod retained;
+
 use crate::{operations::OperationError, runtime::RuntimeBinding};
 use raep_ports::{InvocationContext, RuntimeError};
 use raep_types::{
@@ -13,6 +15,7 @@ use raep_types::{
 pub(crate) enum EffectFailure {
     Rejected(ProtocolError),
     Indeterminate(ProtocolError),
+    Pending(ProtocolError),
 }
 
 impl EffectFailure {
@@ -36,7 +39,9 @@ impl EffectFailure {
 
     pub(crate) fn into_response(self) -> Response {
         match self {
-            Self::Rejected(error) | Self::Indeterminate(error) => Response::Rejected(error),
+            Self::Rejected(error) | Self::Indeterminate(error) | Self::Pending(error) => {
+                Response::Rejected(error)
+            }
         }
     }
 }
@@ -75,24 +80,7 @@ impl From<RuntimeError> for EffectFailure {
     fn from(error: RuntimeError) -> Self {
         use StandardErrorCode as Code;
         let (code, message) = match error {
-            RuntimeError::ResultUnavailable { state } => match state {
-                raep_ports::RetainedResultState::Pending => {
-                    (Code::InvalidPrecondition, "retained result is pending")
-                }
-                raep_ports::RetainedResultState::Expired => {
-                    (Code::ReplayUnavailable, "retained result expired")
-                }
-                raep_ports::RetainedResultState::Failed => {
-                    (Code::BackendFailure, "retained operation failed")
-                }
-                raep_ports::RetainedResultState::Cancelled => {
-                    (Code::Cancelled, "retained operation cancelled")
-                }
-                raep_ports::RetainedResultState::Indeterminate => return Self::unknown_effect(),
-                raep_ports::RetainedResultState::NotRetained => {
-                    (Code::Unsupported, "result was not retained")
-                }
-            },
+            RuntimeError::ResultUnavailable { state } => return Self::retained_state(state),
             RuntimeError::OutcomeUnknown { .. } => return Self::unknown_effect(),
             RuntimeError::Unsupported => (Code::Unsupported, "runtime operation is unsupported"),
             RuntimeError::InvalidIdentifier => (Code::MalformedRequest, "invalid identifier"),
