@@ -20,7 +20,6 @@ use std::sync::{
     Arc,
 };
 use tokio::sync::Notify;
-
 #[path = "authorized_delivery/host.rs"]
 mod host;
 
@@ -59,6 +58,8 @@ struct Work {
     allowed: Arc<AtomicBool>,
     calls: Arc<AtomicUsize>,
     revoke_on_work: Arc<AtomicBool>,
+    available: Arc<AtomicBool>,
+    reads: Arc<AtomicUsize>,
 }
 
 impl OperationSpec for Work {
@@ -102,6 +103,21 @@ impl OperationHandler for Work {
             Ok(InvocationOutcome::Returned(json!("private")))
         })
     }
+
+    fn reconcile<'a>(
+        &'a self,
+        _: &'a InvocationContext,
+        _: &'a ResourceRef,
+        _: Value,
+    ) -> RuntimeFuture<'a, InvocationOutcome<Value>> {
+        Box::pin(async move {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            if !self.available.load(Ordering::SeqCst) {
+                return Err(RuntimeError::NotFound);
+            }
+            Ok(InvocationOutcome::Returned(json!("private")))
+        })
+    }
 }
 
 #[tokio::test]
@@ -109,6 +125,8 @@ async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
     let allowed = Arc::new(AtomicBool::new(true));
     let calls = Arc::new(AtomicUsize::new(0));
     let revoke_on_work = Arc::new(AtomicBool::new(true));
+    let available = Arc::new(AtomicBool::new(true));
+    let reads = Arc::new(AtomicUsize::new(0));
     let contract = OperationContractId {
         name: ExtensionName::new("demo.read").unwrap(),
         version: ContractVersion::new("1").unwrap(),
@@ -121,11 +139,13 @@ async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
     let host = Arc::new(host::Host::default());
     let mut operations = OperationRegistry::new(1, 4096, 4096);
     operations
-        .register_dynamic(Work {
+        .register_reconciled(Work {
             contract: contract.clone(),
             allowed: allowed.clone(),
             calls: calls.clone(),
             revoke_on_work: revoke_on_work.clone(),
+            available: available.clone(),
+            reads: reads.clone(),
         })
         .unwrap();
     let runtime = RuntimeBinding::new(
@@ -199,6 +219,16 @@ async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
     assert!(matches!(dispatch(request.clone()).await,
         Response::Invoked(InvocationOutcome::Returned(value)) if value == json!("private")));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    // Expiry at the host must not be bypassed by a protocol-cached body.
+    available.store(false, Ordering::SeqCst);
+    assert!(matches!(
+        dispatch(request.clone()).await,
+        Response::Rejected(_)
+    ));
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    available.store(true, Ordering::SeqCst);
     // Permit admission, then revoke before delivery on the replay as well.
     allowed.store(true, Ordering::SeqCst);
     grants.checks.store(0, Ordering::SeqCst);

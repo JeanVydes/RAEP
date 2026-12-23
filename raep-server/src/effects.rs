@@ -55,6 +55,18 @@ pub(crate) async fn reconcile_submission(
         .map_err(|_| EffectFailure::unknown_effect())
 }
 
+/// Read an admitted operation's original outcome without invoking its effect.
+pub(crate) async fn reconcile_invocation(
+    runtime: &RuntimeBinding,
+    context: &InvocationContext,
+    request: &raep_types::InvokeRequest,
+) -> Response {
+    match runtime.operations().reconcile(context, request).await {
+        Ok(outcome) => Response::Invoked(outcome),
+        Err(error) => EffectFailure::from(error).into_response(),
+    }
+}
+
 pub(crate) fn protocol_error(code: StandardErrorCode, message: &'static str) -> ProtocolError {
     ProtocolError::new(ErrorCode::Standard(code), message)
 }

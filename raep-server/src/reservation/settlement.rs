@@ -8,6 +8,7 @@ impl AdmittedOperation {
     pub(crate) async fn settle(
         mut self,
         contract: Option<OperationContractId>,
+        reconcile: bool,
         result: Result<Response, EffectFailure>,
         now: i64,
         reply: &ReplyLimit,
@@ -60,7 +61,11 @@ impl AdmittedOperation {
                     } else {
                         None
                     };
-                    state.admission.settle(key, outcome.clone(), now)?;
+                    if reconcile {
+                        state.admission.settle_reconciled(key, now)?;
+                    } else {
+                        state.admission.settle(key, outcome.clone(), now)?;
+                    }
                     if let Some(interactions) = interactions {
                         state.interactions = interactions;
                     }
