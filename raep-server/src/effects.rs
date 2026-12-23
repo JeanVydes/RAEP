@@ -1,6 +1,8 @@
 //! Runtime calls made only after authorization and admission. These routines
 //! produce receipts, not synthetic execution observations.
 
+mod retained;
+
 use crate::{operations::OperationError, runtime::RuntimeBinding};
 use raep_ports::{InvocationContext, RuntimeError};
 use raep_types::{
@@ -13,6 +15,7 @@ use raep_types::{
 pub(crate) enum EffectFailure {
     Rejected(ProtocolError),
     Indeterminate(ProtocolError),
+    Pending(ProtocolError),
 }
 
 impl EffectFailure {
@@ -36,7 +39,9 @@ impl EffectFailure {
 
     pub(crate) fn into_response(self) -> Response {
         match self {
-            Self::Rejected(error) | Self::Indeterminate(error) => Response::Rejected(error),
+            Self::Rejected(error) | Self::Indeterminate(error) | Self::Pending(error) => {
+                Response::Rejected(error)
+            }
         }
     }
 }
@@ -55,6 +60,18 @@ pub(crate) async fn reconcile_submission(
         .map_err(|_| EffectFailure::unknown_effect())
 }
 
+/// Read an admitted operation's original outcome without invoking its effect.
+pub(crate) async fn reconcile_invocation(
+    runtime: &RuntimeBinding,
+    context: &InvocationContext,
+    request: &raep_types::InvokeRequest,
+) -> Response {
+    match runtime.operations().reconcile(context, request).await {
+        Ok(outcome) => Response::Invoked(outcome),
+        Err(error) => EffectFailure::from(error).into_response(),
+    }
+}
+
 pub(crate) fn protocol_error(code: StandardErrorCode, message: &'static str) -> ProtocolError {
     ProtocolError::new(ErrorCode::Standard(code), message)
 }
@@ -63,6 +80,7 @@ impl From<RuntimeError> for EffectFailure {
     fn from(error: RuntimeError) -> Self {
         use StandardErrorCode as Code;
         let (code, message) = match error {
+            RuntimeError::ResultUnavailable { state } => return Self::retained_state(state),
             RuntimeError::OutcomeUnknown { .. } => return Self::unknown_effect(),
             RuntimeError::Unsupported => (Code::Unsupported, "runtime operation is unsupported"),
             RuntimeError::InvalidIdentifier => (Code::MalformedRequest, "invalid identifier"),

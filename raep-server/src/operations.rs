@@ -1,5 +1,5 @@
 //! Exact contract registration and the only dynamic handler boundary.
-use crate::{request_policy::requires_controller, reservation::ControllerWindow};
+use crate::reservation::ControllerWindow;
 use jsonschema::JSONSchema;
 use raep_ports::{BoxFuture, InvocationContext, OperationHandler, RuntimeError};
 use raep_types::{
@@ -45,6 +45,7 @@ pub enum OperationError {
     Runtime(#[from] RuntimeError),
 }
 
+mod dispatch;
 mod validation;
 use validation::{bounded, compile};
 
@@ -56,6 +57,7 @@ trait Erased: Send + Sync {
         resource: &'a ResourceRef,
         input: Value,
         admission: Option<ControllerWindow>,
+        reconcile: bool,
     ) -> BoxFuture<'a, DispatchResult>;
 }
 impl<H> Erased for H
@@ -70,13 +72,19 @@ where
         resource: &'a ResourceRef,
         input: Value,
         admission: Option<ControllerWindow>,
+        reconcile: bool,
     ) -> BoxFuture<'a, DispatchResult> {
         Box::pin(async move {
             let typed = serde_json::from_value(input).map_err(|_| OperationError::Input)?;
             if let Some(window) = admission {
                 window.admit_handoff()?;
             }
-            match self.invoke(ctx, resource, typed).await? {
+            let result = if reconcile {
+                self.reconcile(ctx, resource, typed).await?
+            } else {
+                self.invoke(ctx, resource, typed).await?
+            };
+            match result {
                 InvocationOutcome::Returned(value) => serde_json::to_value(value)
                     .map(InvocationOutcome::Returned)
                     .map_err(|_| OperationError::Output),
@@ -90,6 +98,7 @@ struct Entry {
     input: JSONSchema,
     output: JSONSchema,
     handler: Box<dyn Erased>,
+    reconcile: bool,
 }
 
 /// Single heterogeneous registry. Registration takes exclusive access; the
@@ -132,7 +141,36 @@ impl OperationRegistry {
             .into_generator()
             .into_root_schema_for::<H::Output>()
             .into();
-        self.install(descriptor, Box::new(handler))
+        self.install(descriptor, Box::new(handler), false)
+    }
+    /// Register an immediate operation whose replay reads its original result
+    /// from the host. The protocol retains a receipt marker instead of its body.
+    /// Durable sessions do not support this registration.
+    ///
+    /// # Errors
+    /// Rejects non-immediate, non-request-idempotent or invalid contracts.
+    pub fn register_reconciled<H>(&mut self, handler: H) -> Result<(), OperationError>
+    where
+        H: OperationHandler + 'static,
+        H::Input: DeserializeOwned + Send + JsonSchema,
+        H::Output: Serialize + JsonSchema,
+    {
+        let mut descriptor = handler.descriptor();
+        if descriptor.mode != InvocationMode::Immediate
+            || descriptor.idempotency != raep_types::Idempotency::RequestId
+        {
+            return Err(OperationError::InvalidSchema);
+        }
+        descriptor.input_schema = SchemaSettings::draft2020_12()
+            .into_generator()
+            .into_root_schema_for::<H::Input>()
+            .into();
+        descriptor.output_schema = SchemaSettings::draft2020_12()
+            .for_serialize()
+            .into_generator()
+            .into_root_schema_for::<H::Output>()
+            .into();
+        self.install(descriptor, Box::new(handler), true)
     }
     /// Registers an external host adapter using its explicit wire schemas.
     ///
@@ -142,12 +180,13 @@ impl OperationRegistry {
     where
         H: OperationHandler<Input = Value, Output = Value> + 'static,
     {
-        self.install(handler.descriptor(), Box::new(handler))
+        self.install(handler.descriptor(), Box::new(handler), false)
     }
     fn install(
         &mut self,
         descriptor: OperationDescriptor,
         handler: Box<dyn Erased>,
+        reconcile: bool,
     ) -> Result<(), OperationError> {
         if self.entries.contains_key(&descriptor.id) {
             return Err(OperationError::Duplicate);
@@ -167,6 +206,7 @@ impl OperationRegistry {
                 input,
                 output,
                 handler,
+                reconcile,
             },
         );
         Ok(())
@@ -190,6 +230,9 @@ impl OperationRegistry {
     /// Exact lookup. No fallback to a different version.
     pub fn get(&self, id: &OperationContractId) -> Option<&OperationDescriptor> {
         self.entries.get(id).map(|entry| &entry.descriptor)
+    }
+    pub(crate) fn reconciles(&self, id: &OperationContractId) -> bool {
+        self.entries.get(id).is_some_and(|entry| entry.reconcile)
     }
     /// Installed metadata, before the server applies caller visibility.
     pub fn descriptors(&self) -> impl Iterator<Item = &OperationDescriptor> {
@@ -244,44 +287,6 @@ impl OperationRegistry {
             return Err(OperationError::Output);
         }
         Ok(())
-    }
-    /// Called only by the authenticated and admitted dispatcher.
-    pub(crate) async fn invoke(
-        &self,
-        ctx: &InvocationContext,
-        request: &InvokeRequest,
-        controller: impl FnOnce() -> ControllerWindow,
-    ) -> DispatchResult {
-        let entry = self.applicable(&request.contract, &request.resource, ctx.negotiated())?;
-        let descriptor = &entry.descriptor;
-        if ctx.invocation() != &request.invocation
-            || ctx.key().resource() != &request.resource
-            || !bounded(&request.input, self.max_payload_bytes)
-            || !entry.input.is_valid(&request.input)
-        {
-            return Err(OperationError::Input);
-        }
-        // Only a non-retryable Invoke is known to be fresh at this boundary.
-        // A stable-key retry may be reconciling an earlier uncertain effect.
-        let guarded = requires_controller(descriptor)
-            && descriptor.idempotency == raep_types::Idempotency::None;
-        let outcome = entry
-            .handler
-            .call(
-                ctx,
-                &request.resource,
-                request.input.clone(),
-                guarded.then(controller),
-            )
-            .await?;
-        match (&descriptor.mode, &outcome) {
-            (InvocationMode::Immediate, InvocationOutcome::Returned(value)) => {
-                self.validate_output(&descriptor.id, value)?
-            }
-            (InvocationMode::Asynchronous, InvocationOutcome::Started(_)) => {}
-            _ => return Err(OperationError::Output),
-        }
-        Ok(outcome)
     }
 }
 

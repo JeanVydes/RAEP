@@ -64,7 +64,7 @@ impl ProtocolServer {
                     )
                     .await;
                 let operation = match reserved {
-                    Ok(AdmissionResult::Replay(_))
+                    Ok(AdmissionResult::Replay(_) | AdmissionResult::Reconcile(_))
                     | Err(ServerError::OperationInFlight | ServerError::TaskLimit) => return Ok(()),
                     Err(error) => return Err(error),
                     Ok(AdmissionResult::Execute(operation)) => operation,
@@ -79,7 +79,7 @@ impl ProtocolServer {
                 let context = operation.context(&pending.negotiated);
                 let outcome = reconcile_submission(&runtime, &context, session.id()).await;
                 operation
-                    .settle(None, outcome, crate::control::wall_millis()?, &reply)
+                    .settle(None, false, outcome, crate::control::wall_millis()?, &reply)
                     .await?;
                 Ok(())
             })?;

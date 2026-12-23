@@ -65,37 +65,47 @@ where
             let release = AdmissionBarrier::new(move || {
                 let _ = tx.send(());
             });
-
-            let answer = match frame {
-                Frame::Request(request) => Some(Frame::Response(
-                    state
+            let (answer, delivery) = match frame {
+                Frame::Request(request) => {
+                    let (response, delivery) = state
                         .server
-                        .dispatch_ordered(
+                        .dispatch_ordered_with_delivery(
                             &context,
                             request,
                             &state.authorizer,
                             now(),
                             Some(release),
                         )
-                        .await,
-                )),
+                        .await;
+                    (Some(Frame::Response(response)), delivery)
+                }
                 Frame::Control(control) => {
                     let result = state
                         .server
                         .control(&context, control, &state.authorizer, now())
                         .await;
                     drop(release);
-                    match result {
-                        Ok(()) => None,
-                        Err(e) => Some(reject(id, e)),
-                    }
+                    (
+                        match result {
+                            Ok(()) => None,
+                            Err(e) => Some(reject(id, e)),
+                        },
+                        None,
+                    )
                 }
-                Frame::Response(_) | Frame::Event(_) => Some(reject(
-                    id,
-                    failure(Code::ProtocolViolation, "unexpected message direction"),
-                )),
+                Frame::Response(_) | Frame::Event(_) => (
+                    Some(reject(
+                        id,
+                        failure(Code::ProtocolViolation, "unexpected message direction"),
+                    )),
+                    None,
+                ),
             };
-            Completion { answer, replay }
+            Completion {
+                answer,
+                replay,
+                delivery,
+            }
         });
         None
     }

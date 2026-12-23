@@ -69,12 +69,37 @@ pub(crate) async fn commands<A: Authorizer + Sync, U: Authenticator>(
                 Err(e) => return error(e),
             };
             match other {
-                Frame::Request(request) => Frame::Response(
-                    state
+                Frame::Request(request) => {
+                    let (response, delivery) = state
                         .server
-                        .dispatch(&context, request, &state.authorizer, now())
-                        .await,
-                ),
+                        .dispatch_ordered_with_delivery(
+                            &context,
+                            request,
+                            &state.authorizer,
+                            now(),
+                            None,
+                        )
+                        .await;
+                    let denied = match delivery {
+                        Some(delivery) => state
+                            .server
+                            .check_invocation_delivery(
+                                &state.authorizer,
+                                &context,
+                                &delivery,
+                                now(),
+                            )
+                            .await
+                            .err()
+                            .map(raep_server::ServerError::protocol_error),
+                        None => None,
+                    };
+                    if let Some(error) = denied {
+                        reject(id, error)
+                    } else {
+                        Frame::Response(response)
+                    }
+                }
                 Frame::Control(control) => {
                     // A POST cannot invalidate a batch already in flight on an
                     // active SSE/WS reader. Close SSE before POST replay, or
