@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use raep_ports::{Authentication, Authenticator, Authorizer};
-use raep_server::{dispatch::AdmissionBarrier, ConnectionContext};
+use raep_server::{dispatch::AdmissionBarrier, ConnectionContext, InvocationDelivery};
 use raep_types::{
     AttachMode, AttachmentId, Control, DeliveryInterrupted, Envelope, Event, Frame, FrameId,
     ProtocolError, Request, Response as Reply, StandardErrorCode as Code,
@@ -87,6 +87,7 @@ fn current_projection(
 struct Completion {
     answer: Option<Frame>,
     replay: Option<AttachmentId>,
+    delivery: Option<InvocationDelivery>,
 }
 
 struct Owner<A, U> {
@@ -172,9 +173,23 @@ where
         if let Some(id) = completion.replay {
             self.renew(id)
         }
-        let Some(frame) = completion.answer else {
+        let Some(mut frame) = completion.answer else {
             return Ok(());
         };
+        if let Some(delivery) = completion.delivery.as_ref() {
+            let denied = self
+                .state
+                .server
+                .check_invocation_delivery(&self.state.authorizer, &self.context, delivery, now())
+                .await
+                .is_err();
+            if let (true, Frame::Response(answer)) = (denied, &frame) {
+                frame = reject(
+                    answer.header.metadata.request.clone(),
+                    failure(Code::Forbidden, "invocation authority changed"),
+                );
+            }
+        }
         if let Frame::Response(answer) = &frame {
             match &answer.message {
                 Reply::Attached(binding) if !self.readers.contains_key(&binding.attachment) => {

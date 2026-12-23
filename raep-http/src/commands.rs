@@ -69,12 +69,31 @@ pub(crate) async fn commands<A: Authorizer + Sync, U: Authenticator>(
                 Err(e) => return error(e),
             };
             match other {
-                Frame::Request(request) => Frame::Response(
-                    state
+                Frame::Request(request) => {
+                    let delivery = state.server.invocation_delivery_authority(&request.message);
+                    let response = state
                         .server
                         .dispatch(&context, request, &state.authorizer, now())
-                        .await,
-                ),
+                        .await;
+                    let denied = match delivery {
+                        Some(delivery) => state
+                            .server
+                            .check_invocation_delivery(
+                                &state.authorizer,
+                                &context,
+                                &delivery,
+                                now(),
+                            )
+                            .await
+                            .is_err(),
+                        None => false,
+                    };
+                    if denied {
+                        reject(id, failure(Code::Forbidden, "invocation authority changed"))
+                    } else {
+                        Frame::Response(response)
+                    }
+                }
                 Frame::Control(control) => {
                     // A POST cannot invalidate a batch already in flight on an
                     // active SSE/WS reader. Close SSE before POST replay, or

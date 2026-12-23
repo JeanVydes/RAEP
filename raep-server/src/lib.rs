@@ -35,6 +35,7 @@ pub(crate) use bounds::encoded_size;
 pub use config::{AdmissionLimits, ConfigError, ConnectionLimits, ReplayLimits, ServerConfig};
 pub use connection::{ConnectionContext, ConnectionError};
 pub use create_scopes::{CreateScopeAdmin, CreateScopeError, Retirement};
+pub use delivery_authority::InvocationDelivery;
 pub use error::ServerError;
 pub use operations::{OperationError, OperationRegistry};
 pub use runtime::RuntimeBinding;

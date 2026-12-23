@@ -65,6 +65,12 @@ where
             let release = AdmissionBarrier::new(move || {
                 let _ = tx.send(());
             });
+            let delivery = match &frame {
+                Frame::Request(request) => {
+                    state.server.invocation_delivery_authority(&request.message)
+                }
+                _ => None,
+            };
 
             let answer = match frame {
                 Frame::Request(request) => Some(Frame::Response(
@@ -95,7 +101,11 @@ where
                     failure(Code::ProtocolViolation, "unexpected message direction"),
                 )),
             };
-            Completion { answer, replay }
+            Completion {
+                answer,
+                replay,
+                delivery,
+            }
         });
         None
     }

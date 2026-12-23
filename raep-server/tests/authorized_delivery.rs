@@ -82,11 +82,17 @@ impl OperationHandler for Work {
         &'a self,
         _: &'a InvocationContext,
         _: &'a ResourceRef,
-        _: Value,
+        input: Value,
     ) -> RuntimeFuture<'a, InvocationOutcome<Value>> {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.allowed.store(false, Ordering::SeqCst);
+            if input == json!(true) {
+                return Err(RuntimeError::Failed {
+                    message: "private failure".into(),
+                    retryable: false,
+                });
+            }
             Ok(InvocationOutcome::Returned(json!("private")))
         })
     }
@@ -177,9 +183,36 @@ async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
         Response::Rejected(_)
     ));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(grants.checks.load(Ordering::SeqCst), 2);
+    // An authorized replay returns the original result without executing again.
+    allowed.store(true, Ordering::SeqCst);
+    grants.checks.store(10, Ordering::SeqCst);
+    assert!(matches!(dispatch(request.clone()).await,
+        Response::Invoked(InvocationOutcome::Returned(value)) if value == json!("private")));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     // Permit admission, then revoke before delivery on the replay as well.
     allowed.store(true, Ordering::SeqCst);
     grants.checks.store(0, Ordering::SeqCst);
-    assert!(matches!(dispatch(request).await, Response::Rejected(_)));
+    assert!(matches!(
+        dispatch(request.clone()).await,
+        Response::Rejected(_)
+    ));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(grants.checks.load(Ordering::SeqCst), 2);
+    let Request::Invoke(mut failed) = request else {
+        panic!("expected invocation")
+    };
+    failed.invocation = InvocationId::generate();
+    failed.input = json!(true);
+    allowed.store(true, Ordering::SeqCst);
+    grants.checks.store(0, Ordering::SeqCst);
+    assert!(matches!(
+        dispatch(Request::Invoke(failed)).await,
+        Response::Rejected(raep_types::ProtocolError {
+            code: raep_types::ErrorCode::Standard(raep_types::StandardErrorCode::Forbidden),
+            ..
+        })
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(grants.checks.load(Ordering::SeqCst), 2);
 }

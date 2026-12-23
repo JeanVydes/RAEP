@@ -6,7 +6,8 @@ use crate::{
 use raep_ports::Authorizer;
 use raep_types::{AttachmentId, Request, Response};
 
-pub(crate) struct InvocationDelivery {
+/// Opaque invocation binding to recheck before handing a response to a carrier.
+pub struct InvocationDelivery {
     attachment: AttachmentId,
     check: raep_ports::ScopeCheck,
     controller_required: bool,
@@ -22,18 +23,17 @@ impl ProtocolServer {
         result: Result<Response, ServerError>,
     ) -> Result<Response, ServerError> {
         match (result, delivery) {
-            (Ok(response @ Response::Invoked(_)), Some(authority)) => {
+            (result, Some(authority)) => {
                 self.authorize_invocation_delivery(authorizer, connection, &authority, clock)
                     .await?;
-                Ok(response)
+                result
             }
             (result, _) => result,
         }
     }
-    pub(crate) fn invocation_delivery_authority(
-        &self,
-        request: &Request,
-    ) -> Option<InvocationDelivery> {
+    /// Capture the binding of an invocation before dispatch. This grants no access.
+    #[must_use]
+    pub fn invocation_delivery_authority(&self, request: &Request) -> Option<InvocationDelivery> {
         let Request::Invoke(input) = request else {
             return None;
         };
@@ -49,6 +49,26 @@ impl ProtocolServer {
         })
     }
 
+    /// Recheck a response immediately before carrier handoff, including after queuing.
+    ///
+    /// # Errors
+    /// Rejects expired connections, changed permissions and detached resources.
+    pub async fn check_invocation_delivery<A: Authorizer + Sync>(
+        &self,
+        authorizer: &A,
+        connection: &ConnectionContext,
+        delivery: &InvocationDelivery,
+        now_millis: i64,
+    ) -> Result<(), ServerError> {
+        self.authorize_invocation_delivery(
+            authorizer,
+            connection,
+            delivery,
+            &RequestClock::new(now_millis),
+        )
+        .await
+    }
+
     pub(crate) async fn authorize_invocation_delivery<A: Authorizer + Sync>(
         &self,
         authorizer: &A,
@@ -57,10 +77,10 @@ impl ProtocolServer {
         clock: &RequestClock,
     ) -> Result<(), ServerError> {
         self.validate_connection(connection, clock.now()?)?;
-        self.authorize(authorizer, connection, &delivery.check)
-            .await?;
         let (session, generation) = self.find_binding(connection, &delivery.attachment)?;
         self.require_bound_resource(connection, session.id(), &delivery.check.resource)
+            .await?;
+        self.authorize(authorizer, connection, &delivery.check)
             .await?;
         self.validate_connection(connection, clock.now()?)?;
         let state = session.state();
