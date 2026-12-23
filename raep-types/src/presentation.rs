@@ -18,7 +18,7 @@
 mod validation;
 pub use validation::{PresentationError, PresentationLimits};
 
-use crate::{Domain, OperationContractId, PresentationVocabulary, ResourceRef, ViewId};
+use crate::{Domain, OperationReference, PresentationVocabulary, ResourceRef, ViewId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -65,13 +65,13 @@ pub struct View<D: Domain> {
 pub struct ValidatedView<D: Domain>(View<D>);
 
 impl<D: Domain> ValidatedView<D> {
-    /// Exact contract references to check against the authorized catalog.
-    /// Includes every operation reported by the domain root and fallback;
-    /// all target this view's resource.
-    pub fn operations(&self) -> Vec<OperationContractId> {
-        let mut operations = self.0.root.operations();
+    /// Exact operation references to check against the authorized catalog.
+    /// Includes every operation reported by the domain root and fallback, with
+    /// the exact resource each reference targets.
+    pub fn operations(&self) -> Vec<OperationReference<D::Resource>> {
+        let mut operations = self.0.root.operations(&self.0.resource);
         if let Some(fallback) = &self.0.fallback {
-            operations.extend(fallback.operations());
+            operations.extend(fallback.operations(&self.0.resource));
         }
         operations
     }

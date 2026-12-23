@@ -3,8 +3,8 @@
 
 use raep_ports::{Authorizer, ScopeCheck};
 use raep_types::{
-    AttachMode, Domain, Envelope, Event, InteractionEvent, ResourceRef, Scope, SessionId,
-    StandardCapability, StandardScope,
+    AttachMode, Domain, Envelope, Event, InteractionChallenge, InteractionEvent, InteractionRoute,
+    ResourceRef, Scope, SessionId, StandardCapability, StandardScope,
 };
 
 use crate::{connection::ConnectionContext, server::ProtocolServer, ServerError};
@@ -44,7 +44,9 @@ impl<D: Domain> ProtocolServer<D> {
                 let InteractionEvent::Opened(opened) = &observed.value else {
                     return Ok(event);
                 };
-                let supported = D::interaction_request_supported(&opened.request, support);
+                let supported = D::interaction_request_supported(&opened.request, support)
+                    && (opened.request.route() != InteractionRoute::ClientTools
+                        || support.contains(StandardCapability::ClientTools));
                 if *mode != AttachMode::Controller || !supported {
                     return Ok(event.withheld());
                 }
@@ -102,6 +104,7 @@ impl<D: Domain> ProtocolServer<D> {
                 .authorized_view(
                     authorizer,
                     connection,
+                    session,
                     view.clone(),
                     *mode == AttachMode::Controller,
                 )

@@ -138,8 +138,10 @@ An identifier, a resource reference or a visible event is not authority.
 ## Implement or verify another peer
 
 Read the [normative RFC](https://github.com/JeanVydes/RAEP/blob/main/rfc.md),
-[JSON Schema](https://github.com/JeanVydes/RAEP/blob/main/schemas.json)
-and positive and negative vectors **at the same revision**. The links here
+[JSON Schema for the reference domain](https://github.com/JeanVydes/RAEP/blob/main/schemas.json)
+and positive and negative vectors **at the same revision**. The checked-in schema
+and vectors instantiate `raep_reference::ReferenceDomain`; a deployment with its
+own `Domain` generates its own schema from `raep_types::Frame<YourDomain>`. The links here
 track `main`. The schema describes shape, not authorization, ordering or
 recovery. Exercise those separately. From the workspace, with Python 3:
 

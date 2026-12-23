@@ -4,6 +4,8 @@ use raep_types::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod implementation;
+
 /// Marker for the service-operations domain.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ServiceDomain;
@@ -137,6 +139,9 @@ pub struct ServiceChallenge {
     pub action: String,
     /// Public detail.
     pub detail: String,
+    /// Whether this challenge routes to the client-tools port.
+    #[serde(default)]
+    pub client_tools: bool,
 }
 
 /// Domain interaction answer.
@@ -146,10 +151,24 @@ pub struct ServiceDecision {
     pub action: String,
     /// Whether the action is accepted.
     pub accept: bool,
+    /// Whether this answer routes to the client-tools port.
+    #[serde(default)]
+    pub client_tools: bool,
+    /// Optional resource reference carried by the answer.
+    #[serde(default)]
+    pub resource: Option<ResourceRef<ServiceResource>>,
 }
 
 impl InteractionChallenge for ServiceChallenge {
     type Answer = ServiceDecision;
+
+    fn route(&self) -> InteractionRoute {
+        if self.client_tools {
+            InteractionRoute::ClientTools
+        } else {
+            InteractionRoute::Application
+        }
+    }
 
     fn accepts(&self, answer: &Self::Answer) -> bool {
         self.action == answer.action
@@ -185,6 +204,9 @@ pub enum ServiceWidget {
         operation: OperationContractId,
         /// Control caption.
         caption: String,
+        /// Optional target resource; absent means the view's resource.
+        #[serde(default)]
+        resource: Option<ResourceRef<ServiceResource>>,
     },
 }
 
@@ -195,104 +217,4 @@ pub struct RackSlot {
     pub name: String,
     /// Nested widget.
     pub widget: Box<ServiceWidget>,
-}
-
-impl Domain for ServiceDomain {
-    type Agent = ServiceFront;
-    type AgentId = String;
-    type Resource = ServiceResource;
-    type ResourceKind = ServiceResourceKind;
-    type SessionTarget = ServiceRequest;
-
-    type MessageId = String;
-    type Message = ServiceMessage;
-    type MessageEvent = ServiceProgress;
-    type Content = ServiceDocument;
-    type ContentPart = ServiceFragment;
-
-    type ToolCallId = String;
-    type ToolCall = ServiceJob;
-    type ToolProgress = ServiceJobProgress;
-    type ToolResult = ServiceJobResult;
-
-    type Reasoning = ServiceNote;
-    type Usage = ServiceMeter;
-    type Activity = ServiceActivity;
-
-    type InteractionRequest = ServiceChallenge;
-    type InteractionAnswer = ServiceDecision;
-    type Presentation = ServiceWidget;
-
-    fn agent_id(agent: &Self::Agent) -> &Self::AgentId {
-        &agent.service
-    }
-
-    fn resource_kind(resource: &Self::Resource) -> Self::ResourceKind {
-        match resource {
-            ServiceResource::Service(_) => ServiceResourceKind::Service,
-            ServiceResource::Ticket(_) => ServiceResourceKind::Ticket,
-        }
-    }
-
-    fn session_target_resource(target: &Self::SessionTarget) -> ResourceRef<Self::Resource> {
-        ResourceRef::Domain(ServiceResource::Service(target.service.clone()))
-    }
-
-    fn message_resource_references(message: &Self::Message) -> Vec<ResourceRef<Self::Resource>> {
-        message
-            .fragments
-            .iter()
-            .filter_map(|fragment| fragment.reference.clone())
-            .collect()
-    }
-
-    fn content_resource_references(content: &Self::Content) -> Vec<ResourceRef<Self::Resource>> {
-        content
-            .fragments
-            .iter()
-            .filter_map(|fragment| fragment.reference.clone())
-            .collect()
-    }
-
-    fn content_part_resource_references(
-        part: &Self::ContentPart,
-    ) -> Vec<ResourceRef<Self::Resource>> {
-        part.reference.iter().cloned().collect()
-    }
-
-    fn interaction_answer_resource_references(
-        _answer: &Self::InteractionAnswer,
-    ) -> Vec<ResourceRef<Self::Resource>> {
-        Vec::new()
-    }
-
-    fn message_supported(_message: &Self::Message, _negotiated: &CapabilitySet) -> bool {
-        true
-    }
-
-    fn content_supported(_content: &Self::Content, _negotiated: &CapabilitySet) -> bool {
-        true
-    }
-
-    fn content_part_supported(_part: &Self::ContentPart, _negotiated: &CapabilitySet) -> bool {
-        true
-    }
-
-    fn interaction_request_supported(
-        _request: &Self::InteractionRequest,
-        _negotiated: &CapabilitySet,
-    ) -> bool {
-        true
-    }
-
-    fn interaction_answer_supported(
-        _answer: &Self::InteractionAnswer,
-        _negotiated: &CapabilitySet,
-    ) -> bool {
-        true
-    }
-
-    fn interaction_answer_route(_answer: &Self::InteractionAnswer) -> InteractionRoute {
-        InteractionRoute::Application
-    }
 }

@@ -1,0 +1,11 @@
+[package]
+name = "external-raep-consumer"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+raep-client = { path = "../../../raep-client" }
+service-domain = { path = "service-domain" }

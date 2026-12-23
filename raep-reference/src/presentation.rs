@@ -168,6 +168,8 @@ pub enum FieldKind {
 }
 
 impl raep_types::PresentationVocabulary for Component {
+    type Resource = crate::ReferenceResource;
+
     fn validate(
         &self,
         limits: &raep_types::PresentationLimits,
@@ -176,7 +178,10 @@ impl raep_types::PresentationVocabulary for Component {
         validation::validate_component(self, limits, 1, &mut budget)
     }
 
-    fn operations(&self) -> Vec<OperationContractId> {
-        validation::operations(self)
+    fn operations(
+        &self,
+        default_resource: &crate::ResourceRef,
+    ) -> Vec<raep_types::OperationReference<crate::ReferenceResource>> {
+        validation::operations(self, default_resource)
     }
 }

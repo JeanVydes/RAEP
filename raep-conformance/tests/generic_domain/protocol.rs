@@ -35,7 +35,13 @@ async fn second_domain_runs_without_agents_and_with_its_own_presentation() {
     let validated =
         ValidatedView::<ServiceDomain>::new(presented.clone(), &PresentationLimits::default())
             .unwrap();
-    assert_eq!(validated.operations(), vec![inspect_contract()]);
+    assert_eq!(
+        validated.operations(),
+        vec![OperationReference {
+            contract: inspect_contract(),
+            resource: service_resource(),
+        }]
+    );
     let ServiceWidget::Rack { slots, .. } = &presented.root else {
         panic!("expected a widget rack")
     };
@@ -104,7 +110,7 @@ async fn second_domain_runs_without_agents_and_with_its_own_presentation() {
             id: "svc-denied".into(),
             fragments: vec![ServiceFragment {
                 text: "ticket".into(),
-                reference: Some(ticket),
+                reference: Some(ticket.clone()),
             }],
         },
     });
@@ -152,6 +158,73 @@ async fn second_domain_runs_without_agents_and_with_its_own_presentation() {
     assert_eq!(opened.request.action, "confirm");
     assert_eq!(opened.request.detail, "svc-1");
 
+    let (status, reply) = peer
+        .exchange(Request::StreamInput(StreamInputRequest {
+            attachment: attachment.clone(),
+            invocation: InvocationId::generate(),
+            message: "svc-1".into(),
+            index: 0,
+            chunk: InputChunk::Part(ServiceFragment {
+                text: "late".into(),
+                reference: Some(ticket.clone()),
+            }),
+        }))
+        .await;
+    assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+    assert!(matches!(reply, Response::Rejected(_)));
+
+    let (status, reply) = peer
+        .exchange(Request::Steer(SteerRequest {
+            attachment: attachment.clone(),
+            invocation: InvocationId::generate(),
+            execution: execution.clone(),
+            content: ServiceDocument {
+                fragments: vec![ServiceFragment {
+                    text: "change".into(),
+                    reference: Some(ticket.clone()),
+                }],
+            },
+        }))
+        .await;
+    assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+    assert!(matches!(reply, Response::Rejected(_)));
+
+    let (status, rejected) = peer
+        .exchange(Request::RespondInteraction(InteractionResponse {
+            attachment: attachment.clone(),
+            invocation: InvocationId::generate(),
+            interaction: opened.id.clone(),
+            answer: ServiceDecision {
+                action: "confirm".into(),
+                accept: true,
+                client_tools: true,
+                resource: None,
+            },
+        }))
+        .await;
+    assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(matches!(
+        rejected,
+        Response::Rejected(error)
+            if error.code == ErrorCode::Standard(StandardErrorCode::CapabilityRequired)
+    ));
+
+    let (status, rejected) = peer
+        .exchange(Request::RespondInteraction(InteractionResponse {
+            attachment: attachment.clone(),
+            invocation: InvocationId::generate(),
+            interaction: opened.id.clone(),
+            answer: ServiceDecision {
+                action: "confirm".into(),
+                accept: true,
+                client_tools: false,
+                resource: Some(ticket.clone()),
+            },
+        }))
+        .await;
+    assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+    assert!(matches!(rejected, Response::Rejected(_)));
+
     let (status, rejected) = peer
         .exchange(Request::RespondInteraction(InteractionResponse {
             attachment: attachment.clone(),
@@ -160,6 +233,8 @@ async fn second_domain_runs_without_agents_and_with_its_own_presentation() {
             answer: ServiceDecision {
                 action: "different".into(),
                 accept: true,
+                client_tools: false,
+                resource: None,
             },
         }))
         .await;
@@ -178,6 +253,8 @@ async fn second_domain_runs_without_agents_and_with_its_own_presentation() {
             answer: ServiceDecision {
                 action: "confirm".into(),
                 accept: true,
+                client_tools: false,
+                resource: Some(service_resource()),
             },
         }))
         .await;

@@ -42,13 +42,14 @@ impl<D: Domain> ProtocolServer<D> {
         &self,
         connection: &ConnectionContext,
         attachment: &AttachmentId,
-    ) -> Result<AttachMode, ServerError> {
+    ) -> Result<(AttachMode, raep_types::SessionId), ServerError> {
         let (session, generation) = self.find_binding(connection, attachment)?;
         let state = session.state();
-        state
+        let mode = state
             .attachments
             .mode_for_generation(attachment, connection.principal(), generation)
-            .ok_or(ServerError::NotAuthorizedAttachment)
+            .ok_or(ServerError::NotAuthorizedAttachment)?;
+        Ok((mode, session.id().clone()))
     }
 
     pub(crate) async fn resolve(
@@ -84,12 +85,18 @@ impl<D: Domain> ProtocolServer<D> {
         if raw.resource != target {
             return Err(ServerError::ResourceUnavailable);
         }
-        let role = self.read_role(connection, &request.attachment)?;
+        let (role, session) = self.read_role(connection, &request.attachment)?;
         let view = self
-            .authorized_view(authorizer, connection, raw, role == AttachMode::Controller)
+            .authorized_view(
+                authorizer,
+                connection,
+                &session,
+                raw,
+                role == AttachMode::Controller,
+            )
             .await?;
         // A takeover during action authorization invalidates the projection.
-        if self.read_role(connection, &request.attachment)? != role {
+        if self.read_role(connection, &request.attachment)?.0 != role {
             return Err(ServerError::NotAuthorizedAttachment);
         }
         Ok(Response::Presentation(view.into_view()))
@@ -99,32 +106,34 @@ impl<D: Domain> ProtocolServer<D> {
         &self,
         authorizer: &A,
         connection: &ConnectionContext,
+        session: &raep_types::SessionId,
         raw: View<D>,
         allow_actions: bool,
     ) -> Result<ValidatedView<D>, ServerError> {
         let view = ValidatedView::<D>::new(raw, &PresentationLimits::default())
             .map_err(|_| ServerError::InvalidDurableBinding)?;
-        let target = &view.as_view().resource;
         self.runtime
             .operations()
             .validate_view(&view, connection.capabilities())
             .map_err(|_| ServerError::CapabilityRequired)?;
-        for contract in view.operations() {
+        for reference in view.operations() {
             if !allow_actions {
                 return Err(ServerError::Forbidden);
             }
+            self.require_bound_resource(connection, session, &reference.resource)
+                .await?;
             let descriptor = self
                 .runtime
                 .operations()
-                .get(&contract)
+                .get(&reference.contract)
                 .ok_or(ServerError::ResourceUnavailable)?;
             self.authorize(
                 authorizer,
                 connection,
                 &ScopeCheck {
                     scope: descriptor.scope.clone(),
-                    resource: target.clone(),
-                    operation: Some(contract),
+                    resource: reference.resource,
+                    operation: Some(reference.contract),
                 },
             )
             .await?;

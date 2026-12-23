@@ -4,7 +4,7 @@ use raep_core::OperationKey;
 use raep_ports::{
     AgentDiscovery, ExecutionControl, ExecutionObservationPort, InteractionAccess,
     InvocationContext, ObservationCursor, ResourceAccess, RuntimeError, RuntimeFuture,
-    SessionAccess,
+    SessionAccess, Steering, StreamingInput,
 };
 use raep_types::*;
 use std::{
@@ -58,6 +58,16 @@ impl ServiceHost {
         Self {
             state: Arc::new(Mutex::new(State::default())),
         }
+    }
+
+    /// Whether the execution has published a terminal lifecycle observation.
+    pub fn is_settled(&self, execution: &ExecutionId) -> bool {
+        self.lock().runs.get(execution).is_some_and(|run| {
+            matches!(
+                run.events.last(),
+                Some(Event::Execution(payload)) if payload.observation.is_terminal()
+            )
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -152,6 +162,7 @@ impl ExecutionControl<ServiceDomain> for ServiceHost {
             let request = ServiceChallenge {
                 action: "confirm".into(),
                 detail: message.id,
+                client_tools: false,
             };
             let opened = InteractionOpened {
                 id: challenge.clone(),
@@ -161,6 +172,14 @@ impl ExecutionControl<ServiceDomain> for ServiceHost {
             let events = vec![
                 phase(&execution, ExecutionLifecycle::Admitted),
                 phase(&execution, ExecutionLifecycle::Active),
+                Event::Execution(ExecutionObservationPayload {
+                    execution_id: execution.clone(),
+                    observation: ExecutionObservation::Activities(ActivitySet {
+                        active: vec![ServiceActivity {
+                            label: "awaiting-decision".into(),
+                        }],
+                    }),
+                }),
                 Event::Message(Observed {
                     execution: execution.clone(),
                     value: ServiceProgress {
@@ -242,5 +261,35 @@ impl ExecutionObservationPort<ServiceDomain> for ServiceHost {
                 event.clone(),
             )))
         })
+    }
+}
+
+impl Steering<ServiceDomain> for ServiceHost {
+    fn steer<'a>(
+        &'a self,
+        _ctx: &'a InvocationContext<ServiceResource>,
+        request: &'a SteerRequest<ServiceDomain>,
+    ) -> RuntimeFuture<'a, SteeringUpdate> {
+        Box::pin(async move {
+            let state = self.lock();
+            if !state.runs.contains_key(&request.execution) {
+                return Err(RuntimeError::NotFound);
+            }
+            Ok(SteeringUpdate {
+                execution: request.execution.clone(),
+                invocation: request.invocation.clone(),
+                state: SteeringState::Accepted,
+            })
+        })
+    }
+}
+
+impl StreamingInput<ServiceDomain> for ServiceHost {
+    fn append<'a>(
+        &'a self,
+        _ctx: &'a InvocationContext<ServiceResource>,
+        request: &'a StreamInputRequest<ServiceDomain>,
+    ) -> RuntimeFuture<'a, String> {
+        Box::pin(async move { Ok(request.message.clone()) })
     }
 }

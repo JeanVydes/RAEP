@@ -1,21 +1,33 @@
 //! Domain-owned presentation validation for the service widget vocabulary.
-use super::domain::ServiceWidget;
+use super::domain::{ServiceResource, ServiceWidget};
 use raep_types::{
-    OperationContractId, PresentationError, PresentationLimits, PresentationVocabulary,
+    OperationReference, PresentationError, PresentationLimits, PresentationVocabulary, ResourceRef,
 };
 
 impl PresentationVocabulary for ServiceWidget {
+    type Resource = ServiceResource;
+
     fn validate(&self, limits: &PresentationLimits) -> Result<(), PresentationError> {
         let mut budget = limits.max_nodes;
         validate_widget(self, limits, 1, &mut budget)
     }
 
-    fn operations(&self) -> Vec<OperationContractId> {
+    fn operations(
+        &self,
+        default_resource: &ResourceRef<ServiceResource>,
+    ) -> Vec<OperationReference<ServiceResource>> {
         let mut operations = Vec::new();
         let mut pending = vec![self];
         while let Some(widget) = pending.pop() {
             match widget {
-                ServiceWidget::Command { operation, .. } => operations.push(operation.clone()),
+                ServiceWidget::Command {
+                    operation,
+                    resource,
+                    ..
+                } => operations.push(OperationReference {
+                    contract: operation.clone(),
+                    resource: resource.clone().unwrap_or_else(|| default_resource.clone()),
+                }),
                 ServiceWidget::Rack { slots, .. } => {
                     pending.extend(slots.iter().map(|slot| slot.widget.as_ref()));
                 }
@@ -59,7 +71,9 @@ fn validate_widget(
             }
         }
         ServiceWidget::Banner { text } => validate_text(text, limits)?,
-        ServiceWidget::Command { operation, caption } => {
+        ServiceWidget::Command {
+            operation, caption, ..
+        } => {
             validate_text(operation.name.as_str(), limits)?;
             validate_text(operation.version.as_str(), limits)?;
             validate_text(caption, limits)?;

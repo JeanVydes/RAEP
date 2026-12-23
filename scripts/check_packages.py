@@ -95,7 +95,11 @@ def main():
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     folder = Path(metadata["target_directory"]) / "package"
     libraries = {p["name"]: p for p in metadata["packages"] if p["publish"] != []}
-    expected = {p.parent.name for p in ROOT.glob("raep-*/Cargo.toml")}
+    expected = {
+        path.parent.name
+        for path in ROOT.glob("raep-*/Cargo.toml")
+        if tomllib.loads(path.read_text()).get("package", {}).get("publish") is not False
+    }
     require(len(expected) == 10 and expected == libraries.keys(), "unexpected package set")
     for package in libraries.values():
         require(package["publish"] in (None, ["crates-io"])

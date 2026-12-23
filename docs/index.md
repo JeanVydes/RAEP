@@ -9,8 +9,10 @@ credentials, policy and private history.
 Read the [normative RFC](https://github.com/JeanVydes/RAEP/blob/main/rfc.md)
 for behavior and the [generated wire reference](frame-index.md) for the
 vocabulary. Validate frame shape with the
-[JSON Schema](https://github.com/JeanVydes/RAEP/blob/main/schemas.json)
+[JSON Schema for the reference domain](https://github.com/JeanVydes/RAEP/blob/main/schemas.json)
 and check both accepted and rejected [vectors](https://github.com/JeanVydes/RAEP/blob/main/vectors.json).
+Both artifacts instantiate `raep_reference::ReferenceDomain`; a deployment with
+another `raep_types::Domain` generates its own schema from `Frame<YourDomain>`.
 The repository links track `main`. Pin all artifacts to the same revision
 when testing a specific peer.
 

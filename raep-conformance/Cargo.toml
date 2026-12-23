@@ -22,6 +22,7 @@ raep-server.workspace = true
 raep-core.workspace = true
 
 [dev-dependencies]
+raep-net.workspace = true
 raep-client.workspace = true
 futures-lite = "2"
 raep-transport.workspace = true

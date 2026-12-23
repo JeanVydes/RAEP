@@ -1231,6 +1231,7 @@ dependencies = [
  "raep-core",
  "raep-http",
  "raep-memory",
+ "raep-net",
  "raep-ports",
  "raep-reference",
  "raep-server",

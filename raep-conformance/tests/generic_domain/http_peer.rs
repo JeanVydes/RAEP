@@ -88,6 +88,20 @@ async fn post(
 impl ServicePeer {
     /// Starts a real router with the service-domain runtime and presentation.
     pub async fn start(host: &ServiceHost) -> Self {
+        Self::start_with_presentation(
+            host,
+            Arc::new(ServiceDashboard {
+                contract: inspect_contract(),
+            }),
+        )
+        .await
+    }
+
+    /// Starts a real router with a caller-supplied domain presentation provider.
+    pub async fn start_with_presentation(
+        host: &ServiceHost,
+        presentation: Arc<dyn raep_ports::Presentation<ServiceDomain>>,
+    ) -> Self {
         let host = Arc::new(host.clone());
         let runtime = RuntimeBinding::<ServiceDomain>::new(
             host.clone(),
@@ -98,9 +112,9 @@ impl ServicePeer {
             host.clone(),
             build_registry().unwrap(),
         )
-        .with_presentation(Arc::new(ServiceDashboard {
-            contract: inspect_contract(),
-        }));
+        .with_presentation(presentation)
+        .with_steering(host.clone())
+        .with_streaming_input(host.clone());
         let server =
             ProtocolServer::<ServiceDomain>::with_runtime(ServerConfig::default(), runtime)
                 .unwrap();
@@ -114,9 +128,11 @@ impl ServicePeer {
             (),
             Control::Negotiate(Negotiate {
                 client: ClientId::generate(),
-                capabilities: vec![AdvertisedCapability::Known(
-                    StandardCapability::Presentation,
-                )],
+                capabilities: vec![
+                    AdvertisedCapability::Known(StandardCapability::Presentation),
+                    AdvertisedCapability::Known(StandardCapability::Steering),
+                    AdvertisedCapability::Known(StandardCapability::StreamingInput),
+                ],
             }),
         ));
         let (status, reply) = post(&router, None, &negotiation).await;

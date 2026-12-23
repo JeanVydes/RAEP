@@ -202,7 +202,10 @@ async fn extensions(
         return Err("missing editor actions".into());
     };
     let view = ValidatedView::new(view, &PresentationLimits::default())?;
-    if !view.operations().contains(&count) {
+    if !view.operations().iter().any(|reference| {
+        reference.contract == count
+            && reference.resource == ResourceRef::Session(binding.session.clone())
+    }) {
         return Err("missing count action".into());
     }
     for (contract, input, expected) in [

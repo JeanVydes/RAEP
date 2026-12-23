@@ -45,6 +45,15 @@ pub enum ApprovalDecision {
 impl raep_types::InteractionChallenge for InteractionRequest {
     type Answer = InteractionAnswer;
 
+    fn route(&self) -> raep_types::InteractionRoute {
+        match self {
+            Self::ClientTool(_) => raep_types::InteractionRoute::ClientTools,
+            Self::Approval(_) | Self::Input(_) | Self::Extension(_) => {
+                raep_types::InteractionRoute::Application
+            }
+        }
+    }
+
     fn accepts(&self, answer: &InteractionAnswer) -> bool {
         match (self, answer) {
             (Self::Approval(_), InteractionAnswer::Approval(_))

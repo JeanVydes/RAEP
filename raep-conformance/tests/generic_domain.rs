@@ -4,12 +4,20 @@
 mod auth;
 #[path = "generic_domain/client.rs"]
 mod client;
+#[path = "generic_domain/e2e.rs"]
+mod e2e;
 #[path = "generic_domain/http_peer.rs"]
 mod http_peer;
+#[path = "generic_domain/identity.rs"]
+mod identity;
+#[path = "generic_domain/observations.rs"]
+mod observations;
 #[path = "generic_domain/presentation.rs"]
 mod presentation;
 #[path = "generic_domain/protocol.rs"]
 mod protocol;
+#[path = "generic_domain/resource_boundary.rs"]
+mod resource_boundary;
 mod service_domain;
 pub(crate) use raep_types::*;
 pub(crate) use service_domain::*;

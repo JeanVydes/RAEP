@@ -2,10 +2,13 @@
 
 **RAEP 2.0 · Draft specification.** The [wire reference](docs/frame-index.md)
 identifies the accepted version, message kinds, optional mechanisms and their
-dependencies. The [JSON Schema](schemas.json) defines the complete JSON
-representation, including discriminators, field names, encodings, bounds
-and nullability. This document defines behavior. All three are normative.
-The [examples of accepted and rejected frames](vectors.json) are informative.
+dependencies. The [JSON Schema](schemas.json) is the generated schema for the
+reference domain (`raep_reference::ReferenceDomain`), including discriminators,
+field names, encodings, bounds and nullability; it is not a universal domain
+vocabulary. Each deployment generates its own schema from its `raep_types::Domain`
+through `raep_types::Frame<YourDomain>`. This document defines behavior. The
+[examples of accepted and rejected frames](vectors.json) are informative and use
+the same reference domain.
 
 A conforming implementation MUST satisfy the requirements below. MUST and
 MUST NOT state requirements; SHOULD permits a justified exception; MAY
@@ -85,6 +88,12 @@ identifies itself and offers its supported mechanisms in negotiate. Welcome
 identifies the resulting connection and its operational set. Authentication
 is required before access to protected information. Do not treat the server's
 initial offer or the client's offer as agreed support.
+
+Domain vocabulary compatibility is not negotiated by RAEP 2.0. Hello,
+Negotiate and Welcome are domain-neutral, so a peer using another `Domain`
+can complete negotiation before a domain-specific payload fails to decode.
+Both peers MUST use the same `Domain` contract; `schemas.json` describes only
+the reference domain.
 
 Start with installed mechanisms enabled by configuration. Intersect with the
 peer's recognized offers. Repeatedly remove each entry missing any required
@@ -555,9 +564,10 @@ defines the inventory. In addition to durability:
   domain-defined presentation value. RAEP owns view identity, revision,
   resource correlation, authorization, delivery, replay, overall limits and
   the check that every operation reference in the view names an authorized,
-  applicable, negotiated contract. The domain MUST validate its own structure
-  and report its operation references through a mandatory typed boundary;
-  decoding alone is never validation. Its negotiated query returns a
+  applicable, negotiated contract for its exact target resource. The domain
+  MUST validate its own structure and report every operation reference and
+  target resource through a mandatory typed boundary; decoding alone is never
+  validation. Authorizing a view never authorizes a later invocation. Its negotiated query returns a
   correlated response rather than inventing a stream position. Published view
   updates are sequenced events. Discard stale revisions and validate before
   rendering. Check actions like ordinary invocations. Ignoring a view must not

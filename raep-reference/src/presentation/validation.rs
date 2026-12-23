@@ -1,6 +1,7 @@
 //! Validation and operation-reference discovery for the reference vocabulary.
 use super::Component;
-use raep_types::{OperationContractId, PresentationError, PresentationLimits};
+use crate::{ReferenceResource, ResourceRef};
+use raep_types::{OperationReference, PresentationError, PresentationLimits};
 
 pub(super) fn validate_component(
     component: &Component,
@@ -99,13 +100,19 @@ pub(super) fn validate_component(
     Ok(())
 }
 
-pub(super) fn operations(component: &Component) -> Vec<OperationContractId> {
+pub(super) fn operations(
+    component: &Component,
+    default_resource: &ResourceRef,
+) -> Vec<OperationReference<ReferenceResource>> {
     let mut operations = Vec::new();
     let mut pending = vec![component];
     while let Some(node) = pending.pop() {
         match node {
             Component::Action { operation, .. } | Component::Form { operation, .. } => {
-                operations.push(operation.clone());
+                operations.push(OperationReference {
+                    contract: operation.clone(),
+                    resource: default_resource.clone(),
+                });
             }
             Component::Group { children, .. }
             | Component::List {

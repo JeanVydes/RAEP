@@ -209,8 +209,8 @@ impl<D: Domain> OperationRegistry<D> {
         if !negotiated.contains(StandardCapability::Presentation) {
             return Err(OperationError::Capability);
         }
-        for id in view.operations() {
-            self.applicable(&id, &view.as_view().resource, negotiated)?;
+        for reference in view.operations() {
+            self.applicable(&reference.contract, &reference.resource, negotiated)?;
         }
         Ok(())
     }

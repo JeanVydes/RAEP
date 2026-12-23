@@ -11,7 +11,7 @@ use crate::{
     CapabilitySet, OperationContractId, PresentationError, PresentationLimits, ResourceRef,
 };
 use schemars::JsonSchema;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::fmt::Debug;
 use std::hash::Hash;
 
@@ -47,18 +47,37 @@ pub trait InteractionChallenge: DomainValue {
     /// Answer accepted by this challenge.
     type Answer: DomainValue;
 
+    /// Delivery route this challenge commits to. The protocol rejects an
+    /// answer whose [`InteractionRoute`] differs from this original route.
+    fn route(&self) -> InteractionRoute;
+
     /// Checks semantic compatibility between the challenge and an answer,
     /// independent of authority, expiry and correlation.
     fn accepts(&self, answer: &Self::Answer) -> bool;
+}
+
+/// Exact operation reference carried by a presentation, including its target
+/// resource. RAEP validates the contract and authorizes `resource`, never only
+/// the view's own resource.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OperationReference<R> {
+    /// Exact operation contract name and version.
+    pub contract: OperationContractId,
+    /// Resource the represented action targets.
+    pub resource: ResourceRef<R>,
 }
 
 /// A domain-defined presentation vocabulary.
 ///
 /// RAEP owns view identity, revision ordering, resource binding, authorization,
 /// delivery, replay, operation-reference checks and overall byte limits.
-/// The domain validates its own structure and reports the authorized
-/// operation references it contains.
+/// The domain validates its own structure and reports every operation
+/// reference, with its exact target resource, that it contains.
 pub trait PresentationVocabulary: DomainValue {
+    /// Resource vocabulary of this presentation.
+    type Resource;
+
     /// Validates the domain vocabulary against the caller's limits.
     ///
     /// # Errors
@@ -66,8 +85,12 @@ pub trait PresentationVocabulary: DomainValue {
     fn validate(&self, limits: &PresentationLimits) -> Result<(), PresentationError>;
 
     /// Exact operation references that must be checked against the registry,
-    /// negotiated capabilities and caller authorization.
-    fn operations(&self) -> Vec<OperationContractId>;
+    /// negotiated capabilities and caller authorization. References without a
+    /// more specific target must use `default_resource` (the view's resource).
+    fn operations(
+        &self,
+        default_resource: &ResourceRef<Self::Resource>,
+    ) -> Vec<OperationReference<Self::Resource>>;
 }
 
 /// Where an accepted interaction answer is delivered.
@@ -81,8 +104,12 @@ pub enum InteractionRoute {
 
 /// The complete application vocabulary used by one RAEP deployment.
 ///
-/// Implementations are domain declarations, not runtimes. Each type owns its
-/// semantic validation; RAEP owns every protocol mechanism around it.
+/// Implementations are static vocabulary declarations, not runtimes, service
+/// locators or policy engines: they hold no host state, perform no I/O and
+/// never grant authority. RAEP owns authentication, authorization, admission,
+/// lifecycle, ordering, replay and recovery. The methods on this trait are
+/// pure projections and semantic predicates used at those protocol boundaries;
+/// none replaces an authority decision.
 pub trait Domain: Sized + 'static {
     /// Public agent representation returned by discovery.
     type Agent: DomainValue;
@@ -127,7 +154,7 @@ pub trait Domain: Sized + 'static {
     /// Interaction answer vocabulary.
     type InteractionAnswer: DomainValue;
     /// Presentation root vocabulary.
-    type Presentation: PresentationVocabulary;
+    type Presentation: PresentationVocabulary<Resource = Self::Resource>;
 
     /// Minimal agent identity accessor for discovery and host correlation.
     fn agent_id(agent: &Self::Agent) -> &Self::AgentId;

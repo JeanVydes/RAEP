@@ -11,10 +11,14 @@ struct BareDomain;
 struct NoPresentation;
 
 impl PresentationVocabulary for NoPresentation {
+    type Resource = String;
     fn validate(&self, _limits: &PresentationLimits) -> Result<(), PresentationError> {
         Ok(())
     }
-    fn operations(&self) -> Vec<OperationContractId> {
+    fn operations(
+        &self,
+        _default_resource: &ResourceRef<Self::Resource>,
+    ) -> Vec<OperationReference<Self::Resource>> {
         Vec::new()
     }
 }
@@ -24,6 +28,9 @@ struct Challenge;
 
 impl InteractionChallenge for Challenge {
     type Answer = String;
+    fn route(&self) -> InteractionRoute {
+        InteractionRoute::Application
+    }
     fn accepts(&self, _answer: &Self::Answer) -> bool {
         true
     }

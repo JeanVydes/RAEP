@@ -1,10 +1,11 @@
 //! Reference application domain for RAEP examples, conformance fixtures and
 //! compatibility tests.
 //!
-//! This crate intentionally lives outside RAEP. It defines a rich agent/chat
-//! vocabulary and re-exports the protocol types specialized for
-//! [`ReferenceDomain`] so consumers can use the ordinary RAEP mechanisms
+//! This crate intentionally lives outside RAEP and is not published. It defines
+//! a rich agent/chat vocabulary and re-exports the protocol types specialized
+//! for [`ReferenceDomain`] so consumers can use the ordinary RAEP mechanisms
 //! without teaching the protocol about messages, tools, reasoning or widgets.
+//! Production protocol crates never depend on it.
 #![warn(missing_docs)]
 
 pub use raep_types::*;

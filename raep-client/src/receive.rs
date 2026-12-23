@@ -96,10 +96,11 @@ impl<D: Domain, C: Carrier<D>> Client<D, C> {
             ..
         }) = &event.message
         {
-            if !D::interaction_request_supported(
-                &opened.request,
-                &self.handshake.welcome.capabilities,
-            ) {
+            let capabilities = &self.handshake.welcome.capabilities;
+            if !D::interaction_request_supported(&opened.request, capabilities)
+                || (opened.request.route() == InteractionRoute::ClientTools
+                    && !capabilities.contains(StandardCapability::ClientTools))
+            {
                 return Err(ClientError::CapabilityRequired);
             }
         }

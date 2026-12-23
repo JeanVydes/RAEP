@@ -18,4 +18,7 @@ pub use correlation::*;
 pub use delivery::*;
 pub use errors::*;
 pub use presentation::*;
+/// Public wire types needed to build requests and interpret responses without
+/// adding a separate direct dependency on the protocol vocabulary crate.
+pub use raep_types as types;
 pub use recovery::*;

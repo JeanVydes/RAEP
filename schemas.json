@@ -1,48 +1,27 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Frame",
-  "description": "Transport boundary. Disjoint message names make the family unambiguous.",
-  "anyOf": [
-    {
-      "description": "Request direction.",
-      "$ref": "#/$defs/Envelope"
-    },
-    {
-      "description": "Response direction.",
-      "$ref": "#/$defs/Envelope2"
-    },
-    {
-      "description": "Event direction.",
-      "$ref": "#/$defs/Envelope3"
-    },
-    {
-      "description": "Control direction.",
-      "$ref": "#/$defs/Envelope4"
-    }
-  ],
+  "$comment": "Generated from raep_reference::ReferenceDomain. RAEP is domain-generic; generate the schema for your own Domain from raep_types::Frame<YourDomain>.",
   "$defs": {
     "Ack": {
+      "additionalProperties": false,
       "description": "Cumulative processing declaration, not proof of effects or persistence.",
-      "type": "object",
       "properties": {
         "attachment": {
-          "description": "Logical binding, rechecked for authority on each use.",
-          "$ref": "#/$defs/AttachmentId"
+          "$ref": "#/$defs/AttachmentId",
+          "description": "Logical binding, rechecked for authority on each use."
         },
         "position": {
-          "description": "Highest contiguous position the receiver declares processed on this attachment.",
-          "$ref": "#/$defs/StreamPosition"
+          "$ref": "#/$defs/StreamPosition",
+          "description": "Highest contiguous position the receiver declares processed on this attachment."
         }
       },
-      "additionalProperties": false,
       "required": [
         "attachment",
         "position"
-      ]
+      ],
+      "type": "object"
     },
     "Activity": {
       "description": "One activity occurrence.",
-      "type": "object",
       "properties": {
         "detail": {
           "description": "Correlating detail, for example a tool call id.",
@@ -52,100 +31,101 @@
           ]
         },
         "kind": {
-          "description": "What is happening.",
-          "$ref": "#/$defs/ActivityKind"
+          "$ref": "#/$defs/ActivityKind",
+          "description": "What is happening."
         }
       },
       "required": [
         "kind"
-      ]
+      ],
+      "type": "object"
     },
     "ActivityKind": {
       "description": "One kind of observable work.",
       "oneOf": [
         {
+          "const": "generating",
           "description": "Generating content.",
-          "type": "string",
-          "const": "generating"
+          "type": "string"
         },
         {
+          "const": "reasoning",
           "description": "Exposed reasoning.",
-          "type": "string",
-          "const": "reasoning"
+          "type": "string"
         },
         {
+          "const": "tool_execution",
           "description": "Executing a tool.",
-          "type": "string",
-          "const": "tool_execution"
+          "type": "string"
         },
         {
+          "const": "awaiting_interaction",
           "description": "Waiting on a consumer response.",
-          "type": "string",
-          "const": "awaiting_interaction"
+          "type": "string"
         },
         {
+          "additionalProperties": false,
           "description": "Host-specific named activity.",
-          "type": "object",
           "properties": {
             "extension": {
               "$ref": "#/$defs/ExtensionName"
             }
           },
-          "additionalProperties": false,
           "required": [
             "extension"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "ActivitySet": {
       "description": "The current set of activities for one execution.\n\n`A` is the domain-defined activity vocabulary. Equality is used only to\navoid duplicate activities and to finish an exact activity; no protocol\ninterpretation of its value is ever performed.",
-      "type": "object",
       "properties": {
         "active": {
           "description": "Activities in progress. Order is significant only for presentation.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/Activity"
-          }
+          },
+          "type": "array"
         }
       },
       "required": [
         "active"
-      ]
+      ],
+      "type": "object"
     },
     "AdmissionEvidence": {
       "description": "Original opaque evidence supplied by the host for a scoped session creation.\nBounds and syntax alone authenticate neither the evidence nor its holder.",
-      "type": "array",
       "items": {
-        "type": "integer",
         "format": "uint8",
         "maximum": 255,
-        "minimum": 0
+        "minimum": 0,
+        "type": "integer"
       },
       "maxItems": 512,
-      "minItems": 1
+      "minItems": 1,
+      "type": "array"
     },
     "AdvertisedCapability": {
-      "description": "An offer may include future standard names. Dotted names are explicit extensions.",
       "anyOf": [
         {
-          "description": "Recognized optional protocol behavior.",
-          "$ref": "#/$defs/StandardCapability"
+          "$ref": "#/$defs/StandardCapability",
+          "description": "Recognized optional protocol behavior."
         },
         {
-          "description": "Explicit host extension.",
-          "$ref": "#/$defs/ExtensionName"
+          "$ref": "#/$defs/ExtensionName",
+          "description": "Explicit host extension."
         },
         {
-          "description": "Forward-compatible vocabulary, ignored by negotiation.",
-          "$ref": "#/$defs/UnknownCapabilityName"
+          "$ref": "#/$defs/UnknownCapabilityName",
+          "description": "Forward-compatible vocabulary, ignored by negotiation."
         }
-      ]
+      ],
+      "description": "An offer may include future standard names. Dotted names are explicit extensions."
     },
     "Agent": {
+      "additionalProperties": false,
       "description": "Public reference agent projection.",
-      "type": "object",
       "properties": {
         "description": {
           "description": "Optional public summary.",
@@ -155,60 +135,60 @@
           ]
         },
         "id": {
-          "description": "Stable identity.",
-          "$ref": "#/$defs/AgentId"
+          "$ref": "#/$defs/AgentId",
+          "description": "Stable identity."
         },
         "name": {
           "description": "Public display name.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "name"
-      ]
+      ],
+      "type": "object"
     },
     "AgentDescriptor": {
+      "additionalProperties": false,
       "description": "Public domain-defined agent representation, not host configuration.",
-      "type": "object",
       "properties": {
         "agent": {
-          "description": "Domain-defined public agent projection.",
-          "$ref": "#/$defs/Agent"
+          "$ref": "#/$defs/Agent",
+          "description": "Domain-defined public agent projection."
         },
         "resources": {
           "description": "Public references, each subject to its own access check.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/ResourceRef"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "agent",
         "resources"
-      ]
+      ],
+      "type": "object"
     },
     "AgentId": {
       "description": "Opaque reference agent identity (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
-      "minLength": 1
+      "minLength": 1,
+      "type": "string"
     },
     "ApprovalDecision": {
       "description": "Decision only, not an authority grant.",
       "oneOf": [
         {
+          "const": "approve",
           "description": "Approve variant.",
-          "type": "string",
-          "const": "approve"
+          "type": "string"
         },
         {
+          "const": "deny",
           "description": "Deny variant.",
-          "type": "string",
-          "const": "deny"
+          "type": "string"
         }
       ]
     },
@@ -216,37 +196,37 @@
       "description": "Requested access. Possession of an attachment or client identifier is\nnever authority. A controller request requires a fresh control grant.",
       "oneOf": [
         {
+          "const": "observe",
           "description": "Observe without acquiring or replacing control.",
-          "type": "string",
-          "const": "observe"
+          "type": "string"
         },
         {
+          "const": "acquire_controller",
           "description": "Acquire control only if the controller slot is vacant.",
-          "type": "string",
-          "const": "acquire_controller"
+          "type": "string"
         },
         {
+          "additionalProperties": false,
           "description": "Atomically replace the specified live controller of an existing session.\nFail on a stale expectation instead of displacing a newer controller.",
-          "type": "object",
           "properties": {
             "replace_controller": {
-              "type": "object",
+              "additionalProperties": false,
               "properties": {
                 "expected": {
-                  "description": "Public identity to compare, not a credential.",
-                  "$ref": "#/$defs/AttachmentId"
+                  "$ref": "#/$defs/AttachmentId",
+                  "description": "Public identity to compare, not a credential."
                 }
               },
-              "additionalProperties": false,
               "required": [
                 "expected"
-              ]
+              ],
+              "type": "object"
             }
           },
-          "additionalProperties": false,
           "required": [
             "replace_controller"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -254,27 +234,26 @@
       "description": "Effective remote role after successful authorization and admission.",
       "oneOf": [
         {
+          "const": "controller",
           "description": "Controller variant.",
-          "type": "string",
-          "const": "controller"
+          "type": "string"
         },
         {
+          "const": "observer",
           "description": "Observer variant.",
-          "type": "string",
-          "const": "observer"
+          "type": "string"
         }
       ]
     },
     "AttachRequest": {
+      "additionalProperties": false,
       "description": "Create or open a session with a new attachment.",
-      "type": "object",
       "properties": {
         "access": {
-          "description": "Explicit attachment intent. Only replacement may displace a live controller.",
-          "$ref": "#/$defs/AttachAccess"
+          "$ref": "#/$defs/AttachAccess",
+          "description": "Explicit attachment intent. Only replacement may displace a live controller."
         },
         "after": {
-          "description": "Replay strictly after this position, or from origin if absent.\nAn unavailable retained prefix is a gap, not a successful empty replay.",
           "anyOf": [
             {
               "$ref": "#/$defs/StreamPosition"
@@ -282,166 +261,166 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Replay strictly after this position, or from origin if absent.\nAn unavailable retained prefix is a gap, not a successful empty replay."
         },
         "invocation": {
-          "description": "Stable request identity across retransmissions.",
-          "$ref": "#/$defs/InvocationId"
+          "$ref": "#/$defs/InvocationId",
+          "description": "Stable request identity across retransmissions."
         },
         "target": {
-          "description": "Create a new session for a domain target or access an existing session.",
-          "$ref": "#/$defs/SessionTarget"
+          "$ref": "#/$defs/SessionTarget",
+          "description": "Create a new session for a domain target or access an existing session."
         }
       },
-      "additionalProperties": false,
       "required": [
         "target",
         "access",
         "invocation"
-      ]
+      ],
+      "type": "object"
     },
     "Attachment": {
+      "additionalProperties": false,
       "description": "Binding returned by authorized admission.",
-      "type": "object",
       "properties": {
         "attachment": {
-          "description": "Logical binding, rechecked for authority on each use.",
-          "$ref": "#/$defs/AttachmentId"
+          "$ref": "#/$defs/AttachmentId",
+          "description": "Logical binding, rechecked for authority on each use."
         },
         "high_water": {
           "description": "Last allocated position in this stream at registration, not an ACK.\nAbsent only if no position has ever been allocated.",
+          "format": "uint64",
+          "minimum": 1,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 1
+          ]
         },
         "mode": {
-          "description": "Remote role, independent of authentication.",
-          "$ref": "#/$defs/AttachMode"
+          "$ref": "#/$defs/AttachMode",
+          "description": "Remote role, independent of authentication."
         },
         "session": {
-          "description": "Logical session independent of the current transport.",
-          "$ref": "#/$defs/SessionId"
+          "$ref": "#/$defs/SessionId",
+          "description": "Logical session independent of the current transport."
         },
         "stream": {
-          "description": "Stream identity retained across reconnect, replaced on logical reset.",
-          "$ref": "#/$defs/StreamId"
+          "$ref": "#/$defs/StreamId",
+          "description": "Stream identity retained across reconnect, replaced on logical reset."
         }
       },
-      "additionalProperties": false,
       "required": [
         "session",
         "attachment",
         "stream",
         "mode"
-      ]
+      ],
+      "type": "object"
     },
     "AttachmentId": {
       "description": "Opaque AttachmentId (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "pattern": "^[\\s\\S]+$",
+      "type": "string"
     },
     "BoundedBytes": {
       "description": "A nonempty transfer fragment of at most 64 KiB.",
-      "type": "array",
       "items": {
-        "type": "integer",
         "format": "uint8",
         "maximum": 255,
-        "minimum": 0
+        "minimum": 0,
+        "type": "integer"
       },
       "maxItems": 65536,
-      "minItems": 1
+      "minItems": 1,
+      "type": "array"
     },
     "CancelRequest": {
+      "additionalProperties": false,
       "description": "Request cancellation; observe lifecycle for actual outcome.",
-      "type": "object",
       "properties": {
         "attachment": {
-          "description": "Logical binding, rechecked for authority on each use.",
-          "$ref": "#/$defs/AttachmentId"
+          "$ref": "#/$defs/AttachmentId",
+          "description": "Logical binding, rechecked for authority on each use."
         },
         "execution": {
-          "description": "Execution identity, independent of request correlation.",
-          "$ref": "#/$defs/ExecutionId"
+          "$ref": "#/$defs/ExecutionId",
+          "description": "Execution identity, independent of request correlation."
         },
         "invocation": {
-          "description": "Stable request identity across retransmissions.",
-          "$ref": "#/$defs/InvocationId"
+          "$ref": "#/$defs/InvocationId",
+          "description": "Stable request identity across retransmissions."
         }
       },
-      "additionalProperties": false,
       "required": [
         "attachment",
         "invocation",
         "execution"
-      ]
+      ],
+      "type": "object"
     },
     "CapabilitySet": {
+      "additionalProperties": false,
       "description": "Operational support, not an authority grant. Unknown names are unrepresentable.",
-      "type": "object",
       "properties": {
         "extensions": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/ExtensionName"
           },
+          "type": "array",
           "uniqueItems": true
         },
         "standard": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/StandardCapability"
           },
+          "type": "array",
           "uniqueItems": true
         }
       },
-      "additionalProperties": false,
       "required": [
         "standard",
         "extensions"
-      ]
+      ],
+      "type": "object"
     },
     "ClientId": {
       "description": "Opaque ClientId (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "pattern": "^[\\s\\S]+$",
+      "type": "string"
     },
     "CloseRequest": {
+      "additionalProperties": false,
       "description": "Request session closure.",
-      "type": "object",
       "properties": {
         "attachment": {
-          "description": "Logical binding, rechecked for authority on each use.",
-          "$ref": "#/$defs/AttachmentId"
+          "$ref": "#/$defs/AttachmentId",
+          "description": "Logical binding, rechecked for authority on each use."
         },
         "invocation": {
-          "description": "Stable request identity across retransmissions.",
-          "$ref": "#/$defs/InvocationId"
+          "$ref": "#/$defs/InvocationId",
+          "description": "Stable request identity across retransmissions."
         }
       },
-      "additionalProperties": false,
       "required": [
         "attachment",
         "invocation"
-      ]
+      ],
+      "type": "object"
     },
     "Component": {
       "description": "The smallest useful vocabulary of semantic components.\n\nThe vocabulary is open on the wire: a client that meets a component kind it\ndoes not know decodes it as [`Component::Unknown`] instead of failing the\nwhole view, so the view's `fallback` stays reachable exactly when it is\nneeded. An unknown component renders nothing on its own and never carries\nauthority.",
       "oneOf": [
         {
           "description": "Plain text.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "text"
+              "const": "text",
+              "type": "string"
             },
             "text": {
               "description": "The text.",
@@ -451,15 +430,15 @@
           "required": [
             "kind",
             "text"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "Markdown source.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "markdown"
+              "const": "markdown",
+              "type": "string"
             },
             "text": {
               "description": "Markdown text.",
@@ -469,17 +448,15 @@
           "required": [
             "kind",
             "text"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "Labelled properties.",
-          "type": "object",
           "properties": {
             "entries": {
               "description": "Ordered property entries.",
-              "type": "array",
               "items": {
-                "type": "array",
                 "maxItems": 2,
                 "minItems": 2,
                 "prefixItems": [
@@ -489,33 +466,35 @@
                   {
                     "$ref": "#/$defs/Component"
                   }
-                ]
-              }
+                ],
+                "type": "array"
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "properties"
+              "const": "properties",
+              "type": "string"
             }
           },
           "required": [
             "kind",
             "entries"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "An ordered list.",
-          "type": "object",
           "properties": {
             "items": {
               "description": "Items.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/Component"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "list"
+              "const": "list",
+              "type": "string"
             },
             "ordered": {
               "description": "Whether the list is ordered.",
@@ -526,47 +505,47 @@
             "kind",
             "items",
             "ordered"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "A table.",
-          "type": "object",
           "properties": {
             "columns": {
               "description": "Column headers.",
-              "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "table"
+              "const": "table",
+              "type": "string"
             },
             "rows": {
               "description": "Rows of cells.",
-              "type": "array",
               "items": {
-                "type": "array",
                 "items": {
                   "$ref": "#/$defs/Component"
-                }
-              }
+                },
+                "type": "array"
+              },
+              "type": "array"
             }
           },
           "required": [
             "kind",
             "columns",
             "rows"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "A progress value.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "progress"
+              "const": "progress",
+              "type": "string"
             },
             "label": {
               "description": "Optional label.",
@@ -577,32 +556,32 @@
             },
             "total": {
               "description": "Total amount.",
-              "type": "number",
-              "format": "double"
+              "format": "double",
+              "type": "number"
             },
             "value": {
               "description": "Completed amount.",
-              "type": "number",
-              "format": "double"
+              "format": "double",
+              "type": "number"
             }
           },
           "required": [
             "kind",
             "value",
             "total"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "A status indicator.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "status"
+              "const": "status",
+              "type": "string"
             },
             "level": {
-              "description": "Machine-readable level.",
-              "$ref": "#/$defs/StatusLevel"
+              "$ref": "#/$defs/StatusLevel",
+              "description": "Machine-readable level."
             },
             "text": {
               "description": "Human-readable text.",
@@ -613,15 +592,15 @@
             "kind",
             "level",
             "text"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "One numeric metric.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "metric"
+              "const": "metric",
+              "type": "string"
             },
             "name": {
               "description": "Metric name.",
@@ -636,23 +615,23 @@
             },
             "value": {
               "description": "Current value.",
-              "type": "number",
-              "format": "double"
+              "format": "double",
+              "type": "number"
             }
           },
           "required": [
             "kind",
             "name",
             "value"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "A numeric series.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "series"
+              "const": "series",
+              "type": "string"
             },
             "label": {
               "description": "Series label.",
@@ -660,33 +639,33 @@
             },
             "samples": {
               "description": "Samples in time order.",
-              "type": "array",
               "items": {
-                "type": "number",
-                "format": "double"
-              }
+                "format": "double",
+                "type": "number"
+              },
+              "type": "array"
             }
           },
           "required": [
             "kind",
             "label",
             "samples"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "A group of components.",
-          "type": "object",
           "properties": {
             "children": {
               "description": "Children.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/Component"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "group"
+              "const": "group",
+              "type": "string"
             },
             "title": {
               "description": "Group title.",
@@ -699,27 +678,27 @@
           "required": [
             "kind",
             "children"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "A user-gesture button bound to a discoverable operation.",
-          "type": "object",
           "properties": {
             "enabled": {
               "description": "Whether the client may invoke it.",
               "type": "boolean"
             },
             "kind": {
-              "type": "string",
-              "const": "action"
+              "const": "action",
+              "type": "string"
             },
             "label": {
               "description": "Button label.",
               "type": "string"
             },
             "operation": {
-              "description": "Operation identity the action invokes.",
-              "$ref": "#/$defs/OperationContractId"
+              "$ref": "#/$defs/OperationContractId",
+              "description": "Operation identity the action invokes."
             }
           },
           "required": [
@@ -727,26 +706,26 @@
             "operation",
             "label",
             "enabled"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "A form bound to one discoverable operation.",
-          "type": "object",
           "properties": {
             "fields": {
               "description": "Fields, typed by a small schema.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/FormField"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "form"
+              "const": "form",
+              "type": "string"
             },
             "operation": {
-              "description": "Operation identity the form submits.",
-              "$ref": "#/$defs/OperationContractId"
+              "$ref": "#/$defs/OperationContractId",
+              "description": "Operation identity the form submits."
             },
             "submit_label": {
               "description": "Submit label.",
@@ -758,11 +737,11 @@
             "operation",
             "submit_label",
             "fields"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "A reference to an artifact.",
-          "type": "object",
           "properties": {
             "alt": {
               "description": "Human-readable alternative.",
@@ -772,12 +751,12 @@
               ]
             },
             "artifact_id": {
-              "description": "Opaque artifact reference.",
-              "$ref": "#/$defs/ResourceId"
+              "$ref": "#/$defs/ResourceId",
+              "description": "Opaque artifact reference."
             },
             "kind": {
-              "type": "string",
-              "const": "artifact"
+              "const": "artifact",
+              "type": "string"
             },
             "mime_type": {
               "description": "MIME type when known.",
@@ -797,452 +776,453 @@
           "required": [
             "kind",
             "artifact_id"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "A component kind this client does not know.\n\nDecoded from any `kind` outside the vocabulary above. Its remaining\nfields are dropped: unknown content is never interpreted, and a client\nrenders the view's `fallback` instead.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "unknown"
+              "const": "unknown",
+              "type": "string"
             }
           },
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "ConnectionId": {
       "description": "Opaque ConnectionId (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "pattern": "^[\\s\\S]+$",
+      "type": "string"
     },
     "Content": {
       "description": "A nonempty ordered collection of at most 256 parts.",
-      "type": "array",
       "items": {
         "$ref": "#/$defs/ContentPart"
       },
       "maxItems": 256,
-      "minItems": 1
+      "minItems": 1,
+      "type": "array"
     },
     "ContentPart": {
       "description": "Visible content. Media references resolve to host-validated resources.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Text variant.",
-          "type": "object",
           "properties": {
             "text": {
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "text"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Image variant.",
-          "type": "object",
           "properties": {
             "image": {
               "$ref": "#/$defs/MediaSource"
             }
           },
-          "additionalProperties": false,
           "required": [
             "image"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Audio variant.",
-          "type": "object",
           "properties": {
             "audio": {
               "$ref": "#/$defs/MediaSource"
             }
           },
-          "additionalProperties": false,
           "required": [
             "audio"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Video variant.",
-          "type": "object",
           "properties": {
             "video": {
               "$ref": "#/$defs/MediaSource"
             }
           },
-          "additionalProperties": false,
           "required": [
             "video"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "File variant.",
-          "type": "object",
           "properties": {
             "file": {
               "$ref": "#/$defs/ResourceRef"
             }
           },
-          "additionalProperties": false,
           "required": [
             "file"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Structured variant.",
-          "type": "object",
           "properties": {
             "structured": true
           },
-          "additionalProperties": false,
           "required": [
             "structured"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Extension variant.",
-          "type": "object",
           "properties": {
             "extension": {
               "$ref": "#/$defs/ExtensionContent"
             }
           },
-          "additionalProperties": false,
           "required": [
             "extension"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "ContractVersion": {
       "description": "Opaque ContractVersion (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "pattern": "^[\\s\\S]+$",
+      "type": "string"
     },
     "Control": {
       "description": "Control messages. The control vocabulary is protocol-owned and domain-neutral.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Offer server capabilities and limits.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/Hello"
             },
             "type": {
-              "type": "string",
-              "const": "control.hello"
+              "const": "control.hello",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Identify client and offer support.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/Negotiate"
             },
             "type": {
-              "type": "string",
-              "const": "control.negotiate"
+              "const": "control.negotiate",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Establish negotiated support.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/Welcome"
             },
             "type": {
-              "type": "string",
-              "const": "control.welcome"
+              "const": "control.welcome",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Acknowledge a delivered position.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/Ack"
             },
             "type": {
-              "type": "string",
-              "const": "control.ack"
+              "const": "control.ack",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Signal liveness.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/Heartbeat"
             },
             "type": {
-              "type": "string",
-              "const": "control.heartbeat"
+              "const": "control.heartbeat",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Stop delivery on the named attachment without settling any request.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/DeliveryInterrupted"
             },
             "type": {
-              "type": "string",
-              "const": "control.delivery_interrupted"
+              "const": "control.delivery_interrupted",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Resume a retained stream.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/Replay"
             },
             "type": {
-              "type": "string",
-              "const": "control.replay"
+              "const": "control.replay",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "Correlation": {
+      "additionalProperties": false,
       "description": "Mandatory correlation for every response.",
-      "type": "object",
       "properties": {
         "request": {
-          "description": "Frame being answered; mandatory even for rejections.",
-          "$ref": "#/$defs/FrameId"
+          "$ref": "#/$defs/FrameId",
+          "description": "Frame being answered; mandatory even for rejections."
         }
       },
-      "additionalProperties": false,
       "required": [
         "request"
-      ]
+      ],
+      "type": "object"
     },
     "DeliveryInterrupted": {
+      "additionalProperties": false,
       "description": "Server-only notice that one active delivery reader stopped.",
-      "type": "object",
       "properties": {
         "attachment": {
-          "description": "Affected logical binding, not a request correlation.",
-          "$ref": "#/$defs/AttachmentId"
+          "$ref": "#/$defs/AttachmentId",
+          "description": "Affected logical binding, not a request correlation."
         },
         "error": {
-          "description": "Why delivery stopped, including authorized replay gap bounds when applicable.",
-          "$ref": "#/$defs/ProtocolError"
+          "$ref": "#/$defs/ProtocolError",
+          "description": "Why delivery stopped, including authorized replay gap bounds when applicable."
         }
       },
-      "additionalProperties": false,
       "required": [
         "attachment",
         "error"
-      ]
+      ],
+      "type": "object"
     },
     "DetachRequest": {
+      "additionalProperties": false,
       "description": "End the binding only.",
-      "type": "object",
       "properties": {
         "attachment": {
-          "description": "Logical binding, rechecked for authority on each use.",
-          "$ref": "#/$defs/AttachmentId"
+          "$ref": "#/$defs/AttachmentId",
+          "description": "Logical binding, rechecked for authority on each use."
         }
       },
-      "additionalProperties": false,
       "required": [
         "attachment"
-      ]
+      ],
+      "type": "object"
     },
     "DiscoverRequest": {
+      "additionalProperties": false,
       "description": "List visible agents and operation contracts.",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "DiscoveryResult": {
+      "additionalProperties": false,
       "description": "Authorized discovery projection.",
-      "type": "object",
       "properties": {
         "agents": {
           "description": "Public domain agent descriptors visible to this principal.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/AgentDescriptor"
-          }
+          },
+          "type": "array"
         },
         "operations": {
           "description": "Callable contracts, each identified by exact name and version.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/OperationDescriptor"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "agents",
         "operations"
-      ]
+      ],
+      "type": "object"
     },
     "Envelope": {
+      "additionalProperties": false,
       "description": "A typed frame with the exact header required by the message family.",
-      "type": "object",
       "properties": {
         "header": {
-          "description": "Common and direction-specific metadata.",
-          "$ref": "#/$defs/Header"
+          "$ref": "#/$defs/Header",
+          "description": "Common and direction-specific metadata."
         },
         "message": {
-          "description": "Adjacent-tagged concrete message.",
-          "$ref": "#/$defs/Request"
+          "$ref": "#/$defs/Request",
+          "description": "Adjacent-tagged concrete message."
         }
       },
-      "additionalProperties": false,
       "required": [
         "header",
         "message"
-      ]
+      ],
+      "type": "object"
     },
     "Envelope2": {
+      "additionalProperties": false,
       "description": "A typed frame with the exact header required by the message family.",
-      "type": "object",
       "properties": {
         "header": {
-          "description": "Common and direction-specific metadata.",
-          "$ref": "#/$defs/Header2"
+          "$ref": "#/$defs/Header2",
+          "description": "Common and direction-specific metadata."
         },
         "message": {
-          "description": "Adjacent-tagged concrete message.",
-          "$ref": "#/$defs/Response"
+          "$ref": "#/$defs/Response",
+          "description": "Adjacent-tagged concrete message."
         }
       },
-      "additionalProperties": false,
       "required": [
         "header",
         "message"
-      ]
+      ],
+      "type": "object"
     },
     "Envelope3": {
+      "additionalProperties": false,
       "description": "A typed frame with the exact header required by the message family.",
-      "type": "object",
       "properties": {
         "header": {
-          "description": "Common and direction-specific metadata.",
-          "$ref": "#/$defs/Header3"
+          "$ref": "#/$defs/Header3",
+          "description": "Common and direction-specific metadata."
         },
         "message": {
-          "description": "Adjacent-tagged concrete message.",
-          "$ref": "#/$defs/Event"
+          "$ref": "#/$defs/Event",
+          "description": "Adjacent-tagged concrete message."
         }
       },
-      "additionalProperties": false,
       "required": [
         "header",
         "message"
-      ]
+      ],
+      "type": "object"
     },
     "Envelope4": {
+      "additionalProperties": false,
       "description": "A typed frame with the exact header required by the message family.",
-      "type": "object",
       "properties": {
         "header": {
-          "description": "Common and direction-specific metadata.",
-          "$ref": "#/$defs/Header"
+          "$ref": "#/$defs/Header",
+          "description": "Common and direction-specific metadata."
         },
         "message": {
-          "description": "Adjacent-tagged concrete message.",
-          "$ref": "#/$defs/Control"
+          "$ref": "#/$defs/Control",
+          "description": "Adjacent-tagged concrete message."
         }
       },
-      "additionalProperties": false,
       "required": [
         "header",
         "message"
-      ]
+      ],
+      "type": "object"
     },
     "ErrorCode": {
       "description": "Protocol or explicitly namespaced extension failure.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Standard variant.",
-          "type": "object",
           "properties": {
             "standard": {
               "$ref": "#/$defs/StandardErrorCode"
             }
           },
-          "additionalProperties": false,
           "required": [
             "standard"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Extension variant.",
-          "type": "object",
           "properties": {
             "extension": {
               "$ref": "#/$defs/ExtensionName"
             }
           },
-          "additionalProperties": false,
           "required": [
             "extension"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1250,215 +1230,214 @@
       "description": "Event messages for one domain.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Advance delivery at an undisclosed event without revealing its body or request.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/Withheld"
             },
             "type": {
-              "type": "string",
-              "const": "event.withheld"
+              "const": "event.withheld",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Publish execution lifecycle or activity.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/ExecutionObservationPayload"
             },
             "type": {
-              "type": "string",
-              "const": "event.execution"
+              "const": "event.execution",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Publish visible output incrementally.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/Observed"
             },
             "type": {
-              "type": "string",
-              "const": "event.message"
+              "const": "event.message",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Observe a tool call.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/Observed2"
             },
             "type": {
-              "type": "string",
-              "const": "event.tool"
+              "const": "event.tool",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Show only host-exposed reasoning.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/Observed3"
             },
             "type": {
-              "type": "string",
-              "const": "event.reasoning"
+              "const": "event.reasoning",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Report an interaction.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/Observed4"
             },
             "type": {
-              "type": "string",
-              "const": "event.interaction"
+              "const": "event.interaction",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Publish measured usage.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/Observed5"
             },
             "type": {
-              "type": "string",
-              "const": "event.usage"
+              "const": "event.usage",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Deliver validated output of prolonged work.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/Observed6"
             },
             "type": {
-              "type": "string",
-              "const": "event.operation_result"
+              "const": "event.operation_result",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Report a change in steering state.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/SteeringUpdate"
             },
             "type": {
-              "type": "string",
-              "const": "event.steering"
+              "const": "event.steering",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Publish a versioned semantic view.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/View"
             },
             "type": {
-              "type": "string",
-              "const": "event.presentation"
+              "const": "event.presentation",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Publish an explicit extension observation.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/ExtensionEvent"
             },
             "type": {
-              "type": "string",
-              "const": "event.extension"
+              "const": "event.extension",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "EventPosition": {
+      "additionalProperties": false,
       "description": "Session stream position and optional originating request.",
-      "type": "object",
       "properties": {
         "position": {
-          "description": "Stream and sequence allocated by the single sequencing authority.",
-          "$ref": "#/$defs/StreamPosition"
+          "$ref": "#/$defs/StreamPosition",
+          "description": "Stream and sequence allocated by the single sequencing authority."
         },
         "request": {
-          "description": "Originating request frame, if the observation was solicited.",
           "anyOf": [
             {
               "$ref": "#/$defs/FrameId"
@@ -1466,126 +1445,127 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Originating request frame, if the observation was solicited."
         },
         "session": {
-          "description": "Logical session independent of the current transport.",
-          "$ref": "#/$defs/SessionId"
+          "$ref": "#/$defs/SessionId",
+          "description": "Logical session independent of the current transport."
         }
       },
-      "additionalProperties": false,
       "required": [
         "session",
         "position"
-      ]
+      ],
+      "type": "object"
     },
     "ExecutionAccepted": {
+      "additionalProperties": false,
       "description": "Admission receipt, not a terminal event.",
-      "type": "object",
       "properties": {
         "execution": {
-          "description": "Execution identity, independent of request correlation.",
-          "$ref": "#/$defs/ExecutionId"
+          "$ref": "#/$defs/ExecutionId",
+          "description": "Execution identity, independent of request correlation."
         }
       },
-      "additionalProperties": false,
       "required": [
         "execution"
-      ]
+      ],
+      "type": "object"
     },
     "ExecutionId": {
       "description": "Opaque ExecutionId (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "pattern": "^[\\s\\S]+$",
+      "type": "string"
     },
     "ExecutionLifecycle": {
       "description": "The lifecycle of one execution.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Admitted by the protocol, not yet started by the runtime.",
-          "type": "object",
           "properties": {
             "phase": {
-              "type": "string",
-              "const": "admitted"
+              "const": "admitted",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "phase"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Waiting for runtime capacity.",
-          "type": "object",
           "properties": {
             "phase": {
-              "type": "string",
-              "const": "queued"
+              "const": "queued",
+              "type": "string"
             },
             "position": {
               "description": "Position, when the runtime knows it.",
+              "format": "uint32",
+              "minimum": 0,
               "type": [
                 "integer",
                 "null"
-              ],
-              "format": "uint32",
-              "minimum": 0
+              ]
             }
           },
-          "additionalProperties": false,
           "required": [
             "phase"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "The runtime is working on it.",
-          "type": "object",
           "properties": {
             "phase": {
-              "type": "string",
-              "const": "active"
+              "const": "active",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "phase"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Cancellation was requested but not acknowledged.",
-          "type": "object",
           "properties": {
             "phase": {
-              "type": "string",
-              "const": "cancelling"
+              "const": "cancelling",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "phase"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Final.",
-          "type": "object",
           "properties": {
             "outcome": {
-              "description": "Typed end.",
-              "$ref": "#/$defs/ExecutionOutcome"
+              "$ref": "#/$defs/ExecutionOutcome",
+              "description": "Typed end."
             },
             "phase": {
-              "type": "string",
-              "const": "settled"
+              "const": "settled",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "phase",
             "outcome"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1593,99 +1573,99 @@
       "description": "One observation emitted by a runtime for an execution.\n\nLifecycle and activity remain separate dimensions. Unknown runtime states\nare preserved as opaque values and never settle the execution. `A` is the\ndomain-defined activity vocabulary.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "The authoritative lifecycle changed.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "lifecycle"
+              "const": "lifecycle",
+              "type": "string"
             },
             "value": {
               "$ref": "#/$defs/ExecutionLifecycle"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "value"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A lifecycle state the protocol does not classify.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "unknown_state"
+              "const": "unknown_state",
+              "type": "string"
             },
             "value": {
-              "type": "object",
+              "additionalProperties": false,
               "properties": {
                 "state": {
                   "description": "Runtime-supplied state name.",
                   "type": "string"
                 }
               },
-              "additionalProperties": false,
               "required": [
                 "state"
-              ]
+              ],
+              "type": "object"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "value"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "The set of activities in progress changed.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "activities"
+              "const": "activities",
+              "type": "string"
             },
             "value": {
               "$ref": "#/$defs/ActivitySet"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "value"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "ExecutionObservationPayload": {
       "description": "One runtime observation of the identified execution.",
-      "type": "object",
       "properties": {
         "execution_id": {
-          "description": "Execution identity.",
-          "$ref": "#/$defs/ExecutionId"
+          "$ref": "#/$defs/ExecutionId",
+          "description": "Execution identity."
         },
         "observation": {
-          "description": "Lifecycle or activities.",
-          "$ref": "#/$defs/ExecutionObservation"
+          "$ref": "#/$defs/ExecutionObservation",
+          "description": "Lifecycle or activities."
         }
       },
       "required": [
         "execution_id",
         "observation"
-      ]
+      ],
+      "type": "object"
     },
     "ExecutionOutcome": {
       "description": "Why a settled execution ended.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "It finished normally.",
-          "type": "object",
           "properties": {
             "status": {
-              "type": "string",
-              "const": "completed"
+              "const": "completed",
+              "type": "string"
             },
             "stop_reason": {
               "description": "Runtime stop reason, if any.",
@@ -1695,18 +1675,18 @@
               ]
             }
           },
-          "additionalProperties": false,
           "required": [
             "status"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "It failed.",
-          "type": "object",
           "properties": {
             "code": {
-              "description": "Stable error code.",
-              "$ref": "#/$defs/ErrorCode"
+              "$ref": "#/$defs/ErrorCode",
+              "description": "Stable error code."
             },
             "message": {
               "description": "Safe diagnostic.",
@@ -1717,159 +1697,158 @@
               "type": "boolean"
             },
             "status": {
-              "type": "string",
-              "const": "failed"
+              "const": "failed",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "status",
             "code",
             "message",
             "retryable"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "It was cancelled and the runtime confirmed it.",
-          "type": "object",
           "properties": {
             "status": {
-              "type": "string",
-              "const": "cancelled"
+              "const": "cancelled",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "status"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "ExtensionContent": {
+      "additionalProperties": false,
       "description": "Host-defined content within the negotiated frame bound.\n\nThis is the protocol-owned extension-content carrier: the host that offers\nthe matching extension mechanism interprets the payload through its typed\nDTO.",
-      "type": "object",
       "properties": {
         "name": {
-          "description": "Case-sensitive public name.",
-          "$ref": "#/$defs/ExtensionName"
+          "$ref": "#/$defs/ExtensionName",
+          "description": "Case-sensitive public name."
         },
         "payload": {
           "description": "Extension-owned JSON subject to the carrier frame bound."
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "payload"
-      ]
+      ],
+      "type": "object"
     },
     "ExtensionEvent": {
+      "additionalProperties": false,
       "description": "Opaque named event, bounded by the frame limit.",
-      "type": "object",
       "properties": {
         "name": {
-          "description": "Case-sensitive public name.",
-          "$ref": "#/$defs/ExtensionName"
+          "$ref": "#/$defs/ExtensionName",
+          "description": "Case-sensitive public name."
         },
         "payload": {
           "description": "Extension-owned JSON subject to the carrier frame bound."
         },
         "resource": {
-          "description": "Target to authorize independently of the calling session.",
-          "$ref": "#/$defs/ResourceRef"
+          "$ref": "#/$defs/ResourceRef",
+          "description": "Target to authorize independently of the calling session."
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "resource",
         "payload"
-      ]
+      ],
+      "type": "object"
     },
     "ExtensionInteraction": {
+      "additionalProperties": false,
       "description": "Extension-owned challenge or response.",
-      "type": "object",
       "properties": {
         "name": {
-          "description": "Case-sensitive public name.",
-          "$ref": "#/$defs/ExtensionName"
+          "$ref": "#/$defs/ExtensionName",
+          "description": "Case-sensitive public name."
         },
         "payload": {
           "description": "Extension-owned JSON subject to the carrier frame bound."
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "payload"
-      ]
+      ],
+      "type": "object"
     },
     "ExtensionName": {
       "description": "Case-sensitive namespace and local name, separated by dots. At least two components.",
-      "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$"
+      "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$",
+      "type": "string"
     },
     "ExtensionResourceRef": {
+      "additionalProperties": false,
       "description": "Public reference within a named extension.",
-      "type": "object",
       "properties": {
         "id": {
-          "description": "Stable identifier within its typed domain.",
-          "$ref": "#/$defs/ResourceId"
+          "$ref": "#/$defs/ResourceId",
+          "description": "Stable identifier within its typed domain."
         },
         "kind": {
-          "description": "Namespaced extension resource class.",
-          "$ref": "#/$defs/ExtensionName"
+          "$ref": "#/$defs/ExtensionName",
+          "description": "Namespaced extension resource class."
         }
       },
-      "additionalProperties": false,
       "required": [
         "kind",
         "id"
-      ]
+      ],
+      "type": "object"
     },
     "FieldKind": {
       "description": "The value types a form field accepts.",
       "oneOf": [
         {
+          "const": "text",
           "description": "A string.",
-          "type": "string",
-          "const": "text"
+          "type": "string"
         },
         {
+          "const": "boolean",
           "description": "A boolean.",
-          "type": "string",
-          "const": "boolean"
+          "type": "string"
         },
         {
+          "const": "integer",
           "description": "An integer.",
-          "type": "string",
-          "const": "integer"
+          "type": "string"
         },
         {
+          "const": "number",
           "description": "A number.",
-          "type": "string",
-          "const": "number"
+          "type": "string"
         },
         {
+          "const": "choice",
           "description": "One of a fixed set of strings.",
-          "type": "string",
-          "const": "choice"
+          "type": "string"
         }
       ]
     },
     "FormField": {
       "description": "A typed form field.",
-      "type": "object",
       "properties": {
         "initial": {
           "description": "Initial value."
         },
         "kind": {
-          "description": "Value type.",
-          "$ref": "#/$defs/FieldKind"
+          "$ref": "#/$defs/FieldKind",
+          "description": "Value type."
         },
         "label": {
           "description": "Field label.",
@@ -1889,22 +1868,23 @@
         "label",
         "kind",
         "required"
-      ]
+      ],
+      "type": "object"
     },
     "FrameId": {
       "description": "Opaque FrameId (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "pattern": "^[\\s\\S]+$",
+      "type": "string"
     },
     "Header": {
+      "additionalProperties": false,
       "description": "Timestamp in Unix milliseconds. Direction determines metadata.",
-      "type": "object",
       "properties": {
         "id": {
-          "description": "Stable identifier within its typed domain.",
-          "$ref": "#/$defs/FrameId"
+          "$ref": "#/$defs/FrameId",
+          "description": "Stable identifier within its typed domain."
         },
         "metadata": {
           "description": "Direction-specific correlation or sequencing data; null for requests and control.",
@@ -1912,154 +1892,154 @@
         },
         "timestamp": {
           "description": "Sender time in Unix milliseconds; not a source of ordering.",
-          "type": "integer",
-          "format": "int64"
+          "format": "int64",
+          "type": "integer"
         },
         "version": {
-          "description": "Negotiated protocol baseline.",
-          "$ref": "#/$defs/WireVersion"
+          "$ref": "#/$defs/WireVersion",
+          "description": "Negotiated protocol baseline."
         }
       },
-      "additionalProperties": false,
       "required": [
         "version",
         "id",
         "timestamp",
         "metadata"
-      ]
+      ],
+      "type": "object"
     },
     "Header2": {
+      "additionalProperties": false,
       "description": "Timestamp in Unix milliseconds. Direction determines metadata.",
-      "type": "object",
       "properties": {
         "id": {
-          "description": "Stable identifier within its typed domain.",
-          "$ref": "#/$defs/FrameId"
+          "$ref": "#/$defs/FrameId",
+          "description": "Stable identifier within its typed domain."
         },
         "metadata": {
-          "description": "Direction-specific correlation or sequencing data; null for requests and control.",
-          "$ref": "#/$defs/Correlation"
+          "$ref": "#/$defs/Correlation",
+          "description": "Direction-specific correlation or sequencing data; null for requests and control."
         },
         "timestamp": {
           "description": "Sender time in Unix milliseconds; not a source of ordering.",
-          "type": "integer",
-          "format": "int64"
+          "format": "int64",
+          "type": "integer"
         },
         "version": {
-          "description": "Negotiated protocol baseline.",
-          "$ref": "#/$defs/WireVersion"
+          "$ref": "#/$defs/WireVersion",
+          "description": "Negotiated protocol baseline."
         }
       },
-      "additionalProperties": false,
       "required": [
         "version",
         "id",
         "timestamp",
         "metadata"
-      ]
+      ],
+      "type": "object"
     },
     "Header3": {
+      "additionalProperties": false,
       "description": "Timestamp in Unix milliseconds. Direction determines metadata.",
-      "type": "object",
       "properties": {
         "id": {
-          "description": "Stable identifier within its typed domain.",
-          "$ref": "#/$defs/FrameId"
+          "$ref": "#/$defs/FrameId",
+          "description": "Stable identifier within its typed domain."
         },
         "metadata": {
-          "description": "Direction-specific correlation or sequencing data; null for requests and control.",
-          "$ref": "#/$defs/EventPosition"
+          "$ref": "#/$defs/EventPosition",
+          "description": "Direction-specific correlation or sequencing data; null for requests and control."
         },
         "timestamp": {
           "description": "Sender time in Unix milliseconds; not a source of ordering.",
-          "type": "integer",
-          "format": "int64"
+          "format": "int64",
+          "type": "integer"
         },
         "version": {
-          "description": "Negotiated protocol baseline.",
-          "$ref": "#/$defs/WireVersion"
+          "$ref": "#/$defs/WireVersion",
+          "description": "Negotiated protocol baseline."
         }
       },
-      "additionalProperties": false,
       "required": [
         "version",
         "id",
         "timestamp",
         "metadata"
-      ]
+      ],
+      "type": "object"
     },
     "Heartbeat": {
+      "additionalProperties": false,
       "description": "Liveness signal without application admission.",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "Hello": {
+      "additionalProperties": false,
       "description": "Server-first offer, not an authorization.",
-      "type": "object",
       "properties": {
         "capabilities": {
           "description": "Offered mechanisms, not authority grants.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/AdvertisedCapability"
-          }
+          },
+          "type": "array"
         },
         "limits": {
-          "description": "Effective server resource bounds.",
-          "$ref": "#/$defs/HelloLimits"
+          "$ref": "#/$defs/HelloLimits",
+          "description": "Effective server resource bounds."
         },
         "server_version": {
           "description": "Implementation version, not a wire version.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "server_version",
         "capabilities",
         "limits"
-      ]
+      ],
+      "type": "object"
     },
     "HelloLimits": {
+      "additionalProperties": false,
       "description": "Operational bounds supplied by the server.",
-      "type": "object",
       "properties": {
         "max_frame_bytes": {
           "description": "Maximum encoded bytes per frame before decoding.",
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "replay_buffer_events": {
           "description": "Maximum number of retained events per stream.",
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
-      "additionalProperties": false,
       "required": [
         "max_frame_bytes",
         "replay_buffer_events"
-      ]
+      ],
+      "type": "object"
     },
     "Idempotency": {
       "description": "The idempotency guarantee an operation offers.",
       "oneOf": [
         {
+          "const": "none",
           "description": "Repeating the call repeats the effect.",
-          "type": "string",
-          "const": "none"
+          "type": "string"
         },
         {
+          "const": "request_id",
           "description": "Repeating with the same operation id and content is safe.",
-          "type": "string",
-          "const": "request_id"
+          "type": "string"
         },
         {
+          "const": "natural",
           "description": "The operation is naturally idempotent.",
-          "type": "string",
-          "const": "natural"
+          "type": "string"
         }
       ]
     },
@@ -2067,27 +2047,27 @@
       "description": "Input is admitted only on explicit finish.\n\n`P` is the domain-defined content fragment.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Part variant.",
-          "type": "object",
           "properties": {
             "part": {
               "$ref": "#/$defs/ContentPart"
             }
           },
-          "additionalProperties": false,
           "required": [
             "part"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "const": "finish",
           "description": "Finish variant.",
-          "type": "string",
-          "const": "finish"
+          "type": "string"
         },
         {
+          "const": "abort",
           "description": "Abort variant.",
-          "type": "string",
-          "const": "abort"
+          "type": "string"
         }
       ]
     },
@@ -2095,56 +2075,56 @@
       "description": "A reply, subject to correlation and authorization.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Approval variant.",
-          "type": "object",
           "properties": {
             "approval": {
               "$ref": "#/$defs/ApprovalDecision"
             }
           },
-          "additionalProperties": false,
           "required": [
             "approval"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Input variant.",
-          "type": "object",
           "properties": {
             "input": {
               "$ref": "#/$defs/Content"
             }
           },
-          "additionalProperties": false,
           "required": [
             "input"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "ClientTool variant.",
-          "type": "object",
           "properties": {
             "client_tool": {
               "$ref": "#/$defs/ToolSettlement"
             }
           },
-          "additionalProperties": false,
           "required": [
             "client_tool"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Extension variant.",
-          "type": "object",
           "properties": {
             "extension": {
               "$ref": "#/$defs/ExtensionInteraction"
             }
           },
-          "additionalProperties": false,
           "required": [
             "extension"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2152,196 +2132,196 @@
       "description": "Interaction changes on the parent execution.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Opened variant.",
-          "type": "object",
           "properties": {
             "opened": {
               "$ref": "#/$defs/InteractionOpened"
             }
           },
-          "additionalProperties": false,
           "required": [
             "opened"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Resolved variant.",
-          "type": "object",
           "properties": {
             "resolved": {
               "$ref": "#/$defs/InteractionId"
             }
           },
-          "additionalProperties": false,
           "required": [
             "resolved"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Expired variant.",
-          "type": "object",
           "properties": {
             "expired": {
               "$ref": "#/$defs/InteractionId"
             }
           },
-          "additionalProperties": false,
           "required": [
             "expired"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Cancelled variant.",
-          "type": "object",
           "properties": {
             "cancelled": {
               "$ref": "#/$defs/InteractionId"
             }
           },
-          "additionalProperties": false,
           "required": [
             "cancelled"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "InteractionId": {
       "description": "Opaque InteractionId (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "pattern": "^[\\s\\S]+$",
+      "type": "string"
     },
     "InteractionOpened": {
+      "additionalProperties": false,
       "description": "One pending request with a hard expiry.",
-      "type": "object",
       "properties": {
         "expires_at_ms": {
           "description": "Exclusive expiry in Unix milliseconds.",
-          "type": "integer",
-          "format": "int64"
+          "format": "int64",
+          "type": "integer"
         },
         "id": {
-          "description": "Stable identifier within its typed domain.",
-          "$ref": "#/$defs/InteractionId"
+          "$ref": "#/$defs/InteractionId",
+          "description": "Stable identifier within its typed domain."
         },
         "request": {
-          "description": "Domain-defined challenge defining the permitted answer.",
-          "$ref": "#/$defs/InteractionRequest"
+          "$ref": "#/$defs/InteractionRequest",
+          "description": "Domain-defined challenge defining the permitted answer."
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "expires_at_ms",
         "request"
-      ]
+      ],
+      "type": "object"
     },
     "InteractionRequest": {
       "description": "Challenge delivered to an authorized respondent.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Approval variant.",
-          "type": "object",
           "properties": {
             "approval": {
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "approval"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Input variant.",
-          "type": "object",
           "properties": {
             "input": {
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "input"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "ClientTool variant.",
-          "type": "object",
           "properties": {
             "client_tool": {
               "$ref": "#/$defs/ToolCall"
             }
           },
-          "additionalProperties": false,
           "required": [
             "client_tool"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Extension variant.",
-          "type": "object",
           "properties": {
             "extension": {
               "$ref": "#/$defs/ExtensionInteraction"
             }
           },
-          "additionalProperties": false,
           "required": [
             "extension"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "InteractionResponse": {
+      "additionalProperties": false,
       "description": "Correlated reply to an open interaction.\n\n`A` is the domain-defined interaction answer.",
-      "type": "object",
       "properties": {
         "answer": {
-          "description": "Domain-defined response matching the original challenge.",
-          "$ref": "#/$defs/InteractionAnswer"
+          "$ref": "#/$defs/InteractionAnswer",
+          "description": "Domain-defined response matching the original challenge."
         },
         "attachment": {
-          "description": "Logical binding, rechecked for authority on each use.",
-          "$ref": "#/$defs/AttachmentId"
+          "$ref": "#/$defs/AttachmentId",
+          "description": "Logical binding, rechecked for authority on each use."
         },
         "interaction": {
-          "description": "Pending challenge to resolve at most once.",
-          "$ref": "#/$defs/InteractionId"
+          "$ref": "#/$defs/InteractionId",
+          "description": "Pending challenge to resolve at most once."
         },
         "invocation": {
-          "description": "Stable request identity across retransmissions.",
-          "$ref": "#/$defs/InvocationId"
+          "$ref": "#/$defs/InvocationId",
+          "description": "Stable request identity across retransmissions."
         }
       },
-      "additionalProperties": false,
       "required": [
         "attachment",
         "invocation",
         "interaction",
         "answer"
-      ]
+      ],
+      "type": "object"
     },
     "InvocationId": {
       "description": "Opaque InvocationId (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "pattern": "^[\\s\\S]+$",
+      "type": "string"
     },
     "InvocationMode": {
       "description": "How an operation reports its result.",
       "oneOf": [
         {
+          "const": "immediate",
           "description": "The result is the response.",
-          "type": "string",
-          "const": "immediate"
+          "type": "string"
         },
         {
+          "const": "asynchronous",
           "description": "The response is a receipt; the result arrives as an event.",
-          "type": "string",
-          "const": "asynchronous"
+          "type": "string"
         }
       ]
     },
@@ -2349,337 +2329,337 @@
       "description": "An immediate result or an observable execution with eventual output.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Returned variant.",
-          "type": "object",
           "properties": {
             "returned": true
           },
-          "additionalProperties": false,
           "required": [
             "returned"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Started variant.",
-          "type": "object",
           "properties": {
             "started": {
               "$ref": "#/$defs/ExecutionId"
             }
           },
-          "additionalProperties": false,
           "required": [
             "started"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "InvokeRequest": {
+      "additionalProperties": false,
       "description": "Input is validated by the exact registered contract.",
-      "type": "object",
       "properties": {
         "attachment": {
-          "description": "Logical binding, rechecked for authority on each use.",
-          "$ref": "#/$defs/AttachmentId"
+          "$ref": "#/$defs/AttachmentId",
+          "description": "Logical binding, rechecked for authority on each use."
         },
         "contract": {
-          "description": "Exact discovered operation and contract version.",
-          "$ref": "#/$defs/OperationContractId"
+          "$ref": "#/$defs/OperationContractId",
+          "description": "Exact discovered operation and contract version."
         },
         "input": {
           "description": "Dynamic value to validate before invocation."
         },
         "invocation": {
-          "description": "Stable request identity across retransmissions.",
-          "$ref": "#/$defs/InvocationId"
+          "$ref": "#/$defs/InvocationId",
+          "description": "Stable request identity across retransmissions."
         },
         "resource": {
-          "description": "Target to authorize independently of the calling session.",
-          "$ref": "#/$defs/ResourceRef"
+          "$ref": "#/$defs/ResourceRef",
+          "description": "Target to authorize independently of the calling session."
         }
       },
-      "additionalProperties": false,
       "required": [
         "attachment",
         "invocation",
         "contract",
         "resource",
         "input"
-      ]
+      ],
+      "type": "object"
     },
     "Measured": {
       "description": "One measured quantity with its provenance.",
-      "type": "object",
       "properties": {
         "source": {
-          "description": "Who measured it.",
-          "$ref": "#/$defs/UsageSource"
+          "$ref": "#/$defs/UsageSource",
+          "description": "Who measured it."
         },
         "value": {
           "description": "The value.",
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "value",
         "source"
-      ]
+      ],
+      "type": "object"
     },
     "MediaSource": {
       "description": "Media references are resolved under resource authorization, never by fetching arbitrary URLs.",
-      "type": "object",
       "properties": {
         "resource": {
-          "description": "Reference to the typed media resource. The host validates media class and size on access.",
-          "$ref": "#/$defs/ResourceRef"
+          "$ref": "#/$defs/ResourceRef",
+          "description": "Reference to the typed media resource. The host validates media class and size on access."
         }
       },
       "required": [
         "resource"
-      ]
+      ],
+      "type": "object"
     },
     "Message": {
+      "additionalProperties": false,
       "description": "Visible input or assembled output, not private inference state.",
-      "type": "object",
       "properties": {
         "content": {
-          "description": "Ordered nonempty visible content.",
-          "$ref": "#/$defs/Content"
+          "$ref": "#/$defs/Content",
+          "description": "Ordered nonempty visible content."
         },
         "id": {
-          "description": "Stable identifier within its typed domain.",
-          "$ref": "#/$defs/MessageId"
+          "$ref": "#/$defs/MessageId",
+          "description": "Stable identifier within its typed domain."
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "content"
-      ]
+      ],
+      "type": "object"
     },
     "MessageEvent": {
       "description": "Ordered visible output of one message.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Opened variant.",
-          "type": "object",
           "properties": {
             "opened": {
               "$ref": "#/$defs/MessageId"
             }
           },
-          "additionalProperties": false,
           "required": [
             "opened"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "PartAdded variant.",
-          "type": "object",
           "properties": {
             "part_added": {
               "$ref": "#/$defs/PartAdded"
             }
           },
-          "additionalProperties": false,
           "required": [
             "part_added"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "PartDelta variant.",
-          "type": "object",
           "properties": {
             "part_delta": {
               "$ref": "#/$defs/PartDelta"
             }
           },
-          "additionalProperties": false,
           "required": [
             "part_delta"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Closed variant.",
-          "type": "object",
           "properties": {
             "closed": {
               "$ref": "#/$defs/MessageId"
             }
           },
-          "additionalProperties": false,
           "required": [
             "closed"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "MessageId": {
       "description": "Opaque reference message identity (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
-      "minLength": 1
+      "minLength": 1,
+      "type": "string"
     },
     "Negotiate": {
+      "additionalProperties": false,
       "description": "Client response to a server offer.",
-      "type": "object",
       "properties": {
         "capabilities": {
           "description": "Offered mechanisms, not authority grants.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/AdvertisedCapability"
-          }
+          },
+          "type": "array"
         },
         "client": {
-          "description": "Client-supplied correlation identity, not proof of access.",
-          "$ref": "#/$defs/ClientId"
+          "$ref": "#/$defs/ClientId",
+          "description": "Client-supplied correlation identity, not proof of access."
         }
       },
-      "additionalProperties": false,
       "required": [
         "client",
         "capabilities"
-      ]
+      ],
+      "type": "object"
     },
     "Observed": {
+      "additionalProperties": false,
       "description": "Session event tied to a particular execution.",
-      "type": "object",
       "properties": {
         "execution": {
-          "description": "Execution identity, independent of request correlation.",
-          "$ref": "#/$defs/ExecutionId"
+          "$ref": "#/$defs/ExecutionId",
+          "description": "Execution identity, independent of request correlation."
         },
         "value": {
-          "description": "Host-published observation associated with this execution.",
-          "$ref": "#/$defs/MessageEvent"
+          "$ref": "#/$defs/MessageEvent",
+          "description": "Host-published observation associated with this execution."
         }
       },
-      "additionalProperties": false,
       "required": [
         "execution",
         "value"
-      ]
+      ],
+      "type": "object"
     },
     "Observed2": {
+      "additionalProperties": false,
       "description": "Session event tied to a particular execution.",
-      "type": "object",
       "properties": {
         "execution": {
-          "description": "Execution identity, independent of request correlation.",
-          "$ref": "#/$defs/ExecutionId"
+          "$ref": "#/$defs/ExecutionId",
+          "description": "Execution identity, independent of request correlation."
         },
         "value": {
-          "description": "Host-published observation associated with this execution.",
-          "$ref": "#/$defs/ToolObservation"
+          "$ref": "#/$defs/ToolObservation",
+          "description": "Host-published observation associated with this execution."
         }
       },
-      "additionalProperties": false,
       "required": [
         "execution",
         "value"
-      ]
+      ],
+      "type": "object"
     },
     "Observed3": {
+      "additionalProperties": false,
       "description": "Session event tied to a particular execution.",
-      "type": "object",
       "properties": {
         "execution": {
-          "description": "Execution identity, independent of request correlation.",
-          "$ref": "#/$defs/ExecutionId"
+          "$ref": "#/$defs/ExecutionId",
+          "description": "Execution identity, independent of request correlation."
         },
         "value": {
-          "description": "Host-published observation associated with this execution.",
-          "$ref": "#/$defs/Reasoning"
+          "$ref": "#/$defs/Reasoning",
+          "description": "Host-published observation associated with this execution."
         }
       },
-      "additionalProperties": false,
       "required": [
         "execution",
         "value"
-      ]
+      ],
+      "type": "object"
     },
     "Observed4": {
+      "additionalProperties": false,
       "description": "Session event tied to a particular execution.",
-      "type": "object",
       "properties": {
         "execution": {
-          "description": "Execution identity, independent of request correlation.",
-          "$ref": "#/$defs/ExecutionId"
+          "$ref": "#/$defs/ExecutionId",
+          "description": "Execution identity, independent of request correlation."
         },
         "value": {
-          "description": "Host-published observation associated with this execution.",
-          "$ref": "#/$defs/InteractionEvent"
+          "$ref": "#/$defs/InteractionEvent",
+          "description": "Host-published observation associated with this execution."
         }
       },
-      "additionalProperties": false,
       "required": [
         "execution",
         "value"
-      ]
+      ],
+      "type": "object"
     },
     "Observed5": {
+      "additionalProperties": false,
       "description": "Session event tied to a particular execution.",
-      "type": "object",
       "properties": {
         "execution": {
-          "description": "Execution identity, independent of request correlation.",
-          "$ref": "#/$defs/ExecutionId"
+          "$ref": "#/$defs/ExecutionId",
+          "description": "Execution identity, independent of request correlation."
         },
         "value": {
-          "description": "Host-published observation associated with this execution.",
-          "$ref": "#/$defs/UsageObservation"
+          "$ref": "#/$defs/UsageObservation",
+          "description": "Host-published observation associated with this execution."
         }
       },
-      "additionalProperties": false,
       "required": [
         "execution",
         "value"
-      ]
+      ],
+      "type": "object"
     },
     "Observed6": {
+      "additionalProperties": false,
       "description": "Session event tied to a particular execution.",
-      "type": "object",
       "properties": {
         "execution": {
-          "description": "Execution identity, independent of request correlation.",
-          "$ref": "#/$defs/ExecutionId"
+          "$ref": "#/$defs/ExecutionId",
+          "description": "Execution identity, independent of request correlation."
         },
         "value": {
-          "description": "Host-published observation associated with this execution.",
-          "$ref": "#/$defs/OperationOutput"
+          "$ref": "#/$defs/OperationOutput",
+          "description": "Host-published observation associated with this execution."
         }
       },
-      "additionalProperties": false,
       "required": [
         "execution",
         "value"
-      ]
+      ],
+      "type": "object"
     },
     "OperationContractId": {
+      "additionalProperties": false,
       "description": "Exact version, no lexical latest resolution.",
-      "type": "object",
       "properties": {
         "name": {
-          "description": "Case-sensitive public name.",
-          "$ref": "#/$defs/ExtensionName"
+          "$ref": "#/$defs/ExtensionName",
+          "description": "Case-sensitive public name."
         },
         "version": {
-          "description": "Opaque exact version, never compared as an ordered string.",
-          "$ref": "#/$defs/ContractVersion"
+          "$ref": "#/$defs/ContractVersion",
+          "description": "Opaque exact version, never compared as an ordered string."
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "version"
-      ]
+      ],
+      "type": "object"
     },
     "OperationDescriptor": {
+      "additionalProperties": false,
       "description": "Public metadata of one runtime operation.\nValidate at registration with the effective limits, before schema compilation.\n\n`K` is the domain-defined resource applicability class.",
-      "type": "object",
       "properties": {
         "description": {
           "description": "Longer description.",
@@ -2689,48 +2669,47 @@
           ]
         },
         "id": {
-          "description": "Stable identity, namespaced for extensions.",
-          "$ref": "#/$defs/OperationContractId"
+          "$ref": "#/$defs/OperationContractId",
+          "description": "Stable identity, namespaced for extensions."
         },
         "idempotency": {
-          "description": "Its idempotency guarantee.",
-          "$ref": "#/$defs/Idempotency"
+          "$ref": "#/$defs/Idempotency",
+          "description": "Its idempotency guarantee."
         },
         "input_schema": {
           "description": "JSON Schema of the input."
         },
         "mode": {
-          "description": "How it reports its result.",
-          "$ref": "#/$defs/InvocationMode"
+          "$ref": "#/$defs/InvocationMode",
+          "description": "How it reports its result."
         },
         "output_schema": {
           "description": "JSON Schema of the output."
         },
         "requires": {
-          "description": "Capabilities required to invoke it.",
-          "$ref": "#/$defs/CapabilitySet"
+          "$ref": "#/$defs/CapabilitySet",
+          "description": "Capabilities required to invoke it."
         },
         "resources": {
           "description": "Resource kinds the operation applies to.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/ResourceKind"
-          }
+          },
+          "type": "array"
         },
         "scope": {
-          "description": "Scope required in addition to operation and resource checks.",
-          "$ref": "#/$defs/Scope"
+          "$ref": "#/$defs/Scope",
+          "description": "Scope required in addition to operation and resource checks."
         },
         "side_effect": {
-          "description": "What it does to the world.",
-          "$ref": "#/$defs/SideEffect"
+          "$ref": "#/$defs/SideEffect",
+          "description": "What it does to the world."
         },
         "title": {
           "description": "Short title.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "scope",
@@ -2742,99 +2721,99 @@
         "side_effect",
         "mode",
         "idempotency"
-      ]
+      ],
+      "type": "object"
     },
     "OperationOutput": {
+      "additionalProperties": false,
       "description": "Final output, validated against this exact contract before publication.",
-      "type": "object",
       "properties": {
         "contract": {
-          "description": "Exact discovered operation and contract version.",
-          "$ref": "#/$defs/OperationContractId"
+          "$ref": "#/$defs/OperationContractId",
+          "description": "Exact discovered operation and contract version."
         },
         "output": {
           "description": "Value validated against the registered output schema."
         }
       },
-      "additionalProperties": false,
       "required": [
         "contract",
         "output"
-      ]
+      ],
+      "type": "object"
     },
     "PartAdded": {
+      "additionalProperties": false,
       "description": "Complete new part with a zero-based contiguous index.",
-      "type": "object",
       "properties": {
         "index": {
           "description": "Zero-based contiguous fragment or part index.",
-          "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "message": {
-          "description": "Identity of the message being updated.",
-          "$ref": "#/$defs/MessageId"
+          "$ref": "#/$defs/MessageId",
+          "description": "Identity of the message being updated."
         },
         "part": {
-          "description": "New complete part at the next contiguous index.",
-          "$ref": "#/$defs/ContentPart"
+          "$ref": "#/$defs/ContentPart",
+          "description": "New complete part at the next contiguous index."
         }
       },
-      "additionalProperties": false,
       "required": [
         "message",
         "index",
         "part"
-      ]
+      ],
+      "type": "object"
     },
     "PartDelta": {
+      "additionalProperties": false,
       "description": "UTF-8 text appended at this exact byte offset; valid only for text parts.",
-      "type": "object",
       "properties": {
         "index": {
           "description": "Zero-based index of the text part to extend.",
-          "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "message": {
-          "description": "Identity of the message being updated.",
-          "$ref": "#/$defs/MessageId"
+          "$ref": "#/$defs/MessageId",
+          "description": "Identity of the message being updated."
         },
         "offset": {
           "description": "Zero-based byte offset of the next fragment.",
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "text": {
           "description": "Visible UTF-8 text appended without interpreting it as structured content.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "message",
         "index",
         "offset",
         "text"
-      ]
+      ],
+      "type": "object"
     },
     "ProtocolError": {
+      "additionalProperties": false,
       "description": "Safe interoperable error; never include internal traces or credentials.",
-      "type": "object",
       "properties": {
         "code": {
-          "description": "Stable machine-readable failure category.",
-          "$ref": "#/$defs/ErrorCode"
+          "$ref": "#/$defs/ErrorCode",
+          "description": "Stable machine-readable failure category."
         },
         "message": {
           "description": "Public diagnostic without internal credentials or traces.",
           "type": "string"
         },
         "replay_gap": {
-          "description": "Optional retention snapshot for a replay rejection. Never parse the\ndiagnostic string or treat this as authorization to advance an ACK.",
           "anyOf": [
             {
               "$ref": "#/$defs/ReplayGap"
@@ -2842,43 +2821,44 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional retention snapshot for a replay rejection. Never parse the\ndiagnostic string or treat this as authorization to advance an ACK."
         }
       },
-      "additionalProperties": false,
       "required": [
         "code",
         "message"
-      ]
+      ],
+      "type": "object"
     },
     "Reasoning": {
       "description": "Only content explicitly exposed by the host.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Visible variant.",
-          "type": "object",
           "properties": {
             "visible": {
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "visible"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Summary variant.",
-          "type": "object",
           "properties": {
             "summary": {
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "summary"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2886,30 +2866,30 @@
       "description": "Reference-domain application resources.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "A reference agent.",
-          "type": "object",
           "properties": {
             "agent": {
               "$ref": "#/$defs/AgentId"
             }
           },
-          "additionalProperties": false,
           "required": [
             "agent"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A reference message.",
-          "type": "object",
           "properties": {
             "message": {
               "$ref": "#/$defs/MessageId"
             }
           },
-          "additionalProperties": false,
           "required": [
             "message"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2917,23 +2897,22 @@
       "description": "Applicability class of a reference resource.",
       "oneOf": [
         {
+          "const": "agent",
           "description": "Agent resource class.",
-          "type": "string",
-          "const": "agent"
+          "type": "string"
         },
         {
+          "const": "message",
           "description": "Message resource class.",
-          "type": "string",
-          "const": "message"
+          "type": "string"
         }
       ]
     },
     "Replay": {
+      "additionalProperties": false,
       "description": "Resume strictly after this cursor; absent means from origin.",
-      "type": "object",
       "properties": {
         "after": {
-          "description": "Exclusive cursor; absence requests replay from origin.",
           "anyOf": [
             {
               "$ref": "#/$defs/StreamPosition"
@@ -2941,339 +2920,340 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Exclusive cursor; absence requests replay from origin."
         },
         "attachment": {
-          "description": "Logical binding, rechecked for authority on each use.",
-          "$ref": "#/$defs/AttachmentId"
+          "$ref": "#/$defs/AttachmentId",
+          "description": "Logical binding, rechecked for authority on each use."
         }
       },
-      "additionalProperties": false,
       "required": [
         "attachment"
-      ]
+      ],
+      "type": "object"
     },
     "ReplayGap": {
+      "additionalProperties": false,
       "description": "Public retention snapshot at a failed replay or attachment attempt.\nNot an event, a replacement cursor, an ACK, or permission to skip a gap.",
-      "type": "object",
       "properties": {
         "earliest": {
           "description": "Earliest retained event, absent if the replay buffer is empty.",
+          "format": "uint64",
+          "minimum": 1,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 1
+          ]
         },
         "high_water": {
           "description": "Last emitted position, absent only before the first event.",
+          "format": "uint64",
+          "minimum": 1,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 1
+          ]
         },
         "stream": {
-          "description": "Actual stream identity, not the untrusted requested identity.",
-          "$ref": "#/$defs/StreamId"
+          "$ref": "#/$defs/StreamId",
+          "description": "Actual stream identity, not the untrusted requested identity."
         }
       },
-      "additionalProperties": false,
       "required": [
         "stream"
-      ]
+      ],
+      "type": "object"
     },
     "Request": {
       "description": "Request messages for one domain.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Discover public agents and contracts.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/DiscoverRequest"
             },
             "type": {
-              "type": "string",
-              "const": "request.discover"
+              "const": "request.discover",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Bind to a new or existing session.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/AttachRequest"
             },
             "type": {
-              "type": "string",
-              "const": "request.attach"
+              "const": "request.attach",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Release this attachment.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/DetachRequest"
             },
             "type": {
-              "type": "string",
-              "const": "request.detach"
+              "const": "request.detach",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Request closure of a session.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/CloseRequest"
             },
             "type": {
-              "type": "string",
-              "const": "request.close"
+              "const": "request.close",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Retrieve an authorized resource projection.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/ResourceRequest"
             },
             "type": {
-              "type": "string",
-              "const": "request.resource"
+              "const": "request.resource",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Read the current semantic view of an authorized resource.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/ResourceRequest"
             },
             "type": {
-              "type": "string",
-              "const": "request.presentation"
+              "const": "request.presentation",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Submit one complete input.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/SubmitRequest"
             },
             "type": {
-              "type": "string",
-              "const": "request.submit"
+              "const": "request.submit",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Request execution cancellation.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/CancelRequest"
             },
             "type": {
-              "type": "string",
-              "const": "request.cancel"
+              "const": "request.cancel",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Invoke an exact extension contract.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/InvokeRequest"
             },
             "type": {
-              "type": "string",
-              "const": "request.invoke"
+              "const": "request.invoke",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Reply to one pending interaction.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/InteractionResponse"
             },
             "type": {
-              "type": "string",
-              "const": "request.respond_interaction"
+              "const": "request.respond_interaction",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Address input to active work.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/SteerRequest"
             },
             "type": {
-              "type": "string",
-              "const": "request.steer"
+              "const": "request.steer",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Deliver input incrementally.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/StreamInputRequest"
             },
             "type": {
-              "type": "string",
-              "const": "request.stream_input"
+              "const": "request.stream_input",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Transfer a bounded fragment.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/TransferRequest"
             },
             "type": {
-              "type": "string",
-              "const": "request.transfer"
+              "const": "request.transfer",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "ResourceId": {
       "description": "Opaque ResourceId (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "pattern": "^[\\s\\S]+$",
+      "type": "string"
     },
     "ResourceKind": {
       "description": "Applicable resource class.\n\n`K` is the domain-defined applicability class; protocol-owned classes and\nextension resource classes remain explicit.",
       "oneOf": [
         {
+          "const": "server",
           "description": "Discovery surface of the server.",
-          "type": "string",
-          "const": "server"
+          "type": "string"
         },
         {
+          "const": "session",
           "description": "Session variant.",
-          "type": "string",
-          "const": "session"
+          "type": "string"
         },
         {
+          "const": "execution",
           "description": "Execution variant.",
-          "type": "string",
-          "const": "execution"
+          "type": "string"
         },
         {
+          "additionalProperties": false,
           "description": "Domain-defined resource class.",
-          "type": "object",
           "properties": {
             "domain": {
               "$ref": "#/$defs/ReferenceResourceKind"
             }
           },
-          "additionalProperties": false,
           "required": [
             "domain"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Extension variant.",
-          "type": "object",
           "properties": {
             "extension": {
               "$ref": "#/$defs/ExtensionName"
             }
           },
-          "additionalProperties": false,
           "required": [
             "extension"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -3281,356 +3261,356 @@
       "description": "Identifies a resource, not its owner or accessibility.\n\n`Server`, `Session` and `Execution` are protocol-owned. Application\nresources are defined by the domain through `R`. Extension resources remain\naddressable to preserve the existing extension mechanism.",
       "oneOf": [
         {
+          "const": "server",
           "description": "Authenticated discovery target, never an implicit grant.",
-          "type": "string",
-          "const": "server"
+          "type": "string"
         },
         {
+          "additionalProperties": false,
           "description": "Session variant.",
-          "type": "object",
           "properties": {
             "session": {
               "$ref": "#/$defs/SessionId"
             }
           },
-          "additionalProperties": false,
           "required": [
             "session"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Execution variant.",
-          "type": "object",
           "properties": {
             "execution": {
               "$ref": "#/$defs/ExecutionId"
             }
           },
-          "additionalProperties": false,
           "required": [
             "execution"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Domain-defined resource variant.",
-          "type": "object",
           "properties": {
             "domain": {
               "$ref": "#/$defs/ReferenceResource"
             }
           },
-          "additionalProperties": false,
           "required": [
             "domain"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Extension resource variant.",
-          "type": "object",
           "properties": {
             "extension": {
               "$ref": "#/$defs/ExtensionResourceRef"
             }
           },
-          "additionalProperties": false,
           "required": [
             "extension"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "ResourceRequest": {
+      "additionalProperties": false,
       "description": "Resolve a public reference.",
-      "type": "object",
       "properties": {
         "attachment": {
-          "description": "Logical binding, rechecked for authority on each use.",
-          "$ref": "#/$defs/AttachmentId"
+          "$ref": "#/$defs/AttachmentId",
+          "description": "Logical binding, rechecked for authority on each use."
         },
         "resource": {
-          "description": "Target to authorize independently of the calling session.",
-          "$ref": "#/$defs/ResourceRef"
+          "$ref": "#/$defs/ResourceRef",
+          "description": "Target to authorize independently of the calling session."
         }
       },
-      "additionalProperties": false,
       "required": [
         "attachment",
         "resource"
-      ]
+      ],
+      "type": "object"
     },
     "ResourceResult": {
+      "additionalProperties": false,
       "description": "Authorized public resource projection.",
-      "type": "object",
       "properties": {
         "content": {
-          "description": "Domain-defined visible content.",
-          "$ref": "#/$defs/Content"
+          "$ref": "#/$defs/Content",
+          "description": "Domain-defined visible content."
         },
         "resource": {
-          "description": "Target to authorize independently of the calling session.",
-          "$ref": "#/$defs/ResourceRef"
+          "$ref": "#/$defs/ResourceRef",
+          "description": "Target to authorize independently of the calling session."
         }
       },
-      "additionalProperties": false,
       "required": [
         "resource",
         "content"
-      ]
+      ],
+      "type": "object"
     },
     "Response": {
       "description": "Response messages for one domain.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Return visible public descriptors.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/DiscoveryResult"
             },
             "type": {
-              "type": "string",
-              "const": "response.discovery"
+              "const": "response.discovery",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Report an authorized binding.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/Attachment"
             },
             "type": {
-              "type": "string",
-              "const": "response.attached"
+              "const": "response.attached",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Confirm binding removal.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/AttachmentId"
             },
             "type": {
-              "type": "string",
-              "const": "response.detached"
+              "const": "response.detached",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Confirm session closure.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/SessionId"
             },
             "type": {
-              "type": "string",
-              "const": "response.closed"
+              "const": "response.closed",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Return public resource content.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/ResourceResult"
             },
             "type": {
-              "type": "string",
-              "const": "response.resource"
+              "const": "response.resource",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Return the requested semantic view without creating a subscription.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/View"
             },
             "type": {
-              "type": "string",
-              "const": "response.presentation"
+              "const": "response.presentation",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Confirm execution admission.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/ExecutionAccepted"
             },
             "type": {
-              "type": "string",
-              "const": "response.accepted"
+              "const": "response.accepted",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Confirm the request, not cancellation itself.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/ExecutionId"
             },
             "type": {
-              "type": "string",
-              "const": "response.cancellation_requested"
+              "const": "response.cancellation_requested",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Return a value or execution identity.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/InvocationOutcome"
             },
             "type": {
-              "type": "string",
-              "const": "response.invoked"
+              "const": "response.invoked",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Confirm accepted response.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/InteractionId"
             },
             "type": {
-              "type": "string",
-              "const": "response.interaction_received"
+              "const": "response.interaction_received",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Report steering milestone.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/SteeringUpdate"
             },
             "type": {
-              "type": "string",
-              "const": "response.steered"
+              "const": "response.steered",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Confirm input fragment.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/MessageId"
             },
             "type": {
-              "type": "string",
-              "const": "response.input_received"
+              "const": "response.input_received",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Confirm transfer.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/ResourceId"
             },
             "type": {
-              "type": "string",
-              "const": "response.transferred"
+              "const": "response.transferred",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Reject the correlated request.",
-          "type": "object",
           "properties": {
             "payload": {
               "$ref": "#/$defs/ProtocolError"
             },
             "type": {
-              "type": "string",
-              "const": "response.rejected"
+              "const": "response.rejected",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "type",
             "payload"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -3638,96 +3618,96 @@
       "description": "Extension authority never grants a standard scope.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Standard variant.",
-          "type": "object",
           "properties": {
             "standard": {
               "$ref": "#/$defs/StandardScope"
             }
           },
-          "additionalProperties": false,
           "required": [
             "standard"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Extension variant.",
-          "type": "object",
           "properties": {
             "extension": {
               "$ref": "#/$defs/ExtensionName"
             }
           },
-          "additionalProperties": false,
           "required": [
             "extension"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "SessionId": {
       "description": "Opaque SessionId (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "pattern": "^[\\s\\S]+$",
+      "type": "string"
     },
     "SessionTarget": {
       "description": "Explicit session creation or access.\n\n`T` is the domain-defined creation target. A session does not have to\nrepresent an AI agent; a domain may target any service or resource it owns.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Create a new session for a domain-defined target.",
-          "type": "object",
           "properties": {
             "create": {
               "$ref": "#/$defs/AgentId"
             }
           },
-          "additionalProperties": false,
           "required": [
             "create"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Create using original host-issued evidence for a specific admission lifetime.\nRequires the scoped creation mechanism and renewed authorization.",
-          "type": "object",
           "properties": {
             "scoped_create": {
-              "type": "object",
+              "additionalProperties": false,
               "properties": {
                 "evidence": {
-                  "description": "Exact original evidence, not a grant or a replacement credential.",
-                  "$ref": "#/$defs/AdmissionEvidence"
+                  "$ref": "#/$defs/AdmissionEvidence",
+                  "description": "Exact original evidence, not a grant or a replacement credential."
                 },
                 "target": {
-                  "description": "Requested domain target; the evidence must independently bind it.",
-                  "$ref": "#/$defs/AgentId"
+                  "$ref": "#/$defs/AgentId",
+                  "description": "Requested domain target; the evidence must independently bind it."
                 }
               },
-              "additionalProperties": false,
               "required": [
                 "target",
                 "evidence"
-              ]
+              ],
+              "type": "object"
             }
           },
-          "additionalProperties": false,
           "required": [
             "scoped_create"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Existing variant.",
-          "type": "object",
           "properties": {
             "existing": {
               "$ref": "#/$defs/SessionId"
             }
           },
-          "additionalProperties": false,
           "required": [
             "existing"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -3735,24 +3715,24 @@
       "description": "What an operation does to the world.",
       "oneOf": [
         {
+          "const": "read_only",
           "description": "Reads only.",
-          "type": "string",
-          "const": "read_only"
+          "type": "string"
         },
         {
+          "const": "mutating",
           "description": "Changes state owned by the runtime.",
-          "type": "string",
-          "const": "mutating"
+          "type": "string"
         },
         {
+          "const": "external",
           "description": "Changes state outside the runtime.",
-          "type": "string",
-          "const": "external"
+          "type": "string"
         },
         {
+          "const": "mixed",
           "description": "May do any of the above depending on its input.",
-          "type": "string",
-          "const": "mixed"
+          "type": "string"
         }
       ]
     },
@@ -3760,39 +3740,39 @@
       "description": "Optional mechanisms. Core and transport bindings do not appear here.",
       "oneOf": [
         {
+          "const": "durable_recovery",
           "description": "Recover protocol continuity across server restarts.",
-          "type": "string",
-          "const": "durable_recovery"
+          "type": "string"
         },
         {
+          "const": "steering",
           "description": "Address input to active work and observe its application.",
-          "type": "string",
-          "const": "steering"
+          "type": "string"
         },
         {
+          "const": "client_tools",
           "description": "Request tool execution from an authorized client.",
-          "type": "string",
-          "const": "client_tools"
+          "type": "string"
         },
         {
+          "const": "streaming_input",
           "description": "Submit input incrementally.",
-          "type": "string",
-          "const": "streaming_input"
+          "type": "string"
         },
         {
+          "const": "content_transfer",
           "description": "Transfer bounded content fragments.",
-          "type": "string",
-          "const": "content_transfer"
+          "type": "string"
         },
         {
+          "const": "presentation",
           "description": "Publish semantic resource views.",
-          "type": "string",
-          "const": "presentation"
+          "type": "string"
         },
         {
+          "const": "scoped_create",
           "description": "Create a session with verified host-issued admission evidence.",
-          "type": "string",
-          "const": "scoped_create"
+          "type": "string"
         }
       ]
     },
@@ -3800,79 +3780,79 @@
       "description": "Stable error taxonomy.",
       "oneOf": [
         {
+          "const": "malformed_request",
           "description": "MalformedRequest variant.",
-          "type": "string",
-          "const": "malformed_request"
+          "type": "string"
         },
         {
+          "const": "unsupported",
           "description": "Unsupported variant.",
-          "type": "string",
-          "const": "unsupported"
+          "type": "string"
         },
         {
+          "const": "capability_required",
           "description": "CapabilityRequired variant.",
-          "type": "string",
-          "const": "capability_required"
+          "type": "string"
         },
         {
+          "const": "unauthorized",
           "description": "Unauthorized variant.",
-          "type": "string",
-          "const": "unauthorized"
+          "type": "string"
         },
         {
+          "const": "forbidden",
           "description": "Forbidden variant.",
-          "type": "string",
-          "const": "forbidden"
+          "type": "string"
         },
         {
+          "const": "conflict",
           "description": "Conflict variant.",
-          "type": "string",
-          "const": "conflict"
+          "type": "string"
         },
         {
+          "const": "invalid_precondition",
           "description": "InvalidPrecondition variant.",
-          "type": "string",
-          "const": "invalid_precondition"
+          "type": "string"
         },
         {
+          "const": "resource_exhausted",
           "description": "ResourceExhausted variant.",
-          "type": "string",
-          "const": "resource_exhausted"
+          "type": "string"
         },
         {
+          "const": "timeout",
           "description": "Timeout variant.",
-          "type": "string",
-          "const": "timeout"
+          "type": "string"
         },
         {
+          "const": "backend_failure",
           "description": "BackendFailure variant.",
-          "type": "string",
-          "const": "backend_failure"
+          "type": "string"
         },
         {
+          "const": "indeterminate",
           "description": "Indeterminate variant.",
-          "type": "string",
-          "const": "indeterminate"
+          "type": "string"
         },
         {
+          "const": "protocol_violation",
           "description": "ProtocolViolation variant.",
-          "type": "string",
-          "const": "protocol_violation"
+          "type": "string"
         },
         {
+          "const": "not_found",
           "description": "NotFound variant.",
-          "type": "string",
-          "const": "not_found"
+          "type": "string"
         },
         {
+          "const": "cancelled",
           "description": "Cancelled variant.",
-          "type": "string",
-          "const": "cancelled"
+          "type": "string"
         },
         {
+          "const": "replay_unavailable",
           "description": "ReplayUnavailable variant.",
-          "type": "string",
-          "const": "replay_unavailable"
+          "type": "string"
         }
       ]
     },
@@ -3880,24 +3860,24 @@
       "description": "Standard authority categories.",
       "oneOf": [
         {
+          "const": "discover",
           "description": "Discover variant.",
-          "type": "string",
-          "const": "discover"
+          "type": "string"
         },
         {
+          "const": "observe",
           "description": "Observe variant.",
-          "type": "string",
-          "const": "observe"
+          "type": "string"
         },
         {
+          "const": "interact",
           "description": "Interact variant.",
-          "type": "string",
-          "const": "interact"
+          "type": "string"
         },
         {
+          "const": "control",
           "description": "Control variant.",
-          "type": "string",
-          "const": "control"
+          "type": "string"
         }
       ]
     },
@@ -3905,461 +3885,459 @@
       "description": "Status severity.",
       "oneOf": [
         {
+          "const": "info",
           "description": "Ordinary information.",
-          "type": "string",
-          "const": "info"
+          "type": "string"
         },
         {
+          "const": "success",
           "description": "Positive outcome.",
-          "type": "string",
-          "const": "success"
+          "type": "string"
         },
         {
+          "const": "warning",
           "description": "Attention is needed.",
-          "type": "string",
-          "const": "warning"
+          "type": "string"
         },
         {
+          "const": "error",
           "description": "A failure.",
-          "type": "string",
-          "const": "error"
+          "type": "string"
         }
       ]
     },
     "SteerRequest": {
+      "additionalProperties": false,
       "description": "Input addressed to an active execution.",
-      "type": "object",
       "properties": {
         "attachment": {
-          "description": "Logical binding, rechecked for authority on each use.",
-          "$ref": "#/$defs/AttachmentId"
+          "$ref": "#/$defs/AttachmentId",
+          "description": "Logical binding, rechecked for authority on each use."
         },
         "content": {
-          "description": "Domain-defined ordered content.",
-          "$ref": "#/$defs/Content"
+          "$ref": "#/$defs/Content",
+          "description": "Domain-defined ordered content."
         },
         "execution": {
-          "description": "Execution identity, independent of request correlation.",
-          "$ref": "#/$defs/ExecutionId"
+          "$ref": "#/$defs/ExecutionId",
+          "description": "Execution identity, independent of request correlation."
         },
         "invocation": {
-          "description": "Stable request identity across retransmissions.",
-          "$ref": "#/$defs/InvocationId"
+          "$ref": "#/$defs/InvocationId",
+          "description": "Stable request identity across retransmissions."
         }
       },
-      "additionalProperties": false,
       "required": [
         "attachment",
         "invocation",
         "execution",
         "content"
-      ]
+      ],
+      "type": "object"
     },
     "SteeringState": {
       "description": "Steering acceptance is distinct from application.",
       "oneOf": [
         {
+          "const": "accepted",
           "description": "Accepted variant.",
-          "type": "string",
-          "const": "accepted"
+          "type": "string"
         },
         {
+          "const": "deferred",
           "description": "Deferred variant.",
-          "type": "string",
-          "const": "deferred"
+          "type": "string"
         },
         {
+          "const": "applied",
           "description": "Applied variant.",
-          "type": "string",
-          "const": "applied"
+          "type": "string"
         },
         {
+          "const": "rejected",
           "description": "Rejected variant.",
-          "type": "string",
-          "const": "rejected"
+          "type": "string"
         }
       ]
     },
     "SteeringUpdate": {
+      "additionalProperties": false,
       "description": "Reports only the runtime-confirmed steering milestone.",
-      "type": "object",
       "properties": {
         "execution": {
-          "description": "Execution identity, independent of request correlation.",
-          "$ref": "#/$defs/ExecutionId"
+          "$ref": "#/$defs/ExecutionId",
+          "description": "Execution identity, independent of request correlation."
         },
         "invocation": {
-          "description": "Stable request identity across retransmissions.",
-          "$ref": "#/$defs/InvocationId"
+          "$ref": "#/$defs/InvocationId",
+          "description": "Stable request identity across retransmissions."
         },
         "state": {
-          "description": "Latest confirmed disposition, not an inferred result.",
-          "$ref": "#/$defs/SteeringState"
+          "$ref": "#/$defs/SteeringState",
+          "description": "Latest confirmed disposition, not an inferred result."
         }
       },
-      "additionalProperties": false,
       "required": [
         "execution",
         "invocation",
         "state"
-      ]
+      ],
+      "type": "object"
     },
     "StreamId": {
       "description": "Opaque StreamId (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "pattern": "^[\\s\\S]+$",
+      "type": "string"
     },
     "StreamInputRequest": {
+      "additionalProperties": false,
       "description": "Ordered input fragment.",
-      "type": "object",
       "properties": {
         "attachment": {
-          "description": "Logical binding, rechecked for authority on each use.",
-          "$ref": "#/$defs/AttachmentId"
+          "$ref": "#/$defs/AttachmentId",
+          "description": "Logical binding, rechecked for authority on each use."
         },
         "chunk": {
-          "description": "Next domain fragment or explicit stream termination.",
-          "$ref": "#/$defs/InputChunk"
+          "$ref": "#/$defs/InputChunk",
+          "description": "Next domain fragment or explicit stream termination."
         },
         "index": {
           "description": "Zero-based contiguous fragment or part index.",
-          "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "invocation": {
-          "description": "Stable request identity across retransmissions.",
-          "$ref": "#/$defs/InvocationId"
+          "$ref": "#/$defs/InvocationId",
+          "description": "Stable request identity across retransmissions."
         },
         "message": {
-          "description": "Identity of the domain message being updated.",
-          "$ref": "#/$defs/MessageId"
+          "$ref": "#/$defs/MessageId",
+          "description": "Identity of the domain message being updated."
         }
       },
-      "additionalProperties": false,
       "required": [
         "attachment",
         "invocation",
         "message",
         "index",
         "chunk"
-      ]
+      ],
+      "type": "object"
     },
     "StreamPosition": {
+      "additionalProperties": false,
       "description": "Position within one independent stream.",
-      "type": "object",
       "properties": {
         "sequence": {
           "description": "Strictly positive position, unique within the stream.",
-          "type": "integer",
           "format": "uint64",
-          "minimum": 1
+          "minimum": 1,
+          "type": "integer"
         },
         "stream": {
-          "description": "Stream identity retained across reconnect, replaced on logical reset.",
-          "$ref": "#/$defs/StreamId"
+          "$ref": "#/$defs/StreamId",
+          "description": "Stream identity retained across reconnect, replaced on logical reset."
         }
       },
-      "additionalProperties": false,
       "required": [
         "stream",
         "sequence"
-      ]
+      ],
+      "type": "object"
     },
     "SubmitRequest": {
+      "additionalProperties": false,
       "description": "Submit a complete message for execution.",
-      "type": "object",
       "properties": {
         "attachment": {
-          "description": "Logical binding, rechecked for authority on each use.",
-          "$ref": "#/$defs/AttachmentId"
+          "$ref": "#/$defs/AttachmentId",
+          "description": "Logical binding, rechecked for authority on each use."
         },
         "invocation": {
-          "description": "Stable request identity across retransmissions.",
-          "$ref": "#/$defs/InvocationId"
+          "$ref": "#/$defs/InvocationId",
+          "description": "Stable request identity across retransmissions."
         },
         "message": {
-          "description": "Complete domain message with its own identity.",
-          "$ref": "#/$defs/Message"
+          "$ref": "#/$defs/Message",
+          "description": "Complete domain message with its own identity."
         }
       },
-      "additionalProperties": false,
       "required": [
         "attachment",
         "invocation",
         "message"
-      ]
+      ],
+      "type": "object"
     },
     "ToolCall": {
+      "additionalProperties": false,
       "description": "Public view of a tool request with host-specific arguments.",
-      "type": "object",
       "properties": {
         "arguments": {
           "description": "Host-defined public tool arguments, not an instruction to execute."
         },
         "id": {
-          "description": "Stable identifier within its typed domain.",
-          "$ref": "#/$defs/ToolCallId"
+          "$ref": "#/$defs/ToolCallId",
+          "description": "Stable identifier within its typed domain."
         },
         "name": {
-          "description": "Case-sensitive public name.",
-          "$ref": "#/$defs/ToolName"
+          "$ref": "#/$defs/ToolName",
+          "description": "Case-sensitive public name."
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "name",
         "arguments"
-      ]
+      ],
+      "type": "object"
     },
     "ToolCallId": {
       "description": "Opaque reference tool-call identity (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
-      "minLength": 1
+      "minLength": 1,
+      "type": "string"
     },
     "ToolName": {
       "description": "Opaque reference tool name (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
-      "minLength": 1
+      "minLength": 1,
+      "type": "string"
     },
     "ToolObservation": {
       "description": "Tool lifecycle observations, not instructions to run a tool.\n\n`I` is the domain tool-call identity, `C` the call, `P` the progress detail\nand `R` the result. RAEP owns the observable lifecycle and delivery; the\ndomain owns every field.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "A tool call was requested.",
-          "type": "object",
           "properties": {
             "requested": {
               "$ref": "#/$defs/ToolCall"
             }
           },
-          "additionalProperties": false,
           "required": [
             "requested"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A tool call started.",
-          "type": "object",
           "properties": {
             "started": {
               "$ref": "#/$defs/ToolCallId"
             }
           },
-          "additionalProperties": false,
           "required": [
             "started"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A tool call reported domain-defined progress.",
-          "type": "object",
           "properties": {
             "progress": {
-              "type": "object",
+              "additionalProperties": false,
               "properties": {
                 "detail": {
-                  "description": "Domain-defined progress detail.",
-                  "$ref": "#/$defs/ToolProgress"
+                  "$ref": "#/$defs/ToolProgress",
+                  "description": "Domain-defined progress detail."
                 },
                 "id": {
-                  "description": "Call identity.",
-                  "$ref": "#/$defs/ToolCallId"
+                  "$ref": "#/$defs/ToolCallId",
+                  "description": "Call identity."
                 }
               },
-              "additionalProperties": false,
               "required": [
                 "id",
                 "detail"
-              ]
+              ],
+              "type": "object"
             }
           },
-          "additionalProperties": false,
           "required": [
             "progress"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A tool call settled with a domain-defined result.",
-          "type": "object",
           "properties": {
             "settled": {
-              "type": "object",
+              "additionalProperties": false,
               "properties": {
                 "id": {
-                  "description": "Call identity.",
-                  "$ref": "#/$defs/ToolCallId"
+                  "$ref": "#/$defs/ToolCallId",
+                  "description": "Call identity."
                 },
                 "result": {
-                  "description": "Domain-defined final result.",
-                  "$ref": "#/$defs/ToolResult"
+                  "$ref": "#/$defs/ToolResult",
+                  "description": "Domain-defined final result."
                 }
               },
-              "additionalProperties": false,
               "required": [
                 "id",
                 "result"
-              ]
+              ],
+              "type": "object"
             }
           },
-          "additionalProperties": false,
           "required": [
             "settled"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "ToolProgress": {
+      "additionalProperties": false,
       "description": "Public tool progress.",
-      "type": "object",
       "properties": {
         "detail": {
           "description": "Public description of progress.",
           "type": "string"
         },
         "id": {
-          "description": "Stable identifier within its typed domain.",
-          "$ref": "#/$defs/ToolCallId"
+          "$ref": "#/$defs/ToolCallId",
+          "description": "Stable identifier within its typed domain."
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "detail"
-      ]
+      ],
+      "type": "object"
     },
     "ToolResult": {
       "description": "A tool result, separate from approval.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Success variant.",
-          "type": "object",
           "properties": {
             "success": {
               "$ref": "#/$defs/Content"
             }
           },
-          "additionalProperties": false,
           "required": [
             "success"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Failed variant.",
-          "type": "object",
           "properties": {
             "failed": {
               "$ref": "#/$defs/ProtocolError"
             }
           },
-          "additionalProperties": false,
           "required": [
             "failed"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "ToolSettlement": {
+      "additionalProperties": false,
       "description": "A result for one prior call.",
-      "type": "object",
       "properties": {
         "id": {
-          "description": "Stable identifier within its typed domain.",
-          "$ref": "#/$defs/ToolCallId"
+          "$ref": "#/$defs/ToolCallId",
+          "description": "Stable identifier within its typed domain."
         },
         "result": {
-          "description": "Final success or failure, not an approval decision.",
-          "$ref": "#/$defs/ToolResult"
+          "$ref": "#/$defs/ToolResult",
+          "description": "Final success or failure, not an approval decision."
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "result"
-      ]
+      ],
+      "type": "object"
     },
     "TransferChunk": {
       "description": "Upload one fragment or end the transfer.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Data variant.",
-          "type": "object",
           "properties": {
             "data": {
               "$ref": "#/$defs/BoundedBytes"
             }
           },
-          "additionalProperties": false,
           "required": [
             "data"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "const": "finish",
           "description": "Finish variant.",
-          "type": "string",
-          "const": "finish"
+          "type": "string"
         },
         {
+          "const": "abort",
           "description": "Abort variant.",
-          "type": "string",
-          "const": "abort"
+          "type": "string"
         }
       ]
     },
     "TransferRequest": {
+      "additionalProperties": false,
       "description": "Transfer one bounded fragment.",
-      "type": "object",
       "properties": {
         "attachment": {
-          "description": "Logical binding, rechecked for authority on each use.",
-          "$ref": "#/$defs/AttachmentId"
+          "$ref": "#/$defs/AttachmentId",
+          "description": "Logical binding, rechecked for authority on each use."
         },
         "chunk": {
-          "description": "Next fragment or explicit stream termination.",
-          "$ref": "#/$defs/TransferChunk"
+          "$ref": "#/$defs/TransferChunk",
+          "description": "Next fragment or explicit stream termination."
         },
         "invocation": {
-          "description": "Stable request identity across retransmissions.",
-          "$ref": "#/$defs/InvocationId"
+          "$ref": "#/$defs/InvocationId",
+          "description": "Stable request identity across retransmissions."
         },
         "offset": {
           "description": "Zero-based byte offset of the next fragment.",
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "resource": {
-          "description": "Target to authorize independently of the calling session.",
-          "$ref": "#/$defs/ResourceRef"
+          "$ref": "#/$defs/ResourceRef",
+          "description": "Target to authorize independently of the calling session."
         }
       },
-      "additionalProperties": false,
       "required": [
         "attachment",
         "invocation",
         "resource",
         "offset",
         "chunk"
-      ]
+      ],
+      "type": "object"
     },
     "UnknownCapabilityName": {
       "description": "Well-formed unrecognized standard name. Never operational.",
-      "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[a-z][a-z0-9_-]*$"
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "type": "string"
     },
     "UsageObservation": {
       "description": "Usage for one turn, execution or attempt.",
-      "type": "object",
       "properties": {
         "cached_tokens": {
-          "description": "Input tokens served from a cache.",
           "anyOf": [
             {
               "$ref": "#/$defs/Measured"
@@ -4367,10 +4345,10 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Input tokens served from a cache."
         },
         "duration_ms": {
-          "description": "Wall-clock duration of the execution.",
           "anyOf": [
             {
               "$ref": "#/$defs/Measured"
@@ -4378,10 +4356,10 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Wall-clock duration of the execution."
         },
         "input_tokens": {
-          "description": "Input tokens.",
           "anyOf": [
             {
               "$ref": "#/$defs/Measured"
@@ -4389,10 +4367,10 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Input tokens."
         },
         "output_tokens": {
-          "description": "Output tokens.",
           "anyOf": [
             {
               "$ref": "#/$defs/Measured"
@@ -4400,10 +4378,10 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Output tokens."
         },
         "provider_ms": {
-          "description": "Time spent waiting on a provider.",
           "anyOf": [
             {
               "$ref": "#/$defs/Measured"
@@ -4411,10 +4389,10 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Time spent waiting on a provider."
         },
         "queue_ms": {
-          "description": "Time spent queued before execution.",
           "anyOf": [
             {
               "$ref": "#/$defs/Measured"
@@ -4422,10 +4400,10 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Time spent queued before execution."
         },
         "reasoning_tokens": {
-          "description": "Reasoning tokens, when the provider reports them separately.",
           "anyOf": [
             {
               "$ref": "#/$defs/Measured"
@@ -4433,10 +4411,10 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Reasoning tokens, when the provider reports them separately."
         },
         "tool_calls": {
-          "description": "Tool calls counted by the runtime.",
           "anyOf": [
             {
               "$ref": "#/$defs/Measured"
@@ -4444,10 +4422,10 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Tool calls counted by the runtime."
         },
         "tool_ms": {
-          "description": "Time spent in tool execution.",
           "anyOf": [
             {
               "$ref": "#/$defs/Measured"
@@ -4455,33 +4433,34 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Time spent in tool execution."
         }
-      }
+      },
+      "type": "object"
     },
     "UsageSource": {
       "description": "Who produced one usage value.",
       "oneOf": [
         {
+          "const": "provider",
           "description": "The model provider reported it.",
-          "type": "string",
-          "const": "provider"
+          "type": "string"
         },
         {
+          "const": "host",
           "description": "The host measured it.",
-          "type": "string",
-          "const": "host"
+          "type": "string"
         },
         {
+          "const": "estimated",
           "description": "The host estimated it.",
-          "type": "string",
-          "const": "estimated"
+          "type": "string"
         }
       ]
     },
     "View": {
       "description": "One semantic view of a resource.\n\nRaw wire projection; require [`ValidatedView`] before rendering under\nnegotiated limits. The domain owns `root` and `fallback`.",
-      "type": "object",
       "properties": {
         "accessible_label": {
           "description": "Accessible summary of the whole view supplied by the domain.",
@@ -4491,7 +4470,6 @@
           ]
         },
         "fallback": {
-          "description": "Domain-supplied alternative shown when the root cannot be represented.",
           "anyOf": [
             {
               "$ref": "#/$defs/Component"
@@ -4499,30 +4477,31 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Domain-supplied alternative shown when the root cannot be represented."
         },
         "id": {
-          "description": "View identity, stable across revisions.",
-          "$ref": "#/$defs/ViewId"
+          "$ref": "#/$defs/ViewId",
+          "description": "View identity, stable across revisions."
         },
         "metadata": {
+          "additionalProperties": true,
           "description": "Metadata the client does not render.",
-          "type": "object",
-          "additionalProperties": true
+          "type": "object"
         },
         "resource": {
-          "description": "Resource the view presents.",
-          "$ref": "#/$defs/ResourceRef"
+          "$ref": "#/$defs/ResourceRef",
+          "description": "Resource the view presents."
         },
         "revision": {
           "description": "Revision; a client discards older revisions.",
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "root": {
-          "description": "Root domain presentation value.",
-          "$ref": "#/$defs/Component"
+          "$ref": "#/$defs/Component",
+          "description": "Root domain presentation value."
         },
         "title": {
           "description": "Human-readable title supplied by the domain.",
@@ -4538,48 +4517,70 @@
         "revision",
         "root",
         "metadata"
-      ]
+      ],
+      "type": "object"
     },
     "ViewId": {
       "description": "Opaque ViewId (1–128 Unicode scalar values).",
-      "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "pattern": "^[\\s\\S]+$",
+      "type": "string"
     },
     "Welcome": {
+      "additionalProperties": false,
       "description": "Effective intersection for this connection.",
-      "type": "object",
       "properties": {
         "capabilities": {
-          "description": "Final support intersection for this connection.",
-          "$ref": "#/$defs/CapabilitySet"
+          "$ref": "#/$defs/CapabilitySet",
+          "description": "Final support intersection for this connection."
         },
         "connection": {
-          "description": "Server-issued negotiated context, shared across requests on HTTP.",
-          "$ref": "#/$defs/ConnectionId"
+          "$ref": "#/$defs/ConnectionId",
+          "description": "Server-issued negotiated context, shared across requests on HTTP."
         }
       },
-      "additionalProperties": false,
       "required": [
         "connection",
         "capabilities"
-      ]
+      ],
+      "type": "object"
     },
     "WireVersion": {
       "description": "Incompatible protocol baseline. No implicit downgrade.",
       "oneOf": [
         {
+          "const": "2.0",
           "description": "Typed envelope baseline.",
-          "type": "string",
-          "const": "2.0"
+          "type": "string"
         }
       ]
     },
     "Withheld": {
+      "additionalProperties": false,
       "description": "Empty delivery projection for an event the current recipient may not see.\nPreserves ordering without identifying its kind, resource or execution.\nNot a host observation, a journal entry, or evidence of settlement.",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/Envelope",
+      "description": "Request direction."
+    },
+    {
+      "$ref": "#/$defs/Envelope2",
+      "description": "Response direction."
+    },
+    {
+      "$ref": "#/$defs/Envelope3",
+      "description": "Event direction."
+    },
+    {
+      "$ref": "#/$defs/Envelope4",
+      "description": "Control direction."
+    }
+  ],
+  "description": "Transport boundary. Disjoint message names make the family unambiguous.",
+  "title": "Frame"
 }

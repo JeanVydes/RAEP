@@ -54,7 +54,16 @@ fn main() -> io::Result<()> {
         _ => return Err(io::Error::other("expected --write or --check")),
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut schema = serde_json::to_string_pretty(&schemars::schema_for!(Frame))?;
+    let mut value = serde_json::to_value(schemars::schema_for!(Frame))?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "$comment".into(),
+            serde_json::json!(
+                "Generated from raep_reference::ReferenceDomain. RAEP is domain-generic; generate the schema for your own Domain from raep_types::Frame<YourDomain>."
+            ),
+        );
+    }
+    let mut schema = serde_json::to_string_pretty(&value)?;
     schema.push('\n');
     for (artifact, content) in [
         ("schemas.json", schema),

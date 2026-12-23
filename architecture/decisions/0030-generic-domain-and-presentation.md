@@ -29,16 +29,24 @@ presentation validation know tables, forms, Markdown and charts.
    capability and the shell of `View<D>: id`, `resource`, `revision`, `title`,
    `accessible_label`, `root: D::Presentation`, `metadata`, `fallback`.
 3. `PresentationVocabulary` is a mandatory typed boundary on
-   `D::Presentation`. It has `validate(&self, &PresentationLimits)` and
-   `operations() -> Vec<OperationContractId>`. `ValidatedView<D>` has private
-   state and no `Deserialize`; every constructor calls `View::validate`, which
-   always calls the domain validator for root and fallback before the server
-   checks operation references against the registry and caller authority.
+   `D::Presentation`. It declares `type Resource` and has
+   `validate(&self, &PresentationLimits)` plus
+   `operations(&self, default_resource: &ResourceRef<Self::Resource>) ->
+   Vec<OperationReference<Self::Resource>>`. `OperationReference` carries both
+   the exact `OperationContractId` and the exact target `ResourceRef`, so an
+   action is never assumed to target only the view's own resource.
+   `ValidatedView<D>` has private state and no `Deserialize`; every constructor
+   calls `View::validate`, which always calls the domain validator for root
+   and fallback before the server checks every operation reference against the
+   registry, its exact target resource kind, session ownership and caller
+   authority.
 4. `InteractionChallenge` is the mandatory typed boundary on
-   `D::InteractionRequest`; its `accepts(answer)` is the only compatibility
-   check used by the interaction ledger. The domain also classifies its answer
-   route (application or client tools) and supplies resource-reference and
-   capability checks for its content vocabulary.
+   `D::InteractionRequest`. It declares `type Answer`, `route()` and
+   `accepts(answer)`. `InteractionLedger::claim` invokes `accepts` and requires
+   the answer's `InteractionRoute` to equal the original challenge route; an
+   incompatible answer never consumes the challenge. The domain also supplies
+   resource-reference and capability compatibility checks for its content
+   vocabulary, without granting authority.
 5. The concrete assistant vocabulary and the presentation component vocabulary
    now live in the consumer/example crate `raep-reference` as `ReferenceDomain`.
    A second test domain, `ServiceDomain`, has no AI agents, inference messages,
@@ -117,10 +125,40 @@ protocol frame:
 - `Presentation`: root of the semantic view vocabulary, with mandatory
   validation and operation-reference reporting.
 
-The `DomainValue` convenience bound requires only `Clone`, `Debug`,
-`PartialEq`, Serde, JSON Schema, `Send`, `Sync` and `'static`. Only
-`Resource` additionally requires `Eq + Hash + Ord` because it is part of the
-stable operation key. No domain associated type requires `Default`.
+The `DomainValue` convenience bound requires `Clone`, `Debug`, `PartialEq`,
+Serde, JSON Schema, `Send`, `Sync` and `'static`. Only `Resource` additionally
+requires `Eq + Hash + Ord` because it is part of the stable operation key. No
+domain associated type requires `Default`.
+
+### Bounds matrix (GD-R01)
+
+| Bound | Real consumer / evidence | Removal consequence |
+| --- | --- | --- |
+| `Clone` | D-generic `Request<D>`, `Response<D>`, `Event<D>`, `Frame<D>`, `JournalEntry<D>`, pending/submission records, delivery replay and idempotent admission | Protocol cannot retain, replay or reproject an observation or request |
+| `Debug` | Derived diagnostics for generic wire types (`envelope/{request,response,event,frame}.rs`, `presentation.rs`, `handshake.rs`) and public error/test diagnostics | Removing it fails to compile those derives with associated types; not removed |
+| `PartialEq` | `raep-client` duplicate conflict detection (`StreamTracker::accept` compares retained `Envelope<Event<D>>`), journal/pending equality and tests | Cannot distinguish a duplicate from a conflicting redelivery |
+| `Serialize` / `DeserializeOwned` | Wire encoding/decoding for `Envelope<Event<D>>` and request/response enums; durable journal snapshots | No wire or recovery representation |
+| `JsonSchema` | `StandardFrameKind::payload_schema<D>` and `raep-types/examples/reference.rs` schema generation | Cannot generate a domain schema |
+| `Send` | Tokio workers, boxed `RuntimeFuture`s, Axum handlers and journal futures carry frames/values across awaits | Futures are not `Send` |
+| `Sync` | Shared `Arc<ProtocolServer<D>>`/Axum router state and `Mutex`-protected session/journal state | Empirical removal breaks `Send` futures in `raep-memory/src/journal/{close,contract}.rs` and `raep-server/src/{attach,bound}.rs` |
+| `'static` | Boxed futures, trait objects, Axum state and spawned protocol tasks | Cannot be stored in protocol tasks/trait objects |
+| `Resource: Eq + Hash + Ord` | `OperationKey<R>` is a `HashMap`/`BTreeMap` key in `raep-core/src/idempotency.rs` and `raep-memory/src/journal.rs` | Stable operation identity could not be indexed or ordered |
+
+### Domain method responsibilities (GD-R02)
+
+`Domain` is a static vocabulary declaration: it holds no host state, does no
+I/O and never grants authority. `agent_id`, `resource_kind` and
+`session_target_resource` are pure projections. `*_resource_references` are
+completeness-trust boundaries called on the exact request value before
+admission/effects; RAEP authorizes every returned reference. `*_supported`
+methods are pure negotiated-capability predicates called only by
+`effects::check_negotiated` and the client, and never replace
+`ProtocolServer::authorize`, admission or reservation. `interaction_answer_route`
+only selects the port (`Application` or `ClientTools`) after the ledger has
+accepted the answer for the original challenge. Presentation validation and
+operation reporting live in `PresentationVocabulary`; interaction compatibility
+lives in `InteractionChallenge`. ADR-0031 documents the pending Block 3
+reconciliation.
 
 ## Responsibility map
 
@@ -134,9 +172,11 @@ stable operation key. No domain associated type requires `Default`.
 
 ## Dependencies and crate changes
 
-- Added `raep-reference` (consumer/example crate): depends on `raep-types` and
-  `raep-client` (for the domain-side `MessageAssembler`), never on
-  `raep-server`, `raep-http`, `raep-net`, `raep-memory` or `raep-ports`.
+- Added `raep-reference` (consumer/example crate, `publish = false`): depends on
+  `raep-types` and `raep-client` (for the domain-side `MessageAssembler`),
+  never on `raep-server`, `raep-http`, `raep-net`, `raep-memory` or
+  `raep-ports`. `scripts/check_dependencies.py` forbids production protocol
+  crates from depending on it; dev-dependencies are test-only.
 - `raep-types`: `Domain`, `DomainValue`, `InteractionChallenge`,
   `PresentationVocabulary`, `InteractionRoute`; generic presentation and wire
   types; removed concrete vocabulary files.
@@ -174,10 +214,17 @@ version `2.0` (no new version was invented):
 - `ResourceRef::Agent`/`Message` are domain values under `domain`.
 - Domain message, tool, reasoning, usage, activity, interaction and
   presentation payloads are selected by the concrete `Domain`; `schemas.json`
-  is generated from `ReferenceDomain`, and another domain generates a
-  different schema through the same protocol mechanism.
-- `ValidatedView::operations()` returns owned contract IDs and `View<D>`
-  validation delegates component semantics to `Domain::Presentation`.
+  is generated from `ReferenceDomain` and carries an explicit root `$comment`
+  saying it is not a universal domain schema. Another domain generates a
+  different schema through the same protocol mechanism. Hello/Negotiate/Welcome
+  are domain-neutral, so an old/other-domain peer can complete negotiation
+  before failing to decode a domain payload; no profile negotiation was added.
+- `ValidatedView::operations()` returns `OperationReference<D::Resource>` values
+  (contract plus exact target resource), and `View<D>` validation delegates
+  component semantics to `Domain::Presentation`. The registry checks
+  applicability against each reference's target resource; the server checks
+  session ownership and authorization for that exact resource on both live and
+  projected views, without substituting a later invocation authority.
 
 Code and documentation state these consequences explicitly; no legacy
 presentation or message representation is kept inside RAEP.
@@ -221,9 +268,20 @@ Primary evidence paths:
 
 - `raep-conformance/tests/generic_domain.rs`,
   `generic_domain/protocol.rs`, `generic_domain/presentation.rs`,
-  `service_domain/`: second domain without agents, distinct widget vocabulary,
-  mandatory validation, operation registry/applicability checks, two-domain
-  schema separation and end-to-end HTTP command path.
+  `generic_domain/client.rs`, `generic_domain/identity.rs`,
+  `generic_domain/e2e.rs`, `service_domain/`: second domain without agents,
+  distinct widget vocabulary, mandatory validation, operation
+  registry/applicability checks with exact target resources, two-domain schema
+  separation, generic resource identity/fingerprints/journal recovery,
+  reference-domain client, and a full real `Client<ServiceDomain>` +
+  WebSocket + `ProtocolServer<ServiceDomain>` journey with admission,
+  execution, activities, observations, custom interaction, reconnect replay
+  and settlement.
+- `raep-conformance/tests/external_consumer/`: standalone Cargo consumer that
+  declares only `raep-client` and a concrete `service-domain`, builds requests
+  through `raep_client::types`, validates a presented view and processes an
+  observation without depending on `raep-types`, `raep-ports`, the server or
+  conformance helpers directly.
 - `raep-conformance/tests/presentation.rs`: reference-domain view projection,
   revision conflict, operation registry and operation authority separation.
 - `raep-types/tests/profiles/view_decode.rs`,

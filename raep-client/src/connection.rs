@@ -246,10 +246,11 @@ impl<D: Domain, C: Carrier<D>> Client<D, C> {
         }
         self.check_capability(envelope.message.required_standard_capability())?;
         if let Request::RespondInteraction(response) = &envelope.message {
-            if !D::interaction_answer_supported(
-                &response.answer,
-                &self.handshake.welcome.capabilities,
-            ) {
+            let capabilities = &self.handshake.welcome.capabilities;
+            if !D::interaction_answer_supported(&response.answer, capabilities)
+                || (D::interaction_answer_route(&response.answer) == InteractionRoute::ClientTools
+                    && !capabilities.contains(StandardCapability::ClientTools))
+            {
                 return Err(ClientError::CapabilityRequired.into());
             }
         }

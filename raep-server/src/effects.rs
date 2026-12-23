@@ -5,7 +5,7 @@ use crate::{operations::OperationError, runtime::RuntimeBinding};
 use raep_ports::{InvocationContext, RuntimeError};
 use raep_types::{
     CapabilitySet, Domain, ErrorCode, ExecutionAccepted, InteractionRoute, ProtocolError, Request,
-    ResourceRef, Response, SessionId, StandardErrorCode,
+    ResourceRef, Response, SessionId, StandardCapability, StandardErrorCode,
 };
 
 /// Distinguishes a definitive rejection from an effect that may have happened.
@@ -142,7 +142,10 @@ fn request_supported<D: Domain>(request: &Request<D>, negotiated: &CapabilitySet
             raep_types::InputChunk::Abort | raep_types::InputChunk::Finish => true,
         },
         Request::RespondInteraction(response) => {
+            let route = D::interaction_answer_route(&response.answer);
             D::interaction_answer_supported(&response.answer, negotiated)
+                && (route != InteractionRoute::ClientTools
+                    || negotiated.contains(StandardCapability::ClientTools))
         }
         Request::Close(_)
         | Request::Discover(_)

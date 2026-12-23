@@ -47,6 +47,7 @@ impl Presentation<ServiceDomain> for ServiceDashboard {
                             widget: Box::new(ServiceWidget::Command {
                                 operation: self.contract.clone(),
                                 caption: "Inspect".into(),
+                                resource: None,
                             }),
                         },
                     ],

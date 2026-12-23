@@ -111,7 +111,10 @@ impl<D: Domain> InteractionLedger<D> {
         if !matches!(c.phase, Phase::Open) {
             return Err(InteractionDenial::Conflict);
         }
-        if now_millis >= c.expires_at_ms || !c.request.accepts(answer) {
+        if now_millis >= c.expires_at_ms
+            || D::interaction_answer_route(answer) != c.request.route()
+            || !c.request.accepts(answer)
+        {
             return Err(InteractionDenial::InvalidPrecondition);
         }
         c.phase = Phase::Claimed(key.clone());
