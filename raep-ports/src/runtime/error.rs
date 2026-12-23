@@ -1,7 +1,7 @@
 use std::fmt;
 
 /// The transport-neutral result of a runtime capability call.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RuntimeError {
     /// The runtime does not implement the requested capability.
     Unsupported,
