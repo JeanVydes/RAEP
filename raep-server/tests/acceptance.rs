@@ -1,10 +1,10 @@
 #![cfg(test)]
 //! Production path: real handshake, attachment authorization, host effect and replay.
 use raep_ports::*;
+use raep_reference::*;
 use raep_server::{
     ConnectionContext, OperationRegistry, ProtocolServer, RuntimeBinding, ServerConfig,
 };
-use raep_types::*;
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -18,7 +18,7 @@ use tokio::sync::Notify;
 mod host;
 use host::Host;
 struct Fixture {
-    server: ProtocolServer,
+    server: ProtocolServer<ReferenceDomain>,
     host: Arc<Host>,
     connection: ConnectionContext,
 }
@@ -32,7 +32,7 @@ impl Fixture {
             host.clone(),
             host.clone(),
             host.clone(),
-            OperationRegistry::new(4, 4096, 4096),
+            OperationRegistry::<ReferenceDomain>::new(4, 4096, 4096),
         );
         let mut config = ServerConfig::default();
         config.admission.sessions = limit.try_into().unwrap();

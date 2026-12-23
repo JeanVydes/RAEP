@@ -1,6 +1,6 @@
 #![warn(missing_docs)]
 
-use raep_types::Frame;
+use raep_types::{Domain, Frame};
 use thiserror::Error;
 
 /// Default maximum JSON text frame size from the RFC.
@@ -59,7 +59,7 @@ impl WebSocketCodec {
     }
 
     /// Encodes one envelope as one WebSocket text message.
-    pub fn encode(&self, envelope: &Frame) -> Result<String, WebSocketError> {
+    pub fn encode<D: Domain>(&self, envelope: &Frame<D>) -> Result<String, WebSocketError> {
         let text = serde_json::to_string(envelope)
             .map_err(|error| WebSocketError::InvalidJson(error.to_string()))?;
         self.check_size(text.as_bytes())?;
@@ -68,13 +68,16 @@ impl WebSocketCodec {
 
     /// Decodes a single bounded text-binding frame. HTTP POST and WS both
     /// use this decoder, with identical effective protocol limits.
-    pub fn decode_text(&self, bytes: &[u8]) -> Result<Frame, WebSocketError> {
+    pub fn decode_text<D: Domain>(&self, bytes: &[u8]) -> Result<Frame<D>, WebSocketError> {
         self.check_size(bytes)?;
         serde_json::from_slice(bytes).map_err(|e| WebSocketError::InvalidJson(e.to_string()))
     }
 
     /// Decodes one WebSocket text message into an envelope.
-    pub fn decode(&self, message: WebSocketMessage) -> Result<Option<Frame>, WebSocketError> {
+    pub fn decode<D: Domain>(
+        &self,
+        message: WebSocketMessage,
+    ) -> Result<Option<Frame<D>>, WebSocketError> {
         match message {
             WebSocketMessage::Text(text) => self.decode_text(text.as_bytes()).map(Some),
             WebSocketMessage::Binary(_) => Err(WebSocketError::BinaryFrame),

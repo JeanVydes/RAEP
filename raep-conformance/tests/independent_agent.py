@@ -66,7 +66,7 @@ def check_message(peer, execution):
 
 def discovery(peer):
     catalog = peer.request("discover", {}, "discovery")
-    assert any(agent["id"] == "demo" for agent in catalog["agents"])
+    assert any(agent["agent"]["id"] == "demo" for agent in catalog["agents"])
     keys = [operation["id"] for operation in catalog["operations"]]
     for name in ("demo.distance", "example.context.compact"):
         assert {"name": name, "version": "1"} in keys, keys

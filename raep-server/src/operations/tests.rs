@@ -1,12 +1,16 @@
-use super::*;
+use super::{DispatchResult, OperationError, OperationRegistry};
 use raep_core::{Fingerprint, OperationKey};
-use raep_ports::{OperationSpec, RuntimeFuture};
-use raep_types::{
-    AttachmentId, ContractVersion, ExecutionId, ExtensionName, Idempotency, InvocationId,
-    Principal, ResourceKind, Scope, SessionId, SideEffect, StandardCapability, SubjectId,
+use raep_ports::{InvocationContext, OperationHandler, OperationSpec, RuntimeFuture};
+use raep_reference::{
+    AttachmentId, CapabilitySet, ContractVersion, ExecutionId, ExtensionName, Idempotency,
+    InvocationId, InvocationMode, InvocationOutcome, InvokeRequest, OperationContractId,
+    OperationDescriptor, Principal, ReferenceDomain, ReferenceResource, ResourceKind, ResourceRef,
+    Scope, SessionId, SideEffect, StandardCapability, SubjectId,
 };
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
+use serde_json::Value;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -36,17 +40,17 @@ struct Distance {
 }
 
 struct Convert;
-impl OperationSpec for Convert {
+impl OperationSpec<ReferenceDomain> for Convert {
     type Input = Distance;
     type Output = u32;
     fn descriptor(&self) -> OperationDescriptor {
         descriptor("2")
     }
 }
-impl OperationHandler for Convert {
+impl OperationHandler<ReferenceDomain> for Convert {
     fn invoke<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a ResourceRef,
         input: Distance,
     ) -> RuntimeFuture<'a, InvocationOutcome<u32>> {
@@ -58,17 +62,17 @@ struct Bridge {
     calls: Arc<AtomicUsize>,
     outcome: InvocationOutcome<Value>,
 }
-impl OperationSpec for Bridge {
+impl OperationSpec<ReferenceDomain> for Bridge {
     type Input = Value;
     type Output = Value;
     fn descriptor(&self) -> OperationDescriptor {
         self.contract.clone()
     }
 }
-impl OperationHandler for Bridge {
+impl OperationHandler<ReferenceDomain> for Bridge {
     fn invoke<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a ResourceRef,
         _: Value,
     ) -> RuntimeFuture<'a, InvocationOutcome<Value>> {
@@ -77,14 +81,14 @@ impl OperationHandler for Bridge {
     }
 }
 fn call(
-    registry: &OperationRegistry,
+    registry: &OperationRegistry<ReferenceDomain>,
     version: &str,
     input: Value,
     caps: &CapabilitySet,
 ) -> DispatchResult {
     let invocation = InvocationId::new("invoke").unwrap();
     let resource = ResourceRef::Session(SessionId::new("session").unwrap());
-    let context = InvocationContext::new(
+    let context = InvocationContext::<ReferenceResource>::new(
         OperationKey::new(
             Principal {
                 subject: SubjectId::new("user").unwrap(),
@@ -113,7 +117,7 @@ fn call(
 
 #[test]
 fn exact_versions_share_one_adapter_and_typed_registration_derives_schemas() {
-    let mut registry = OperationRegistry::new(2, 4096, 128);
+    let mut registry = OperationRegistry::<ReferenceDomain>::new(2, 4096, 128);
     let calls = Arc::new(AtomicUsize::new(0));
     registry.register(Convert).unwrap();
     assert!(matches!(
@@ -164,7 +168,7 @@ fn registration_rejects_malformed_remote_and_filesystem_schemas() {
         json!({"$ref":"file:///not-allowed"}),
         json!({"properties":{"x":{"$dynamicRef":"other.json"}}}),
     ] {
-        let mut registry = OperationRegistry::new(1, 4096, 64);
+        let mut registry = OperationRegistry::<ReferenceDomain>::new(1, 4096, 64);
         let mut contract = descriptor("1");
         contract.input_schema = schema;
         assert!(matches!(
@@ -184,7 +188,7 @@ fn post_effect_errors_never_look_like_invalid_input() {
         InvocationOutcome::Returned(json!("wrong")),
         InvocationOutcome::Started(ExecutionId::generate()),
     ] {
-        let mut registry = OperationRegistry::new(1, 4096, 3);
+        let mut registry = OperationRegistry::<ReferenceDomain>::new(1, 4096, 3);
         let calls = Arc::new(AtomicUsize::new(0));
         let mut contract = descriptor("1");
         contract.requires.insert(StandardCapability::Steering);
@@ -215,7 +219,7 @@ fn post_effect_errors_never_look_like_invalid_input() {
 }
 #[test]
 fn long_invocations_reuse_execution_identity_and_validate_final_value() {
-    let mut registry = OperationRegistry::new(1, 4096, 32);
+    let mut registry = OperationRegistry::<ReferenceDomain>::new(1, 4096, 32);
     let mut contract = descriptor("1");
     contract.mode = InvocationMode::Asynchronous;
     let id = contract.id.clone();
@@ -241,7 +245,7 @@ fn long_invocations_reuse_execution_identity_and_validate_final_value() {
 #[test]
 fn registration_checks_reference_targets_before_the_first_effect() {
     let install = |schema: Value| {
-        let mut registry = OperationRegistry::new(1, 4096, 256);
+        let mut registry = OperationRegistry::<ReferenceDomain>::new(1, 4096, 256);
         let mut contract = descriptor("1");
         contract.input_schema = schema;
         registry.register_dynamic(Bridge {

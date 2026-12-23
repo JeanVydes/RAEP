@@ -2,7 +2,7 @@
 //! attachment bind belong to this scope; this is not authority over the session.
 use crate::{ConfigError, ProtocolServer, RuntimeBinding, ServerConfig, ServerError};
 use raep_core::{AdmissionLifetime, IdempotencyRegistry};
-use raep_types::{AdmissionEvidence, AgentId, Principal, ProtocolError, SessionId};
+use raep_types::{AdmissionEvidence, Domain, Principal, ProtocolError, SessionId};
 use sha2::{Digest, Sha256};
 use std::{
     num::NonZeroU64,
@@ -16,23 +16,23 @@ pub(crate) struct LiveCreate {
     digest: [u8; 32],
 }
 
-struct Lane {
+struct Lane<D: Domain> {
     principal: Principal,
-    agent: AgentId,
+    target: D::SessionTarget,
     retired: u64,
     current: Option<Arc<LiveCreate>>,
 }
 
-pub(crate) struct Bootstrap {
-    pub(crate) receipts: IdempotencyRegistry<Result<SessionId, ProtocolError>>,
+pub(crate) struct Bootstrap<D: Domain> {
+    pub(crate) receipts: IdempotencyRegistry<Result<SessionId, ProtocolError>, D::Resource>,
     instance: [u8; 16],
-    lanes: Box<[Lane]>,
+    lanes: Box<[Lane<D>]>,
 }
 
-impl Bootstrap {
+impl<D: Domain> Bootstrap<D> {
     pub(crate) fn new(
         instance: [u8; 16],
-        receipts: IdempotencyRegistry<Result<SessionId, ProtocolError>>,
+        receipts: IdempotencyRegistry<Result<SessionId, ProtocolError>, D::Resource>,
     ) -> Self {
         Self {
             instance,
@@ -48,14 +48,14 @@ impl Bootstrap {
     pub(crate) fn pin(
         &self,
         principal: &Principal,
-        agent: &AgentId,
+        target: &D::SessionTarget,
         evidence: Option<&AdmissionEvidence>,
     ) -> Result<Option<Arc<LiveCreate>>, ServerError> {
         let Some(proof) = evidence else {
             return if self
                 .lanes
                 .iter()
-                .any(|l| &l.principal == principal && &l.agent == agent)
+                .any(|l| &l.principal == principal && &l.target == target)
             {
                 Err(ServerError::Forbidden)
             } else {
@@ -72,7 +72,7 @@ impl Bootstrap {
         let lane = usize::try_from(u32::from_be_bytes(*index))
             .ok()
             .and_then(|i| self.lanes.get(i))
-            .filter(|l| &l.principal == principal && &l.agent == agent)
+            .filter(|l| &l.principal == principal && &l.target == target)
             .ok_or(ServerError::Forbidden)?;
         let live = lane.current.as_ref().ok_or(ServerError::Forbidden)?;
         let digest: [u8; 32] = Sha256::digest(bytes).into();
@@ -83,10 +83,13 @@ impl Bootstrap {
     }
 }
 
-/// Host-local administrative capability for one immutable principal + agent lane.
+/// Server and administrative handles returned by scoped Create composition.
+pub type ScopedCreateSetup<D> = (ProtocolServer<D>, Box<[CreateScopeAdmin<D>]>);
+
+/// Host-local administrative capability for one immutable principal + target lane.
 /// It cannot be obtained from discovery, a public lifetime, or a peer connection.
-pub struct CreateScopeAdmin {
-    bootstrap: Weak<Mutex<Bootstrap>>,
+pub struct CreateScopeAdmin<D: Domain> {
+    bootstrap: Weak<Mutex<Bootstrap<D>>>,
     slot: u32,
 }
 
@@ -119,7 +122,7 @@ pub enum CreateScopeError {
     Exhausted,
 }
 
-impl CreateScopeAdmin {
+impl<D: Domain> CreateScopeAdmin<D> {
     /// Issue original evidence for explicit secure delivery by the host.
     /// Never rotates implicitly, including when issuance's reply was lost.
     pub fn issue(&self) -> Result<(AdmissionLifetime, AdmissionEvidence), CreateScopeError> {
@@ -204,29 +207,29 @@ impl CreateScopeAdmin {
     }
 }
 
-impl ProtocolServer {
+impl<D: Domain> ProtocolServer<D> {
     /// Compose fixed volatile scoped Create lanes before any connection is admitted.
     /// The host must retain the *complete* invocation key at its effect boundary.
-    /// Non-configured subject/agent pairs continue using ordinary Create. A durable
+    /// Non-configured principal/target pairs continue using ordinary Create. A durable
     /// journal is incompatible: if subsequently installed the server does not offer
     /// scoped Create, and managed pairs still cannot use an unscoped fallback.
     pub fn with_scoped_creates(
         config: ServerConfig,
-        runtime: RuntimeBinding,
-        assignments: Vec<(Principal, AgentId)>,
-    ) -> Result<(Self, Box<[CreateScopeAdmin]>), ConfigError> {
+        runtime: RuntimeBinding<D>,
+        assignments: Vec<(Principal, D::SessionTarget)>,
+    ) -> Result<ScopedCreateSetup<D>, ConfigError> {
         u32::try_from(assignments.len()).map_err(|_| ConfigError::Unrepresentable)?;
         let server = Self::with_runtime(config, runtime)?;
         let mut handles = Vec::with_capacity(assignments.len());
         let mut lanes = Vec::with_capacity(assignments.len());
-        for (index, (principal, agent)) in assignments.into_iter().enumerate() {
+        for (index, (principal, target)) in assignments.into_iter().enumerate() {
             handles.push(CreateScopeAdmin {
                 bootstrap: Arc::downgrade(&server.bootstrap),
                 slot: u32::try_from(index).map_err(|_| ConfigError::Unrepresentable)?,
             });
             lanes.push(Lane {
                 principal,
-                agent,
+                target,
                 retired: 0,
                 current: None,
             });

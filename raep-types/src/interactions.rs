@@ -1,6 +1,7 @@
 use crate::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
 /// Session event tied to a particular execution.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -24,57 +25,25 @@ pub struct OperationOutput {
 /// Opaque named event, bounded by the frame limit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ExtensionEvent {
+pub struct ExtensionEvent<R> {
     /// Case-sensitive public name.
     pub name: ExtensionName,
     /// Target to authorize independently of the calling session.
-    pub resource: ResourceRef,
+    pub resource: ResourceRef<R>,
     /// Extension-owned JSON subject to the carrier frame bound.
     pub payload: serde_json::Value,
-}
-
-/// Public view of a tool request with host-specific arguments.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ToolCall {
-    /// Stable identifier within its typed domain.
-    pub id: ToolCallId,
-    /// Case-sensitive public name.
-    pub name: ToolName,
-    /// Host-defined public tool arguments, not an instruction to execute.
-    pub arguments: serde_json::Value,
-}
-
-/// Public tool progress.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ToolProgress {
-    /// Stable identifier within its typed domain.
-    pub id: ToolCallId,
-    /// Public description of progress.
-    pub detail: String,
-}
-
-/// A result for one prior call.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ToolSettlement {
-    /// Stable identifier within its typed domain.
-    pub id: ToolCallId,
-    /// Final success or failure, not an approval decision.
-    pub result: ToolResult,
 }
 
 /// One pending request with a hard expiry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct InteractionOpened {
+pub struct InteractionOpened<Q> {
     /// Stable identifier within its typed domain.
     pub id: InteractionId,
     /// Exclusive expiry in Unix milliseconds.
     pub expires_at_ms: i64,
-    /// Typed challenge defining the permitted answer.
-    pub request: InteractionRequest,
+    /// Domain-defined challenge defining the permitted answer.
+    pub request: Q,
 }
 
 /// Extension-owned challenge or response.
@@ -86,6 +55,7 @@ pub struct ExtensionInteraction {
     /// Extension-owned JSON subject to the carrier frame bound.
     pub payload: serde_json::Value,
 }
+
 /// An immediate result or an observable execution with eventual output.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -95,43 +65,49 @@ pub enum InvocationOutcome<T> {
     /// Started variant.
     Started(ExecutionId),
 }
+
 /// Tool lifecycle observations, not instructions to run a tool.
+///
+/// `I` is the domain tool-call identity, `C` the call, `P` the progress detail
+/// and `R` the result. RAEP owns the observable lifecycle and delivery; the
+/// domain owns every field.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum ToolObservation {
-    /// Requested variant.
-    Requested(ToolCall),
-    /// Started variant.
-    Started(ToolCallId),
-    /// Progress variant.
-    Progress(ToolProgress),
-    /// Settled variant.
-    Settled(ToolSettlement),
+pub enum ToolObservation<I, C, P, R> {
+    /// A tool call was requested.
+    Requested(C),
+    /// A tool call started.
+    Started(I),
+    /// A tool call reported domain-defined progress.
+    Progress {
+        /// Call identity.
+        id: I,
+        /// Domain-defined progress detail.
+        detail: P,
+    },
+    /// A tool call settled with a domain-defined result.
+    Settled {
+        /// Call identity.
+        id: I,
+        /// Domain-defined final result.
+        result: R,
+    },
 }
-/// A tool result, separate from approval.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum ToolResult {
-    /// Success variant.
-    Success(Content),
-    /// Failed variant.
-    Failed(ProtocolError),
-}
-/// Only content explicitly exposed by the host.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Reasoning {
-    /// Visible variant.
-    Visible(String),
-    /// Summary variant.
-    Summary(String),
-}
+
+/// Tool observation specialized to one domain's tool vocabulary.
+pub type DomainToolObservation<D> = ToolObservation<
+    <D as crate::Domain>::ToolCallId,
+    <D as crate::Domain>::ToolCall,
+    <D as crate::Domain>::ToolProgress,
+    <D as crate::Domain>::ToolResult,
+>;
+
 /// Interaction changes on the parent execution.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum InteractionEvent {
+pub enum InteractionEvent<Q> {
     /// Opened variant.
-    Opened(InteractionOpened),
+    Opened(InteractionOpened<Q>),
     /// Resolved variant.
     Resolved(InteractionId),
     /// Expired variant.
@@ -139,41 +115,7 @@ pub enum InteractionEvent {
     /// Cancelled variant.
     Cancelled(InteractionId),
 }
-/// Challenge delivered to an authorized respondent.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum InteractionRequest {
-    /// Approval variant.
-    Approval(String),
-    /// Input variant.
-    Input(String),
-    /// ClientTool variant.
-    ClientTool(ToolCall),
-    /// Extension variant.
-    Extension(ExtensionInteraction),
-}
-/// A reply, subject to correlation and authorization.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum InteractionAnswer {
-    /// Approval variant.
-    Approval(ApprovalDecision),
-    /// Input variant.
-    Input(Content),
-    /// ClientTool variant.
-    ClientTool(ToolSettlement),
-    /// Extension variant.
-    Extension(ExtensionInteraction),
-}
-/// Decision only, not an authority grant.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum ApprovalDecision {
-    /// Approve variant.
-    Approve,
-    /// Deny variant.
-    Deny,
-}
+
 /// Steering acceptance is distinct from application.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -187,20 +129,7 @@ pub enum SteeringState {
     /// Rejected variant.
     Rejected,
 }
-impl InteractionRequest {
-    /// Check the answer against the pending challenge, independent of authority and expiry.
-    pub fn accepts(&self, answer: &InteractionAnswer) -> bool {
-        match (self, answer) {
-            (Self::Approval(_), InteractionAnswer::Approval(_))
-            | (Self::Input(_), InteractionAnswer::Input(_)) => true,
-            (Self::ClientTool(call), InteractionAnswer::ClientTool(reply)) => call.id == reply.id,
-            (Self::Extension(challenge), InteractionAnswer::Extension(reply)) => {
-                challenge.name == reply.name
-            }
-            _ => false,
-        }
-    }
-}
+
 impl SteeringState {
     /// Whether a final steering disposition was reported.
     pub fn is_terminal(&self) -> bool {

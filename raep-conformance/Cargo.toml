@@ -15,12 +15,14 @@ schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 raep-types.workspace = true
+raep-reference.workspace = true
 raep-ports.workspace = true
 thiserror.workspace = true
 raep-server.workspace = true
 raep-core.workspace = true
 
 [dev-dependencies]
+raep-client.workspace = true
 futures-lite = "2"
 raep-transport.workspace = true
 jsonschema.workspace = true
@@ -28,7 +30,6 @@ raep-memory.workspace = true
 # The black-box carrier driver serves the reference server and speaks to it
 # as a client would: real HTTP, WebSocket and SSE.
 raep-http.workspace = true
-raep-client.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 reqwest = { version = "0.12", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "sync", "test-util"] }

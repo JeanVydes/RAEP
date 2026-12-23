@@ -35,6 +35,13 @@ See the [RFC](https://github.com/JeanVydes/RAEP/blob/main/rfc.md) for behavior a
 [wire reference](frame-index.md) for vocabulary. A view or
 discovery result never authorizes a subsequent effect.
 
+Protocol types are generic over `raep_types::Domain`. A deployment implements
+that trait with its own agents, resources, session targets, messages, tools,
+reasoning, usage, activities, interactions and presentation vocabulary, then
+composes `ProtocolServer<YourDomain>` and `Client<YourDomain, Carrier>`. The
+repository's `raep_reference::ReferenceDomain` is a complete example; RAEP
+contains no default domain vocabulary.
+
 ## A private host with two operations
 
 Run `cargo run --locked -p raep-conformance --example host` from the
@@ -114,7 +121,7 @@ provider account.
 
 ## Processing incremental output
 
-Keep one `raep_client::MessageAssembler` per authorized session stream.
+Keep one `raep_reference::MessageAssembler` per authorized session stream.
 Construct it with the attachment, the sequence from your last applied cursor
 (or `None` at origin), a limit on retained message IDs and a byte budget.
 The returned high-water mark is not an applied cursor. See

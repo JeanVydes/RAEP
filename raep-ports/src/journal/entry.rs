@@ -2,21 +2,22 @@
 use super::DurableStorageError;
 use crate::ObservationCursor;
 use raep_core::OperationKey;
-use raep_types::{Envelope, Event, InvocationOutcome, Response, SessionId, StreamId};
+use raep_types::{Domain, Envelope, Event, InvocationOutcome, Response, SessionId, StreamId};
 
 /// One retained event. Index the position from the envelope, never from an independent counter.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(bound(serialize = "", deserialize = ""))]
 #[serde(deny_unknown_fields)]
-pub struct JournalEntry {
+pub struct JournalEntry<D: Domain> {
     /// Complete event returned verbatim on replay.
-    pub envelope: Envelope<Event>,
+    pub envelope: Envelope<Event<D>>,
     /// Stable invocation, not a retransmission identity.
-    pub operation: Option<OperationKey>,
+    pub operation: Option<OperationKey<D::Resource>>,
     /// Exact host position consumed atomically with this event. Never sent as sequence.
     pub cursor: Option<ObservationCursor>,
 }
 
-impl JournalEntry {
+impl<D: Domain> JournalEntry<D> {
     /// Session whose fence protects this append.
     pub fn session(&self) -> &SessionId {
         &self.envelope.header.metadata.session
@@ -44,7 +45,10 @@ impl JournalEntry {
         Ok(())
     }
     /// The session fence must also match the reservation's session.
-    pub fn validate_operation(&self, key: &OperationKey) -> Result<(), DurableStorageError> {
+    pub fn validate_operation(
+        &self,
+        key: &OperationKey<D::Resource>,
+    ) -> Result<(), DurableStorageError> {
         self.validate()?;
         if self.operation.as_ref() != Some(key) {
             return Err(DurableStorageError::Integrity(
@@ -57,8 +61,8 @@ impl JournalEntry {
     /// receipt settlement does not require or synthesize an event.
     pub fn validate_submission(
         &self,
-        key: &OperationKey,
-        outcome: &Response,
+        key: &OperationKey<D::Resource>,
+        outcome: &Response<D>,
     ) -> Result<(), DurableStorageError> {
         self.validate_operation(key)?;
         let execution = match outcome {
@@ -75,5 +79,15 @@ impl JournalEntry {
             ));
         }
         Ok(())
+    }
+}
+
+impl<D: Domain> Clone for JournalEntry<D> {
+    fn clone(&self) -> Self {
+        Self {
+            envelope: self.envelope.clone(),
+            operation: self.operation.clone(),
+            cursor: self.cursor.clone(),
+        }
     }
 }

@@ -15,7 +15,7 @@ mod tool;
 
 use host::Host;
 use peer::Peer;
-use raep_types::*;
+use raep_reference::*;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -142,7 +142,7 @@ async fn resume(root: &Path, mut peer: Peer) {
 async fn child(root: &Path, stage: Stage) {
     let journal = Arc::new(store(root));
     let host = Host::new(root, stage, journal.clone());
-    let server = raep_server::ProtocolServer::with_runtime(
+    let server = raep_server::ProtocolServer::<ReferenceDomain>::with_runtime(
         raep_server::ServerConfig::default(),
         host.binding(),
     )

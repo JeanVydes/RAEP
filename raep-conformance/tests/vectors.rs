@@ -3,7 +3,7 @@
 mod data;
 
 use raep_conformance::load_frame_vectors;
-use raep_types::{Frame, StandardFrameKind};
+use raep_reference::*;
 use std::collections::BTreeSet;
 
 #[test]

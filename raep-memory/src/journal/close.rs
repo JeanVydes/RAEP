@@ -1,13 +1,13 @@
 //! Close receipts preserve the original commitment on an exact second settlement.
 use super::*;
 
-impl MemoryJournal {
+impl<D: Domain> MemoryJournal<D> {
     pub(super) fn settle_receipt<'a>(
         &'a self,
         session: &'a SessionId,
-        key: &'a OperationKey,
+        key: &'a OperationKey<D::Resource>,
         fingerprint: &'a Fingerprint,
-        outcome: &'a Response,
+        outcome: &'a Response<D>,
         recorded_at_millis: i64,
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
@@ -40,7 +40,7 @@ impl MemoryJournal {
     pub(super) fn confirm_closed(
         &self,
         session: &SessionId,
-        key: &OperationKey,
+        key: &OperationKey<D::Resource>,
         fingerprint: &Fingerprint,
         now_millis: i64,
         fencing_token: u64,

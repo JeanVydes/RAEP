@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 raep-core.workspace = true
 raep-server.workspace = true
-raep-types.workspace = true
+raep-reference.workspace = true
 raep-client.workspace = true
 raep-ports.workspace = true
 raep-memory.workspace = true

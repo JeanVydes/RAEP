@@ -5,10 +5,7 @@
 //! and Python clients exercise it, and both clients exercise the Rust server.
 
 use raep_conformance::reference_runtime::{operations, ReferenceRuntime};
-use raep_types::{
-    DiscoverRequest, Event, ExecutionLifecycle, ExecutionObservation, Frame, Request, Response,
-    SessionId, SessionTarget,
-};
+use raep_reference::*;
 #[path = "support/ws.rs"]
 mod ws;
 use ws::{attach, connect, connect_carrier, receive, request, response, Connection};
@@ -145,9 +142,9 @@ async fn rust_client(address: SocketAddr) {
     let agent = catalog
         .agents
         .iter()
-        .find(|agent| agent.id.as_str() == "demo")
+        .find(|agent| agent.agent.id.as_str() == "demo")
         .unwrap();
-    let target = SessionTarget::Create(agent.id.clone());
+    let target = SessionTarget::Create(agent.agent.id.clone());
     let id = client
         .send(request(Request::Attach(attach(target))))
         .await
@@ -191,9 +188,11 @@ async fn serve(host: &ReferenceRuntime) -> (SocketAddr, tokio::task::JoinSet<()>
         .as_millis();
     host.advance_to(i64::try_from(now).unwrap());
     let runtime = host.bind_operations(operations::registry(host.clone()).unwrap());
-    let server =
-        raep_server::ProtocolServer::with_runtime(raep_server::ServerConfig::default(), runtime)
-            .unwrap();
+    let server = raep_server::ProtocolServer::<ReferenceDomain>::with_runtime(
+        raep_server::ServerConfig::default(),
+        runtime,
+    )
+    .unwrap();
     let state = raep_http::shared_state(server, AllowAlice, Authenticator, 32).unwrap();
     let app = raep_http::router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

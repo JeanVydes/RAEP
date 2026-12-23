@@ -25,10 +25,10 @@ impl Snapshot {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Session {
     stream: StreamId,
-    entries: Vec<JournalEntry>,
-    interactions: raep_ports::InteractionLedger,
+    entries: Vec<JournalEntry<ReferenceDomain>>,
+    interactions: raep_ports::InteractionLedger<ReferenceDomain>,
     operations: Vec<Operation>,
-    executions: BTreeMap<ExecutionId, PendingExecution>,
+    executions: BTreeMap<ExecutionId, PendingExecution<ReferenceDomain>>,
 }
 impl Default for Session {
     fn default() -> Self {
@@ -43,13 +43,13 @@ impl Default for Session {
 }
 #[derive(Debug, Serialize, Deserialize)]
 struct Operation {
-    key: OperationKey,
+    key: OperationKey<ReferenceResource>,
     fingerprint: Fingerprint,
     state: Status,
     close: Option<(u64, i64)>,
-    input: Option<(raep_types::Message, raep_types::CapabilitySet)>,
-    contract: Option<raep_types::OperationContractId>,
-    interaction: Option<raep_types::InteractionId>,
+    input: Option<(Message, CapabilitySet)>,
+    contract: Option<raep_reference::OperationContractId>,
+    interaction: Option<raep_reference::InteractionId>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 enum Status {
@@ -64,13 +64,16 @@ fn integrity(msg: &str) -> DurableStorageError {
     DurableStorageError::Integrity(msg.into())
 }
 impl Session {
-    pub fn contains(&self, key: &OperationKey) -> bool {
+    pub fn contains(&self, key: &OperationKey<ReferenceResource>) -> bool {
         self.operations.iter().any(|r| &r.key == key)
     }
     pub fn high_water(&self) -> u64 {
         self.entries.last().map_or(0, JournalEntry::sequence)
     }
-    pub fn append(&mut self, entry: JournalEntry) -> Result<(), DurableStorageError> {
+    pub fn append(
+        &mut self,
+        entry: JournalEntry<ReferenceDomain>,
+    ) -> Result<(), DurableStorageError> {
         entry.validate()?;
         if entry.stream() != &self.stream {
             return Err(integrity("wrong stream"));
@@ -109,11 +112,11 @@ impl Session {
     }
     pub fn reserve(
         &mut self,
-        r: &OperationReservation,
+        r: &OperationReservation<ReferenceDomain>,
         token: u64,
-    ) -> Result<DurableAdmission, DurableStorageError> {
+    ) -> Result<DurableAdmission<ReferenceDomain>, DurableStorageError> {
         if matches!(r.intent, OperationIntent::Close)
-            && (r.key.resource() != &raep_types::ResourceRef::Session(r.session.clone())
+            && (r.key.resource() != &ResourceRef::Session(r.session.clone())
                 || r.retry_with_stable_key)
         {
             return Err(integrity("invalid close reservation"));
@@ -193,7 +196,7 @@ impl Session {
     }
     fn operation(
         &mut self,
-        key: &OperationKey,
+        key: &OperationKey<ReferenceResource>,
         fingerprint: &Fingerprint,
     ) -> Result<&mut Operation, DurableStorageError> {
         self.operations
@@ -207,7 +210,7 @@ impl Session {
     }
     pub fn interrupt(
         &mut self,
-        key: &OperationKey,
+        key: &OperationKey<ReferenceResource>,
         fingerprint: &Fingerprint,
     ) -> Result<(), DurableStorageError> {
         self.operation(key, fingerprint)?.state = Status::Indeterminate;
@@ -216,7 +219,7 @@ impl Session {
 
     pub fn settle(
         &mut self,
-        key: &OperationKey,
+        key: &OperationKey<ReferenceResource>,
         fingerprint: &Fingerprint,
         outcome: &Response,
         timing: (i64, u64),
@@ -246,7 +249,7 @@ impl Session {
         };
         let started = match outcome {
             Response::Accepted(value) => Some((value.execution.clone(), None)),
-            Response::Invoked(raep_types::InvocationOutcome::Started(id)) => Some((
+            Response::Invoked(raep_reference::InvocationOutcome::Started(id)) => Some((
                 id.clone(),
                 Some(
                     operation
@@ -258,7 +261,7 @@ impl Session {
             _ => None,
         };
         if let Some((id, contract)) = started {
-            let run = PendingExecution {
+            let run = PendingExecution::<ReferenceDomain> {
                 execution_id: id.clone(),
                 key: key.clone(),
                 cursor: None,

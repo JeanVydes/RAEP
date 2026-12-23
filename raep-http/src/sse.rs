@@ -15,18 +15,18 @@ use axum::{
 use raep_ports::{Authenticator, Authorizer};
 use raep_server::ConnectionContext;
 use raep_types::{
-    AttachmentId, Control, Envelope, FrameId, ProtocolError, Replay, Sequence,
+    AttachmentId, Control, Domain, Envelope, FrameId, ProtocolError, Replay, Sequence,
     StandardErrorCode as Code, StreamPosition,
 };
 use std::{convert::Infallible, time::Duration};
 
-struct Subscription<A, U> {
-    state: Shared<A, U>,
+struct Subscription<D: Domain, A, U> {
+    state: Shared<D, A, U>,
     connection: ConnectionContext,
-    reader: Reader<A, U>,
+    reader: Reader<D, A, U>,
 }
 
-impl<A: Authorizer + Sync, U> Subscription<A, U> {
+impl<D: Domain, A: Authorizer<D::Resource> + Sync, U> Subscription<D, A, U> {
     async fn next(&self) -> Option<Event> {
         let id = &self.reader.id;
         let server = &self.state.server;
@@ -65,11 +65,11 @@ impl<A: Authorizer + Sync, U> Subscription<A, U> {
     }
 }
 
-async fn subscribe<A: Authorizer + Sync, U: Authenticator>(
-    state: Shared<A, U>,
+async fn subscribe<D: Domain, A: Authorizer<D::Resource> + Sync, U: Authenticator>(
+    state: Shared<D, A, U>,
     session: &str,
     headers: &HeaderMap,
-) -> Result<Subscription<A, U>, ProtocolError> {
+) -> Result<Subscription<D, A, U>, ProtocolError> {
     let identity = state.authenticate(headers).await?;
     let connection = state.connection(&identity, headers)?;
     let raw = header(headers, "x-raep-attachment-id")?
@@ -122,13 +122,13 @@ async fn subscribe<A: Authorizer + Sync, U: Authenticator>(
 /// Subscribes a single reader. A revoked, expired, or discontinuous open
 /// stream ends rather than skipping records; a replay request returns typed
 /// gap details on the next attempt.
-pub async fn events<A, U>(
-    State(state): State<Shared<A, U>>,
+pub async fn events<D: Domain, A, U>(
+    State(state): State<Shared<D, A, U>>,
     Path(session): Path<String>,
     headers: HeaderMap,
 ) -> Response
 where
-    A: Authorizer + Send + Sync + 'static,
+    A: Authorizer<D::Resource> + Send + Sync + 'static,
     U: Authenticator + Send + Sync + 'static,
 {
     let subscription = match subscribe(state, &session, &headers).await {

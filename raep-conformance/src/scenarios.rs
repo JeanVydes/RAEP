@@ -1,6 +1,6 @@
 //! Assertions over observations captured from real peers. No simulated dispatcher,
 //! synthetic controller, or alternative runtime belongs in this suite.
-use raep_types::{
+use raep_reference::{
     Envelope, Event, ExecutionId, ExecutionLifecycle, ExecutionObservation,
     ExecutionObservationPayload, ExecutionOutcome, InteractionEvent, InteractionId,
     InteractionRequest, Observed, ToolObservation, ToolSettlement,
@@ -72,13 +72,15 @@ pub fn check_client_tool<'a>(
                 ..
             }) if id == interaction => return Err(TraceError::Resolution),
             Event::Tool(Observed {
-                value: ToolObservation::Settled(value),
+                value: ToolObservation::Settled { id, result: value },
                 ..
-            }) if value == reply => once(&mut result, i, TraceError::Result)?,
+            }) if id == &reply.id && value == &reply.result => {
+                once(&mut result, i, TraceError::Result)?
+            }
             Event::Tool(Observed {
-                value: ToolObservation::Settled(value),
+                value: ToolObservation::Settled { id, .. },
                 ..
-            }) if value.id == reply.id => return Err(TraceError::Result),
+            }) if id == &reply.id => return Err(TraceError::Result),
             Event::Execution(ExecutionObservationPayload {
                 observation:
                     ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {

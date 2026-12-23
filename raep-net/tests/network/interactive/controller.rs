@@ -1,10 +1,10 @@
 //! A host-side deferred decision, strictly after the response callback.
 use super::*;
 
-impl InteractionAccess for Calls {
+impl InteractionAccess<ReferenceDomain> for Calls {
     fn respond_with_controller<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
         interaction: &'a InteractionId,
         answer: InteractionAnswer,
@@ -17,7 +17,7 @@ impl InteractionAccess for Calls {
     }
     fn respond<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
         interaction: &'a InteractionId,
         answer: InteractionAnswer,
@@ -72,7 +72,7 @@ pub(super) async fn after_response(
     }
     // Same principal, same session, new controller. Its grant cannot be
     // borrowed by the old response even if the former reader is still live.
-    let carrier = endpoint.http_sse().await.unwrap();
+    let carrier = endpoint.http_sse::<ReferenceDomain>().await.unwrap();
     let mut other = Client::connect(carrier, offer(), 8).await.unwrap();
     let Response::Attached(current) = command(&mut other, Request::Attach(next)).await else {
         panic!("replacement controller was not granted")

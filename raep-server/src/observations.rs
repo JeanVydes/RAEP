@@ -6,7 +6,7 @@ mod poll;
 use std::sync::Arc;
 
 use raep_ports::{DurableSessionJournal, JournalEntry, ObservationCursor, PendingExecution};
-use raep_types::{Event, ExecutionId};
+use raep_types::{Domain, Event, ExecutionId};
 
 use crate::{
     control::wall_millis,
@@ -17,8 +17,8 @@ use crate::{
     ServerError,
 };
 
-impl ProtocolServer {
-    pub(crate) fn watch_pending(&self, session: &Arc<Session>) -> Result<(), ServerError> {
+impl<D: Domain> ProtocolServer<D> {
+    pub(crate) fn watch_pending(&self, session: &Arc<Session<D>>) -> Result<(), ServerError> {
         let available: Vec<_> = {
             let state = session.state();
             state
@@ -57,7 +57,7 @@ impl ProtocolServer {
         &self,
         epoch: u64,
         fence: Option<u64>,
-    ) -> Result<ObservationReservation, ServerError> {
+    ) -> Result<ObservationReservation<D>, ServerError> {
         Ok(ObservationReservation {
             slot: self.observers.reserve()?,
             tasks: self.observers.clone(),
@@ -76,16 +76,16 @@ impl ProtocolServer {
 
 /// From admission through settlement and the last event, one global slot
 /// belongs to this execution. No caller wait or session scan owns its handoff.
-pub(crate) struct ObservationReservation {
+pub(crate) struct ObservationReservation<D: Domain> {
     slot: tokio::sync::OwnedSemaphorePermit,
     tasks: Arc<ProtocolTasks>,
-    worker: ObservationWorker,
+    worker: ObservationWorker<D>,
 }
 
-impl ObservationReservation {
+impl<D: Domain> ObservationReservation<D> {
     pub(crate) fn start(
         self,
-        session: &Arc<Session>,
+        session: &Arc<Session<D>>,
         execution: ExecutionId,
     ) -> Result<(), ServerError> {
         let worker = self.worker;
@@ -108,13 +108,13 @@ impl ObservationReservation {
     }
 }
 
-struct WatchLease {
-    session: Arc<Session>,
+struct WatchLease<D: Domain> {
+    session: Arc<Session<D>>,
     execution: ExecutionId,
     epoch: u64,
 }
 
-impl Drop for WatchLease {
+impl<D: Domain> Drop for WatchLease<D> {
     fn drop(&mut self) {
         let mut state = self.session.state();
         if state.epoch == self.epoch {
@@ -125,9 +125,9 @@ impl Drop for WatchLease {
     }
 }
 
-struct ObservationWorker {
-    runtime: Arc<RuntimeBinding>,
-    journal: Option<Arc<dyn DurableSessionJournal>>,
+struct ObservationWorker<D: Domain> {
+    runtime: Arc<RuntimeBinding<D>>,
+    journal: Option<Arc<dyn DurableSessionJournal<D>>>,
     owner: String,
     lease_millis: i64,
     challenge_limit: usize,
@@ -135,8 +135,8 @@ struct ObservationWorker {
     epoch: u64,
 }
 
-impl ObservationWorker {
-    async fn run(&self, session: &Session, id: &ExecutionId) -> Result<(), ServerError> {
+impl<D: Domain> ObservationWorker<D> {
+    async fn run(&self, session: &Session<D>, id: &ExecutionId) -> Result<(), ServerError> {
         loop {
             let pending = {
                 let state = session.state();
@@ -163,11 +163,11 @@ impl ObservationWorker {
 
     fn validate_output(
         &self,
-        pending: &PendingExecution,
-        event: &Event,
+        pending: &PendingExecution<D>,
+        event: &Event<D>,
     ) -> Result<(), ServerError> {
         if let Event::Presentation(view) = event {
-            let projected = raep_types::ValidatedView::new(
+            let projected = raep_types::ValidatedView::<D>::new(
                 view.clone(),
                 &raep_types::PresentationLimits::default(),
             )
@@ -191,10 +191,10 @@ impl ObservationWorker {
 
     async fn publish(
         &self,
-        session: &Session,
-        pending: PendingExecution,
+        session: &Session<D>,
+        pending: PendingExecution<D>,
         cursor: ObservationCursor,
-        event: Event,
+        event: Event<D>,
     ) -> Result<(), ServerError> {
         let _permit = session
             .delivery_permit()

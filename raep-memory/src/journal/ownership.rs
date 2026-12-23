@@ -7,8 +7,8 @@ fn now_millis() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
-pub(super) fn ensure_fence(
-    state: &State,
+pub(super) fn ensure_fence<D: Domain>(
+    state: &State<D>,
     resource: &str,
     token: u64,
 ) -> Result<(), DurableStorageError> {
@@ -24,7 +24,7 @@ pub(super) fn ensure_fence(
     }
 }
 
-impl State {
+impl<D: Domain> State<D> {
     pub(super) fn acquire(
         &mut self,
         resource: &str,

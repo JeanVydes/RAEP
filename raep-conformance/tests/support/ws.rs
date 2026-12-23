@@ -3,10 +3,7 @@
 mod carrier;
 use carrier::WebSocketCarrier;
 use raep_client::{Client, Processed};
-use raep_types::{
-    AttachAccess, AttachRequest, ClientId, Envelope, Frame, FrameId, InvocationId, Negotiate,
-    Request, Response, SessionTarget,
-};
+use raep_reference::*;
 use std::{
     collections::VecDeque,
     net::SocketAddr,
@@ -33,12 +30,12 @@ pub(crate) async fn connect_carrier(address: SocketAddr) -> WebSocketCarrier {
 }
 
 pub(crate) struct Connection {
-    client: Client<WebSocketCarrier>,
-    before_reply: VecDeque<Processed>,
+    client: Client<ReferenceDomain, WebSocketCarrier>,
+    before_reply: VecDeque<Processed<ReferenceDomain>>,
 }
 
-impl From<Client<WebSocketCarrier>> for Connection {
-    fn from(client: Client<WebSocketCarrier>) -> Self {
+impl From<Client<ReferenceDomain, WebSocketCarrier>> for Connection {
+    fn from(client: Client<ReferenceDomain, WebSocketCarrier>) -> Self {
         Self {
             client,
             before_reply: VecDeque::new(),
@@ -47,7 +44,7 @@ impl From<Client<WebSocketCarrier>> for Connection {
 }
 
 impl Deref for Connection {
-    type Target = Client<WebSocketCarrier>;
+    type Target = Client<ReferenceDomain, WebSocketCarrier>;
     fn deref(&self) -> &Self::Target {
         &self.client
     }
@@ -70,14 +67,14 @@ pub(crate) async fn connect(address: SocketAddr) -> Connection {
         .into()
 }
 
-pub(crate) async fn receive(client: &mut Connection) -> Processed {
+pub(crate) async fn receive(client: &mut Connection) -> Processed<ReferenceDomain> {
     if let Some(buffered) = client.before_reply.pop_front() {
         return buffered;
     }
     receive_wire(client).await
 }
 
-async fn receive_wire(client: &mut Connection) -> Processed {
+async fn receive_wire(client: &mut Connection) -> Processed<ReferenceDomain> {
     tokio::time::timeout(Duration::from_secs(5), client.receive())
         .await
         .expect("receive stalled")

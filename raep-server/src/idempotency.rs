@@ -12,7 +12,7 @@
 //! whitespace survives.
 
 use raep_core::{Fingerprint, OperationKey};
-use raep_types::{Request, WireMessage, WireVersion};
+use raep_types::{Domain, Request, WireMessage, WireVersion};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
@@ -54,14 +54,14 @@ impl Write for BoundedDigest {
 /// Stable tuple of version, exact wire discriminator, resource and semantic
 /// payload. The principal and invocation are independent identity components.
 /// No transport ID, timestamp or renewable attachment enters this digest.
-pub fn request_fingerprint(
-    request: &Request,
-    key: &OperationKey,
+pub fn request_fingerprint<D: Domain>(
+    request: &Request<D>,
+    key: &OperationKey<D::Resource>,
 ) -> Result<Fingerprint, FingerprintError> {
     match request {
         Request::Attach(r) => match (&r.target, key.lifetime()) {
-            (raep_types::SessionTarget::ScopedCreate { agent, .. }, Some(lifetime))
-                if key.resource() == &raep_types::ResourceRef::Agent(agent.clone()) =>
+            (raep_types::SessionTarget::ScopedCreate { target, .. }, Some(lifetime))
+                if key.resource() == &D::session_target_resource(target) =>
             {
                 // The normalized namespace, not the bearer proof, defines the effect.
                 digest(
@@ -111,9 +111,9 @@ pub fn request_fingerprint(
     }
 }
 
-fn digest(
-    request: &Request,
-    key: &OperationKey,
+fn digest<D: Domain>(
+    request: &Request<D>,
+    key: &OperationKey<D::Resource>,
     invocation: &raep_types::InvocationId,
     args: impl Serialize,
 ) -> Result<Fingerprint, FingerprintError> {

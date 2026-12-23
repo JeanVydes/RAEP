@@ -5,9 +5,9 @@ use std::time::Duration;
 #[tokio::test]
 async fn close_receipt_is_replayed_without_reopening_the_session() {
     let host = ReferenceRuntime::new();
-    let journal = std::sync::Arc::new(raep_memory::MemoryJournal::with_capacity(
-        8.try_into().unwrap(),
-    ));
+    let journal = std::sync::Arc::new(
+        raep_memory::MemoryJournal::<ReferenceDomain>::with_capacity(8.try_into().unwrap()),
+    );
     let mut config = ServerConfig::default();
     config.admission.receipt_retention = Duration::from_secs(1);
     let (addr, mut tasks) = serve_with_journal(&host, config, Some(journal)).await;

@@ -1,6 +1,6 @@
 //! Request-local evidence for an interaction responder. Not a wire credential.
 use super::{InvocationContext, RuntimeFuture};
-use raep_types::{AttachmentId, InteractionAnswer, InteractionId, SessionId};
+use raep_types::{AttachmentId, Domain, InteractionId, SessionId};
 use std::sync::Arc;
 
 /// Which transition the trusted dispatcher must perform.
@@ -98,18 +98,19 @@ impl ControllerLease {
 }
 
 /// Concurrent response delivery under [`RuntimeFuture`] effect rules.
-pub trait InteractionAccess: Send + Sync {
-    /// Hands over one response. The host checks the session and caller against the pending interaction and any retained receipt.
+pub trait InteractionAccess<D: Domain>: Send + Sync {
+    /// Hands over one response. The host checks the session and caller against
+    /// the pending interaction and any retained receipt.
     fn respond<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<D::Resource>,
         session: &'a SessionId,
         interaction: &'a InteractionId,
-        answer: InteractionAnswer,
+        answer: D::InteractionAnswer,
     ) -> RuntimeFuture<'a, ()>;
 
     /// Handle a response with live evidence of its admitting controller.
-    /// The default preserves the existing admission-only contract. Hosts that
+    /// The default preserves the admission-only contract. Hosts that
     /// require live authority must override this method, reject unbound calls
     /// to [`Self::respond`], and use [`ControllerLease::try_admit_once`]
     /// before accepting the decision. Return an error if admission fails;
@@ -119,10 +120,10 @@ pub trait InteractionAccess: Send + Sync {
     /// No lease is synthesized for replays, recovery, or client tool results.
     fn respond_with_controller<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<D::Resource>,
         session: &'a SessionId,
         interaction: &'a InteractionId,
-        answer: InteractionAnswer,
+        answer: D::InteractionAnswer,
         _controller: ControllerLease,
     ) -> RuntimeFuture<'a, ()> {
         self.respond(ctx, session, interaction, answer)

@@ -5,26 +5,32 @@ use raep_ports::{Principal, ScopeCheck};
 
 use std::convert::Infallible;
 
-/// In-memory allow-list authorizer.
-#[derive(Clone, Debug, Default)]
-pub struct MemoryAuthorizer {
-    grants: Vec<(Principal, ScopeCheck)>,
+/// In-memory allow-list authorizer for one domain resource representation.
+#[derive(Clone, Debug)]
+pub struct MemoryAuthorizer<R> {
+    grants: Vec<(Principal, ScopeCheck<R>)>,
 }
 
-impl MemoryAuthorizer {
+impl<R> Default for MemoryAuthorizer<R> {
+    fn default() -> Self {
+        Self { grants: Vec::new() }
+    }
+}
+
+impl<R> MemoryAuthorizer<R> {
     /// Grants one scope to a principal.
-    pub fn grant(&mut self, principal: Principal, scope: ScopeCheck) {
+    pub fn grant(&mut self, principal: Principal, scope: ScopeCheck<R>) {
         self.grants.push((principal, scope));
     }
 }
 
-impl Authorizer for MemoryAuthorizer {
+impl<R: PartialEq> Authorizer<R> for MemoryAuthorizer<R> {
     type Error = Infallible;
 
     fn authorize<'a>(
         &'a self,
         principal: &'a Principal,
-        scope: &'a ScopeCheck,
+        scope: &'a ScopeCheck<R>,
     ) -> raep_ports::BoxFuture<'a, Result<Authorization, Self::Error>> {
         let allowed = self
             .grants

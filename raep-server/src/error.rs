@@ -77,12 +77,7 @@ impl ServerError {
         let (code, message) = match self {
             Self::Wire(error) => return error,
             Self::Runtime(error) => {
-                let raep_types::Response::Rejected(error) =
-                    crate::effects::EffectFailure::from(error).into_response()
-                else {
-                    return protocol_error(Code::BackendFailure, "runtime operation failed");
-                };
-                return error;
+                return crate::effects::EffectFailure::from(error).into_protocol_error();
             }
             Self::Connection(ConnectionError::OfferTooLarge) | Self::InvalidFrame(_) => (
                 Code::MalformedRequest,

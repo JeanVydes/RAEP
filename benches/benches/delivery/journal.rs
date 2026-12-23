@@ -4,7 +4,7 @@ use super::{event, measured, runtime};
 use criterion::{Criterion, Throughput};
 use raep_memory::MemoryJournal;
 use raep_ports::{DurableSessionJournal, JournalEntry};
-use raep_types::{SessionId, StreamId};
+use raep_reference::{ReferenceDomain, SessionId, StreamId};
 use std::hint::black_box;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 struct Writer {
-    journal: Arc<MemoryJournal>,
+    journal: Arc<MemoryJournal<ReferenceDomain>>,
     session: SessionId,
     stream: StreamId,
     token: u64,
@@ -20,7 +20,7 @@ struct Writer {
 }
 
 impl Writer {
-    async fn seeded(journal: Arc<MemoryJournal>, size: u64) -> Self {
+    async fn seeded(journal: Arc<MemoryJournal<ReferenceDomain>>, size: u64) -> Self {
         let session = SessionId::generate();
         let token = measured(
             journal
@@ -71,8 +71,8 @@ impl Writer {
     }
 }
 
-fn memory(capacity: usize) -> Arc<MemoryJournal> {
-    Arc::new(MemoryJournal::with_capacity(measured(
+fn memory(capacity: usize) -> Arc<MemoryJournal<ReferenceDomain>> {
+    Arc::new(MemoryJournal::<ReferenceDomain>::with_capacity(measured(
         NonZeroUsize::new(capacity).ok_or("invalid capacity"),
     )))
 }

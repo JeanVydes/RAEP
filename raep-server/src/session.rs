@@ -7,7 +7,7 @@ use std::{
 };
 
 use raep_ports::{InteractionLedger, OwnershipLease, PendingExecution, PendingSubmission};
-use raep_types::{ExecutionId, SessionId, StreamId};
+use raep_types::{Domain, ExecutionId, SessionId, StreamId};
 use tokio::sync::{Notify, Semaphore, SemaphorePermit};
 
 use crate::{
@@ -23,21 +23,21 @@ pub(crate) enum PersistenceBinding {
     ReloadRequired,
 }
 
-pub(crate) struct SessionState {
-    pub(crate) delivery: SessionDelivery,
+pub(crate) struct SessionState<D: Domain> {
+    pub(crate) delivery: SessionDelivery<D>,
     pub(crate) attachments: AttachmentSet,
-    pub(crate) admission: AdmissionPipeline,
+    pub(crate) admission: AdmissionPipeline<D>,
     pub(crate) persistence: PersistenceBinding,
-    pub(crate) pending: BTreeMap<ExecutionId, PendingExecution>,
-    pub(crate) submissions: Vec<PendingSubmission>,
-    pub(crate) interactions: InteractionLedger,
+    pub(crate) pending: BTreeMap<ExecutionId, PendingExecution<D>>,
+    pub(crate) submissions: Vec<PendingSubmission<D>>,
+    pub(crate) interactions: InteractionLedger<D>,
     pub(crate) starting: usize,
     pub(crate) epoch: u64,
     pub(crate) watching: BTreeSet<ExecutionId>,
     pub(crate) uncertain: BTreeSet<ExecutionId>,
 }
 
-impl SessionState {
+impl<D: Domain> SessionState<D> {
     pub(crate) fn require_live_fence(&self, now_millis: i64) -> Result<(), ServerError> {
         match &self.persistence {
             PersistenceBinding::Volatile => Ok(()),
@@ -47,14 +47,14 @@ impl SessionState {
     }
 }
 
-pub(crate) struct Session {
+pub(crate) struct Session<D: Domain> {
     id: SessionId,
-    state: Mutex<SessionState>,
+    state: Mutex<SessionState<D>>,
     delivery_lane: Semaphore,
     ready: Notify,
 }
 
-impl Session {
+impl<D: Domain> Session<D> {
     pub(crate) fn new(
         id: SessionId,
         config: &ServerConfig,
@@ -92,7 +92,7 @@ impl Session {
 
     /// Short synchronous inspection or publication only. Never await while
     /// holding this guard, including when the host port is ready immediately.
-    pub(crate) fn state(&self) -> MutexGuard<'_, SessionState> {
+    pub(crate) fn state(&self) -> MutexGuard<'_, SessionState<D>> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

@@ -6,12 +6,12 @@ use std::collections::BTreeMap;
 /// Original request and negotiated context retained when its outcome is unknown.
 /// Treat the payload as private application data. Absence of an answer is not
 /// evidence that execution never started.
-pub struct Unanswered {
-    envelope: Envelope<Request>,
+pub struct Unanswered<D: Domain> {
+    envelope: Envelope<Request<D>>,
     session: Option<SessionId>,
     guarantee: Option<Idempotency>,
 }
-impl std::fmt::Debug for Unanswered {
+impl<D: Domain> std::fmt::Debug for Unanswered<D> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Unanswered")
             .field("id", self.id())
@@ -19,9 +19,9 @@ impl std::fmt::Debug for Unanswered {
             .finish_non_exhaustive()
     }
 }
-impl Unanswered {
+impl<D: Domain> Unanswered<D> {
     pub(crate) fn capture(
-        envelope: &Envelope<Request>,
+        envelope: &Envelope<Request<D>>,
         binding: Option<&Attachment>,
         contracts: &BTreeMap<OperationContractId, Idempotency>,
     ) -> Self {
@@ -40,7 +40,7 @@ impl Unanswered {
         &self.envelope.header.id
     }
     /// Typed original semantics, for inspection or host-side reconciliation.
-    pub fn request(&self) -> &Request {
+    pub fn request(&self) -> &Request<D> {
         &self.envelope.message
     }
     /// Session in which the original request was issued, if attached.
@@ -49,10 +49,10 @@ impl Unanswered {
     }
 }
 
-impl<C: Carrier> Client<C> {
+impl<D: Domain, C: Carrier<D>> Client<D, C> {
     /// Drain uncertainty from earlier connections, and from the current one
     /// only if it is no longer usable. Live correlations remain intact.
-    pub fn take_unresolved_requests(&mut self) -> Vec<Unanswered> {
+    pub fn take_unresolved_requests(&mut self) -> Vec<Unanswered<D>> {
         let mut values = std::mem::take(&mut self.requests.previous);
         if self.state != State::Open {
             values.extend(std::mem::take(&mut self.requests.pending).into_values());
@@ -71,7 +71,7 @@ impl<C: Carrier> Client<C> {
     /// reconciliation rather than replay. A transport fault remains ambiguous.
     pub async fn recover_invocation(
         &mut self,
-        original: &Unanswered,
+        original: &Unanswered<D>,
         timestamp: i64,
     ) -> Result<FrameId, SendError<C::Error>> {
         let binding = self.attachment().ok_or(ClientError::Attachment)?;
@@ -109,7 +109,7 @@ impl<C: Carrier> Client<C> {
     pub async fn reconnect(
         &mut self,
         mut carrier: C,
-        mut attach: AttachRequest,
+        mut attach: AttachRequest<D>,
         timestamp: i64,
     ) -> Result<FrameId, ReconnectError<C::Error>> {
         if matches!(self.state, State::Closing | State::Closed) {

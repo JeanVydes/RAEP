@@ -4,7 +4,7 @@ use raep_ports::{
     AgentDiscovery, ExecutionControl, InteractionAccess, InvocationContext, ResourceAccess,
     RuntimeError, RuntimeFuture, SessionAccess,
 };
-use raep_types::*;
+use raep_reference::*;
 use std::collections::BTreeMap;
 use tokio::sync::{Mutex, Notify};
 
@@ -17,8 +17,8 @@ pub(super) struct Editor {
 
 struct Book {
     session: SessionId,
-    create: InvocationContext,
-    close: Option<InvocationContext>,
+    create: InvocationContext<ReferenceResource>,
+    close: Option<InvocationContext<ReferenceResource>>,
     drafts: BTreeMap<ExecutionId, Draft>,
 }
 
@@ -30,8 +30,8 @@ pub(super) fn conflict() -> RuntimeError {
 
 // Host effects must recognize the same admitted key, not a frame ID.
 pub(super) fn retry(
-    previous: &InvocationContext,
-    current: &InvocationContext,
+    previous: &InvocationContext<ReferenceResource>,
+    current: &InvocationContext<ReferenceResource>,
 ) -> Result<bool, RuntimeError> {
     if previous.key() != current.key() {
         return Ok(false);
@@ -60,24 +60,26 @@ impl Editor {
     }
 }
 
-impl AgentDiscovery for Editor {
+impl AgentDiscovery<ReferenceDomain> for Editor {
     fn discover<'a>(&'a self, principal: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
         Box::pin(async move {
             self.check(principal)?;
             Ok(vec![AgentDescriptor {
-                id: self.agent.clone(),
-                name: "Copy editor".into(),
-                description: Some("Ask before uppercasing a line.".into()),
+                agent: Agent {
+                    id: self.agent.clone(),
+                    name: "Copy editor".into(),
+                    description: Some("Ask before uppercasing a line.".into()),
+                },
                 resources: vec![],
             }])
         })
     }
 }
 
-impl SessionAccess for Editor {
+impl SessionAccess<ReferenceDomain> for Editor {
     fn create<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         agent: &'a AgentId,
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async move {
@@ -119,7 +121,7 @@ impl SessionAccess for Editor {
     }
     fn close<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
     ) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
@@ -141,7 +143,7 @@ impl SessionAccess for Editor {
     }
 }
 
-impl ResourceAccess for Editor {
+impl ResourceAccess<ReferenceDomain> for Editor {
     fn belongs_to<'a>(
         &'a self,
         principal: &'a Principal,
@@ -160,7 +162,7 @@ impl ResourceAccess for Editor {
             Ok(match resource {
                 ResourceRef::Session(id) => id == session,
                 ResourceRef::Execution(id) => book.drafts.contains_key(id),
-                ResourceRef::Agent(id) => id == &self.agent,
+                ResourceRef::Domain(ReferenceResource::Agent(id)) => id == &self.agent,
                 _ => false,
             })
         })
@@ -186,10 +188,10 @@ impl ResourceAccess for Editor {
     }
 }
 
-impl ExecutionControl for Editor {
+impl ExecutionControl<ReferenceDomain> for Editor {
     fn submit<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
         message: Message,
     ) -> RuntimeFuture<'a, ExecutionId> {
@@ -216,7 +218,7 @@ impl ExecutionControl for Editor {
     }
     fn cancel<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         execution: &'a ExecutionId,
     ) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
@@ -234,10 +236,10 @@ impl ExecutionControl for Editor {
     }
 }
 
-impl InteractionAccess for Editor {
+impl InteractionAccess<ReferenceDomain> for Editor {
     fn respond<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
         interaction: &'a InteractionId,
         answer: InteractionAnswer,

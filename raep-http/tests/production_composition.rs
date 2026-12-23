@@ -6,7 +6,7 @@ use axum::{
     http::{Request as HttpRequest, StatusCode},
 };
 use futures_util::StreamExt;
-use raep_types::*;
+use raep_reference::*;
 use std::{sync::atomic::Ordering, time::Duration};
 use support::*;
 use tower::ServiceExt;
@@ -89,7 +89,9 @@ async fn one_effect_replays_with_fresh_correlation_and_sse_ack() {
     let Some(raep_transport::SseRecord::Event(record)) = records.first() else {
         panic!("not an SSE event")
     };
-    let event = raep_transport::SseCodec::default().decode(record).unwrap();
+    let event = raep_transport::SseCodec::default()
+        .decode::<ReferenceDomain>(record)
+        .unwrap();
     assert!(event.message.is_terminal());
     let position = event.header.metadata.position;
     assert_eq!(position.stream, binding.stream);
@@ -138,7 +140,9 @@ async fn one_effect_replays_with_fresh_correlation_and_sse_ack() {
     let Some(raep_transport::SseRecord::Event(record)) = records.first() else {
         panic!("not a replayed SSE event")
     };
-    let replayed = raep_transport::SseCodec::default().decode(record).unwrap();
+    let replayed = raep_transport::SseCodec::default()
+        .decode::<ReferenceDomain>(record)
+        .unwrap();
     assert_eq!(replayed.header.metadata.position, position);
     assert_eq!(replayed.header.id, event.header.id);
     assert_eq!(host.count.load(Ordering::SeqCst), 1);

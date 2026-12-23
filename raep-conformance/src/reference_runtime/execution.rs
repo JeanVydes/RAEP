@@ -66,10 +66,10 @@ impl Run {
             .map_err(|_| RuntimeError::InvalidIdentifier)?;
         for value in [
             ToolObservation::Started(call.id.clone()),
-            ToolObservation::Settled(ToolSettlement {
+            ToolObservation::Settled {
                 id: call.id,
                 result: ToolResult::Success(result),
-            }),
+            },
         ] {
             self.events.push(Event::Tool(Observed {
                 execution: id.clone(),
@@ -120,7 +120,7 @@ impl Run {
 impl ReferenceRuntime {
     pub(super) fn begin(
         &self,
-        ctx: &InvocationContext,
+        ctx: &InvocationContext<ReferenceResource>,
         session: &SessionId,
         input: Message,
         operation_output: Option<OperationOutput>,
@@ -171,10 +171,10 @@ impl ReferenceRuntime {
         Ok(id)
     }
 }
-impl ExecutionControl for ReferenceRuntime {
+impl ExecutionControl<ReferenceDomain> for ReferenceRuntime {
     fn submit<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
         input: Message,
     ) -> RuntimeFuture<'a, ExecutionId> {
@@ -182,7 +182,7 @@ impl ExecutionControl for ReferenceRuntime {
     }
     fn reconcile_submission<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
     ) -> RuntimeFuture<'a, ExecutionId> {
         Box::pin(async move {
@@ -197,7 +197,7 @@ impl ExecutionControl for ReferenceRuntime {
     }
     fn cancel<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         id: &'a ExecutionId,
     ) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
@@ -226,7 +226,7 @@ impl ExecutionControl for ReferenceRuntime {
     }
 }
 
-impl ExecutionObservationPort for ReferenceRuntime {
+impl ExecutionObservationPort<ReferenceDomain> for ReferenceRuntime {
     fn next<'a>(
         &'a self,
         id: &'a ExecutionId,

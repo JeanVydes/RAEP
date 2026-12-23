@@ -7,13 +7,13 @@ async fn rejected_delete_reports_once_and_does_not_brick_reconnect() {
     let state = raep_http::shared_state(server, AllowAll, Token, 4).unwrap();
     let (origin, _tasks) = serve(raep_http::router(state.clone())).await;
     let endpoint = Endpoint::new(&origin, "alice").unwrap();
-    let mut client = connect(endpoint.http_sse().await.unwrap()).await;
+    let mut client = connect(endpoint.http_sse::<ReferenceDomain>().await.unwrap()).await;
     let old = client.handshake().welcome.connection.clone();
     let target = SessionTarget::Existing(client.attachment().unwrap().session.clone());
     state.server().release_connection(&old);
     let first = client
         .reconnect(
-            endpoint.http_sse().await.unwrap(),
+            endpoint.http_sse::<ReferenceDomain>().await.unwrap(),
             attach(target.clone()),
             0,
         )
@@ -23,7 +23,11 @@ async fn rejected_delete_reports_once_and_does_not_brick_reconnect() {
         Err(raep_client::ReconnectError::PreviousCarrier(_))
     ));
     client
-        .reconnect(endpoint.http_sse().await.unwrap(), attach(target), 0)
+        .reconnect(
+            endpoint.http_sse::<ReferenceDomain>().await.unwrap(),
+            attach(target),
+            0,
+        )
         .await
         .unwrap();
     assert!(matches!(
@@ -41,7 +45,7 @@ async fn rejected_delete_reports_once_and_does_not_brick_reconnect() {
 async fn rejected_rewind_cannot_resume_an_unconfirmed_server_position() {
     let (origin, _, _tasks) = host().await;
     let endpoint = Endpoint::new(&origin, "alice").unwrap();
-    let mut client = connect(endpoint.http_sse().await.unwrap()).await;
+    let mut client = connect(endpoint.http_sse::<ReferenceDomain>().await.unwrap()).await;
     let binding = client.attachment().unwrap();
     // Deterministically retain the old reader while POST reaches the server.
     let stream = reqwest::Client::builder()
@@ -87,7 +91,7 @@ async fn rejected_rewind_cannot_resume_an_unconfirmed_server_position() {
 async fn bounded_post_slot_rejects_another_effect_before_network_io() {
     let (origin, runtime, _tasks) = host().await;
     let endpoint = Endpoint::new(&origin, "alice").unwrap();
-    let mut client = connect(endpoint.http_sse().await.unwrap()).await;
+    let mut client = connect(endpoint.http_sse::<ReferenceDomain>().await.unwrap()).await;
     let attachment = client.attachment().unwrap().attachment.clone();
     let submit = || {
         frame(Request::Submit(SubmitRequest {
@@ -119,8 +123,8 @@ async fn selected_reads_share_one_deadline_across_cancellation() {
         })
         .unwrap();
     for carrier in [
-        endpoint.http_sse().await.unwrap(),
-        endpoint.websocket().await.unwrap(),
+        endpoint.http_sse::<ReferenceDomain>().await.unwrap(),
+        endpoint.websocket::<ReferenceDomain>().await.unwrap(),
     ] {
         let mut client = connect(carrier).await;
         for _ in 0..2 {
@@ -146,7 +150,7 @@ async fn selected_reads_share_one_deadline_across_cancellation() {
 async fn cancelling_exclusive_read_still_requires_reconnect() {
     let (origin, _, _tasks) = host().await;
     let endpoint = Endpoint::new(&origin, "alice").unwrap();
-    let mut client = connect(endpoint.websocket().await.unwrap()).await;
+    let mut client = connect(endpoint.websocket::<ReferenceDomain>().await.unwrap()).await;
     assert!(timeout(Duration::from_millis(10), client.receive())
         .await
         .is_err());
@@ -170,8 +174,8 @@ async fn expired_selected_read_prevents_new_effect_even_before_next_receive() {
         })
         .unwrap();
     for carrier in [
-        endpoint.http_sse().await.unwrap(),
-        endpoint.websocket().await.unwrap(),
+        endpoint.http_sse::<ReferenceDomain>().await.unwrap(),
+        endpoint.websocket::<ReferenceDomain>().await.unwrap(),
     ] {
         let mut client = connect(carrier).await;
         assert!(

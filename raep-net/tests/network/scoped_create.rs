@@ -12,10 +12,10 @@ struct CountedSessions {
     calls: AtomicUsize,
 }
 
-impl SessionAccess for CountedSessions {
+impl SessionAccess<ReferenceDomain> for CountedSessions {
     fn create<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         agent: &'a AgentId,
     ) -> RuntimeFuture<'a, SessionId> {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -34,7 +34,11 @@ impl SessionAccess for CountedSessions {
         self.inner.exists(who, id)
     }
 
-    fn close<'a>(&'a self, ctx: &'a InvocationContext, id: &'a SessionId) -> RuntimeFuture<'a, ()> {
+    fn close<'a>(
+        &'a self,
+        ctx: &'a InvocationContext<ReferenceResource>,
+        id: &'a SessionId,
+    ) -> RuntimeFuture<'a, ()> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.inner.close(ctx, id)
     }
@@ -53,7 +57,7 @@ async fn dormant_host() -> (Endpoint, Arc<CountedSessions>, JoinSet<()>) {
         inner.clone(),
         inner.clone(),
         inner,
-        OperationRegistry::new(0, 1024, 1024),
+        OperationRegistry::<ReferenceDomain>::new(0, 1024, 1024),
     );
     let config = ServerConfig {
         allowed_capabilities: Some([StandardCapability::ScopedCreate].into_iter().collect()),
@@ -65,7 +69,7 @@ async fn dormant_host() -> (Endpoint, Arc<CountedSessions>, JoinSet<()>) {
     (Endpoint::new(&origin, "alice").unwrap(), sessions, tasks)
 }
 
-async fn negotiate_without_installation(carrier: &mut NetworkCarrier) {
+async fn negotiate_without_installation(carrier: &mut NetworkCarrier<ReferenceDomain>) {
     let Some(Frame::Control(Envelope {
         message: Control::Hello(hello),
         ..
@@ -93,7 +97,7 @@ async fn negotiate_without_installation(carrier: &mut NetworkCarrier) {
         .contains(StandardCapability::ScopedCreate));
 }
 
-async fn command(carrier: &mut NetworkCarrier, request: Request) -> Response {
+async fn command(carrier: &mut NetworkCarrier<ReferenceDomain>, request: Request) -> Response {
     let detached = match &request {
         Request::Detach(detach) => Some(detach.attachment.clone()),
         _ => None,
@@ -119,7 +123,10 @@ async fn command(carrier: &mut NetworkCarrier, request: Request) -> Response {
     answer.message
 }
 
-async fn check_uninstalled(mut carrier: NetworkCarrier, sessions: &CountedSessions) {
+async fn check_uninstalled(
+    mut carrier: NetworkCarrier<ReferenceDomain>,
+    sessions: &CountedSessions,
+) {
     negotiate_without_installation(&mut carrier).await;
     let expected_calls = sessions
         .calls
@@ -146,7 +153,7 @@ async fn check_uninstalled(mut carrier: NetworkCarrier, sessions: &CountedSessio
     // replay it, conflict with it, or call the session access port.
     let scoped = AttachRequest {
         target: SessionTarget::ScopedCreate {
-            agent,
+            target: agent,
             evidence: AdmissionEvidence::new(vec![11, 37]).unwrap(),
         },
         ..ordinary.clone()
@@ -171,8 +178,16 @@ async fn check_uninstalled(mut carrier: NetworkCarrier, sessions: &CountedSessio
 #[tokio::test]
 async fn scoped_create_is_unavailable_over_both_official_carriers() {
     let (endpoint, sessions, _tasks) = dormant_host().await;
-    check_uninstalled(endpoint.websocket().await.unwrap(), &sessions).await;
-    check_uninstalled(endpoint.http_sse().await.unwrap(), &sessions).await;
+    check_uninstalled(
+        endpoint.websocket::<ReferenceDomain>().await.unwrap(),
+        &sessions,
+    )
+    .await;
+    check_uninstalled(
+        endpoint.http_sse::<ReferenceDomain>().await.unwrap(),
+        &sessions,
+    )
+    .await;
 }
 
 #[path = "scoped_create/live.rs"]

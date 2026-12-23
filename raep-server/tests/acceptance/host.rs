@@ -5,25 +5,25 @@ pub(super) struct Host {
     pub(super) resume: Notify,
     pub(super) calls: AtomicUsize,
 }
-impl Authorizer for Host {
+impl Authorizer<ReferenceResource> for Host {
     type Error = std::convert::Infallible;
     fn authorize<'a>(
         &'a self,
         _: &'a Principal,
-        _: &'a ScopeCheck,
+        _: &'a ScopeCheck<ReferenceResource>,
     ) -> BoxFuture<'a, Result<Authorization, Self::Error>> {
         Box::pin(async { Ok(Authorization::Allowed) })
     }
 }
-impl AgentDiscovery for Host {
+impl AgentDiscovery<ReferenceDomain> for Host {
     fn discover<'a>(&'a self, _: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
         Box::pin(async { Ok(vec![]) })
     }
 }
-impl SessionAccess for Host {
+impl SessionAccess<ReferenceDomain> for Host {
     fn create<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a AgentId,
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async { Err(RuntimeError::Unsupported) })
@@ -31,14 +31,18 @@ impl SessionAccess for Host {
     fn exists<'a>(&'a self, _: &'a Principal, session: &'a SessionId) -> RuntimeFuture<'a, bool> {
         Box::pin(async move { Ok(session.as_str() != "missing") })
     }
-    fn close<'a>(&'a self, _: &'a InvocationContext, _: &'a SessionId) -> RuntimeFuture<'a, ()> {
+    fn close<'a>(
+        &'a self,
+        _: &'a InvocationContext<ReferenceResource>,
+        _: &'a SessionId,
+    ) -> RuntimeFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
 }
-impl ExecutionControl for Host {
+impl ExecutionControl<ReferenceDomain> for Host {
     fn submit<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
         _: Message,
     ) -> RuntimeFuture<'a, ExecutionId> {
@@ -51,11 +55,15 @@ impl ExecutionControl for Host {
             Ok(ExecutionId::generate())
         })
     }
-    fn cancel<'a>(&'a self, _: &'a InvocationContext, _: &'a ExecutionId) -> RuntimeFuture<'a, ()> {
+    fn cancel<'a>(
+        &'a self,
+        _: &'a InvocationContext<ReferenceResource>,
+        _: &'a ExecutionId,
+    ) -> RuntimeFuture<'a, ()> {
         Box::pin(async { panic!("a foreign execution must not reach cancellation") })
     }
 }
-impl ExecutionObservationPort for Host {
+impl ExecutionObservationPort<ReferenceDomain> for Host {
     fn next<'a>(
         &'a self,
         _: &'a ExecutionId,
@@ -64,10 +72,10 @@ impl ExecutionObservationPort for Host {
         Box::pin(async { Ok(None) })
     }
 }
-impl InteractionAccess for Host {
+impl InteractionAccess<ReferenceDomain> for Host {
     fn respond<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a SessionId,
         _: &'a InteractionId,
         _: InteractionAnswer,
@@ -75,7 +83,7 @@ impl InteractionAccess for Host {
         Box::pin(async { Err(RuntimeError::NotFound) })
     }
 }
-impl ResourceAccess for Host {
+impl ResourceAccess<ReferenceDomain> for Host {
     fn belongs_to<'a>(
         &'a self,
         _: &'a Principal,

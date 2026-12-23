@@ -5,7 +5,7 @@ use raep_core::{Fingerprint, OperationKey};
 use raep_ports::{
     ContentTransfer, InvocationContext, Presentation, RuntimeError, RuntimeFuture, StreamingInput,
 };
-use raep_types::*;
+use raep_reference::*;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -28,16 +28,16 @@ async fn core_session_create_binds_stable_key_to_target_and_content() {
     assert!(runtime.presentation().is_none());
     assert_eq!(runtime.capabilities(), CapabilitySet::new());
     let target = AgentId::new("demo").unwrap();
-    let key = OperationKey::new(
+    let key = OperationKey::<ReferenceResource>::new(
         Principal {
             subject: SubjectId::new("alice").unwrap(),
             tenant: None,
         },
-        ResourceRef::Agent(target.clone()),
+        ResourceRef::Domain(ReferenceResource::Agent(target.clone())),
         InvocationId::generate(),
     );
     let context = |tag| {
-        InvocationContext::new(
+        InvocationContext::<ReferenceResource>::new(
             key.clone(),
             Fingerprint::new([tag; 32]),
             CapabilitySet::new(),
@@ -64,7 +64,7 @@ struct Providers {
     views: AtomicUsize,
 }
 
-impl Presentation for Providers {
+impl Presentation<ReferenceDomain> for Providers {
     fn view<'a>(
         &'a self,
         principal: &'a Principal,

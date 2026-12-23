@@ -1,7 +1,8 @@
 //! The observation may arrive before the request receipt. Never lose it.
 use super::{receive, request, timestamp, Connection, Result};
-use raep_client::{Delivery, MessageAssembler};
-use raep_types::*;
+use raep_client::Delivery;
+use raep_reference::MessageAssembler;
+use raep_reference::*;
 
 async fn question(
     client: &mut Connection,

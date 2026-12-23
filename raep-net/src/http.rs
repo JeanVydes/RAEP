@@ -2,29 +2,33 @@
 //! Control success is 204, not a synthesized RAEP answer.
 use crate::{map_codec, stream::Events, Endpoint, Error, Result};
 use raep_transport::WebSocketCodec;
-use raep_types::{Attachment, ConnectionId, Control, Envelope, Frame, ProtocolError, Response};
+use raep_types::{
+    Attachment, ConnectionId, Control, Domain, Envelope, Frame, ProtocolError, Response,
+};
 use reqwest::{header, Client, Method, RequestBuilder, StatusCode};
+use std::marker::PhantomData;
 use std::{future::Future, pin::Pin};
 
 // The entire opening operation, including a possibly fragmented typed
 // rejection, belongs to this attachment. Never start a second GET after
 // selecting a command while waiting for headers or an error body.
-enum Subscription {
-    Opening(Pin<Box<dyn Future<Output = Result<Events>> + Send>>),
-    Active(Box<Events>),
+enum Subscription<D: Domain> {
+    Opening(Pin<Box<dyn Future<Output = Result<Events<D>>> + Send>>),
+    Active(Box<Events<D>>),
 }
 
-pub(super) struct Http {
+pub(super) struct Http<D: Domain> {
     client: Client,
     endpoint: Endpoint,
     connection: Option<ConnectionId>,
     attachment: Option<Attachment>,
-    pending: Option<Frame>,
-    events: Option<Subscription>,
+    pending: Option<Frame<D>>,
+    events: Option<Subscription<D>>,
     replay_blocked: bool,
+    _domain: PhantomData<fn() -> D>,
 }
 
-impl Http {
+impl<D: Domain> Http<D> {
     pub(super) async fn open(endpoint: &Endpoint) -> Result<Self> {
         let client = Client::builder()
             .http1_only()
@@ -42,6 +46,7 @@ impl Http {
             pending: None,
             events: None,
             replay_blocked: false,
+            _domain: PhantomData,
         };
         let response = http
             .request(Method::GET, "/raep/v2/info")
@@ -63,7 +68,7 @@ impl Http {
         req
     }
 
-    pub(super) async fn post(&mut self, frame: Frame, text: String, limit: usize) -> Result<()> {
+    pub(super) async fn post(&mut self, frame: Frame<D>, text: String, limit: usize) -> Result<()> {
         if self.pending.is_some() {
             return Err(Error::Capacity);
         }
@@ -156,7 +161,7 @@ impl Http {
         self.pending.is_some() && self.events.is_some()
     }
 
-    pub(super) async fn read(&mut self, limit: usize) -> Result<Frame> {
+    pub(super) async fn read(&mut self, limit: usize) -> Result<Frame<D>> {
         if let Some(frame) = self.pending.take() {
             return Ok(frame);
         }
@@ -248,13 +253,13 @@ async fn body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> 
     Ok(bytes)
 }
 
-async fn json_frame(response: reqwest::Response, limit: usize) -> Result<Frame> {
+async fn json_frame<D: Domain>(response: reqwest::Response, limit: usize) -> Result<Frame<D>> {
     let status = response.status();
     if !media(&response, "application/json") {
         return Err(Error::Status(status.as_u16()));
     }
     let bytes = body(response, limit).await?;
-    match WebSocketCodec::new(limit).decode_text(&bytes) {
+    match WebSocketCodec::new(limit).decode_text::<D>(&bytes) {
         Ok(frame) if status == StatusCode::OK => Ok(frame),
         Ok(
             frame @ Frame::Response(Envelope {

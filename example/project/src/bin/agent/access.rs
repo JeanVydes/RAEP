@@ -2,7 +2,9 @@
 //! authenticator and resource policy at this same boundary.
 use raep_http::auth::AuthError;
 use raep_ports::{Authentication, Authenticator, Authorization, Authorizer, BoxFuture, ScopeCheck};
-use raep_types::{AgentId, OperationContractId, Principal, ResourceRef, Scope, StandardScope};
+use raep_reference::{
+    AgentId, OperationContractId, Principal, ReferenceResource, ResourceRef, Scope, StandardScope,
+};
 use std::convert::Infallible;
 
 #[derive(Clone)]
@@ -37,12 +39,12 @@ impl Authenticator for LocalAccess {
     }
 }
 
-impl Authorizer for LocalAccess {
+impl Authorizer<ReferenceResource> for LocalAccess {
     type Error = Infallible;
     fn authorize<'a>(
         &'a self,
         principal: &'a Principal,
-        check: &'a ScopeCheck,
+        check: &'a ScopeCheck<ReferenceResource>,
     ) -> BoxFuture<'a, Result<Authorization, Self::Error>> {
         // There is only one owner. Session access and resource membership
         // are checked again against the actual editor state on the host.
@@ -51,9 +53,11 @@ impl Authorizer for LocalAccess {
                 (Scope::Standard(StandardScope::Discover), ResourceRef::Server, op) => {
                     op.as_ref().is_none_or(|id| self.contracts.contains(id))
                 }
-                (Scope::Standard(StandardScope::Control), ResourceRef::Agent(id), None) => {
-                    id == &self.agent
-                }
+                (
+                    Scope::Standard(StandardScope::Control),
+                    ResourceRef::Domain(ReferenceResource::Agent(id)),
+                    None,
+                ) => id == &self.agent,
                 (
                     Scope::Standard(
                         StandardScope::Observe | StandardScope::Interact | StandardScope::Control,

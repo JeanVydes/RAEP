@@ -6,25 +6,23 @@ use crate::{
 };
 use raep_core::{DeliveryError, ReplayWindow};
 use raep_types::{
-    AttachAccess, AttachmentId, Envelope, ErrorCode, Event, EventPosition, FrameId, Principal,
-    ProtocolError, ReplayGap, Sequence, SessionId, StandardErrorCode as Code, StreamId,
+    AttachAccess, AttachmentId, Domain, Envelope, ErrorCode, Event, EventPosition, FrameId,
+    Principal, ProtocolError, ReplayGap, Sequence, SessionId, StandardErrorCode as Code, StreamId,
     StreamPosition,
 };
 mod publication;
 
-#[derive(Debug, Clone)]
-struct Retained {
-    event: Envelope<Event>,
+struct Retained<D: Domain> {
+    event: Envelope<Event<D>>,
     bytes: usize,
 }
 
 /// Session-owned retention and publication. Access under the session's
 /// ordered publication permit, including durable append before publish.
-#[derive(Debug)]
-pub struct SessionDelivery {
+pub struct SessionDelivery<D: Domain> {
     session: SessionId,
     stream: StreamId,
-    replay: ReplayWindow<Retained>,
+    replay: ReplayWindow<Retained<D>>,
     max_bytes: usize,
     frame_bytes: usize,
 }
@@ -52,7 +50,7 @@ fn authority(error: AttachmentError) -> ProtocolError {
     }
 }
 
-impl SessionDelivery {
+impl<D: Domain> SessionDelivery<D> {
     /// Creates a fresh stream or starts restoring a fenced durable snapshot.
     pub fn new(
         session: SessionId,
@@ -70,7 +68,7 @@ impl SessionDelivery {
             limits.consumers.get(),
             high_water,
         )?
-        .with_retention_bytes(max_bytes, |item: &Retained| item.bytes)?;
+        .with_retention_bytes(max_bytes, |item: &Retained<D>| item.bytes)?;
         Ok(Self {
             session,
             stream,
@@ -174,7 +172,7 @@ impl SessionDelivery {
         id: &AttachmentId,
         generation: u64,
         max_items: usize,
-    ) -> Result<Vec<Envelope<Event>>, ProtocolError> {
+    ) -> Result<Vec<Envelope<Event<D>>>, ProtocolError> {
         let seen = bindings.emitted(id, generation).map_err(authority)?;
         let batch = self
             .replay
@@ -237,5 +235,14 @@ impl SessionDelivery {
     /// Unregister only after detaching the matching generation.
     pub fn unregister_consumer(&mut self, id: &AttachmentId) {
         self.replay.unregister_consumer(id.as_str());
+    }
+}
+
+impl<D: Domain> Clone for Retained<D> {
+    fn clone(&self) -> Self {
+        Self {
+            event: self.event.clone(),
+            bytes: self.bytes,
+        }
     }
 }

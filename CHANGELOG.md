@@ -20,6 +20,13 @@ peers is **2.0**, not the Cargo version. See the [release procedure](docs/releas
 
 ### Added
 
+- Generic domain architecture: protocol wire types are parameterized over
+  `Domain`; presentation, messages, tools, reasoning, usage, activities,
+  interactions, resources and session targets are domain-defined. The
+  reference assistant vocabulary lives in the new `raep-reference` crate.
+- Mandatory typed presentation validation (`PresentationVocabulary`) and
+  two-domain conformance evidence over the same protocol mechanisms.
+
 - A portable client plus optional native WebSocket and HTTP/SSE carriers.
   Applications can answer an interaction or cancel work during a pending
   read on a carrier that supports safe read cancellation.

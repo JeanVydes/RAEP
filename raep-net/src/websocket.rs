@@ -2,7 +2,7 @@
 use super::{map_codec, Endpoint, Error, Result};
 use futures_util::{SinkExt, StreamExt};
 use raep_transport::WebSocketCodec;
-use raep_types::Frame;
+use raep_types::{Domain, Frame};
 use reqwest::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
@@ -71,7 +71,7 @@ impl Socket {
             .map_err(failure)
     }
 
-    pub(super) async fn read(&mut self, limit: usize) -> Result<Option<Frame>> {
+    pub(super) async fn read<D: Domain>(&mut self, limit: usize) -> Result<Option<Frame<D>>> {
         loop {
             // Tungstenite owns fragmented messages and auto-replies. Record
             // the required flush before yielding; resume it before next().
@@ -95,7 +95,7 @@ impl Socket {
             match item.map_err(failure)? {
                 Message::Text(text) => {
                     return WebSocketCodec::new(limit)
-                        .decode_text(text.as_bytes())
+                        .decode_text::<D>(text.as_bytes())
                         .map(Some)
                         .map_err(map_codec)
                 }

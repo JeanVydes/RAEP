@@ -10,7 +10,7 @@ The walkthrough is an independent RAEP client and host, not a reusable harness.
 | --- | --- |
 | Native WebSocket and HTTP/SSE handshakes, framing and request transport | Use the provided network carrier. Let RAEP check the protocol and carrier through one client. Endpoint selection and credentials still belong to the application. |
 | A second frame model, response correlator or stream decoder | Use `raep_types` envelopes and `raep_client::Client`. Responses and observations are independent: either can arrive before the other. |
-| Application reassembly of text and structured message fragments | Use `raep_client::MessageAssembler` and retain completed messages in the application's model. Do not treat an execution receipt or ACK as a completed message. |
+| Application reassembly of text and structured message fragments | Use `raep_reference::MessageAssembler` and retain completed messages in the application's model. Do not treat an execution receipt or ACK as a completed message. |
 | Independent sequence, ACK and replay trackers | Confirm each processed event after applying it, then send the confirmed cursor with `acknowledge_confirmed`. Save any persisted position only after successful application processing, not when the carrier first reads it. |
 | A parallel session and attachment protocol | Bind through `Request::Attach`, create or select a session through its typed target, then use `Request::Submit`, `Request::Cancel`, and the typed interaction and resource contracts. Keep host-specific IDs distinct from RAEP IDs. |
 

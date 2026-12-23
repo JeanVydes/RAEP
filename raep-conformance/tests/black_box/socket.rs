@@ -178,12 +178,12 @@ impl Gate {
             .forget();
     }
 }
-impl Authorizer for Gate {
+impl Authorizer<ReferenceResource> for Gate {
     type Error = std::convert::Infallible;
     fn authorize<'a>(
         &'a self,
         p: &'a Principal,
-        check: &'a ScopeCheck,
+        check: &'a ScopeCheck<ReferenceResource>,
     ) -> BoxFuture<'a, Result<Authorization, Self::Error>> {
         Box::pin(async move {
             if check.scope == Scope::Standard(self.scope.clone())

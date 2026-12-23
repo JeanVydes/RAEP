@@ -9,7 +9,7 @@ mod websocket;
 pub use endpoint::{Endpoint, Limits};
 use raep_client::Carrier;
 use raep_transport::WebSocketCodec;
-use raep_types::{Control, Envelope, Frame, ProtocolError};
+use raep_types::{Control, Domain, Envelope, Frame, ProtocolError};
 use std::{fmt, time::Duration};
 
 /// Transport failure with no URL, credential, payload or underlying I/O text.
@@ -51,25 +51,25 @@ impl fmt::Debug for NetworkError {
 type Error = NetworkError;
 type Result<T> = std::result::Result<T, Error>;
 
-enum Binding {
+enum Binding<D: Domain> {
     Socket(Box<websocket::Socket>),
-    Http(Box<http::Http>),
+    Http(Box<http::Http<D>>),
 }
 
 /// One bounded reader and writer. Dropping a pending read preserves the
 /// parser, in-flight subscription and deadline until a frame completes.
 /// Cancelling a write or reaching an I/O deadline invalidates the carrier:
 /// an effect may already have reached the peer. Never retry it implicitly.
-pub struct NetworkCarrier {
-    binding: Option<Binding>,
+pub struct NetworkCarrier<D: Domain> {
+    binding: Option<Binding<D>>,
     usable: bool,
     frame_bytes: usize,
     deadline: Duration,
     read_until: Option<tokio::time::Instant>,
 }
 
-impl NetworkCarrier {
-    fn new(binding: Binding, limits: Limits) -> Self {
+impl<D: Domain> NetworkCarrier<D> {
+    fn new(binding: Binding<D>, limits: Limits) -> Self {
         Self {
             binding: Some(binding),
             usable: true,
@@ -78,7 +78,7 @@ impl NetworkCarrier {
             read_until: None,
         }
     }
-    fn begin(&mut self) -> Result<&mut Binding> {
+    fn begin(&mut self) -> Result<&mut Binding<D>> {
         if !std::mem::take(&mut self.usable) {
             return Err(Error::Closed);
         }
@@ -94,12 +94,12 @@ impl NetworkCarrier {
     }
 }
 
-impl raep_client::CancelSafeRead for NetworkCarrier {}
+impl<D: Domain> raep_client::CancelSafeRead<D> for NetworkCarrier<D> {}
 
-impl Carrier for NetworkCarrier {
+impl<D: Domain> Carrier<D> for NetworkCarrier<D> {
     type Error = NetworkError;
 
-    async fn send(&mut self, frame: Frame) -> Result<()> {
+    async fn send(&mut self, frame: Frame<D>) -> Result<()> {
         let deadline = self.deadline;
         let limit = self.frame_bytes;
         let binding = self.begin()?;
@@ -118,7 +118,7 @@ impl Carrier for NetworkCarrier {
         Ok(())
     }
 
-    async fn recv(&mut self) -> Result<Option<Frame>> {
+    async fn recv(&mut self) -> Result<Option<Frame<D>>> {
         if !self.usable {
             return Err(Error::Closed);
         }
@@ -136,7 +136,7 @@ impl Carrier for NetworkCarrier {
         let interleaved = matches!(binding, Binding::Http(http) if http.interleaved_reply());
         let result = tokio::time::timeout_at(until, async {
             match binding {
-                Binding::Socket(socket) => socket.read(limit).await,
+                Binding::Socket(socket) => socket.read::<D>(limit).await,
                 Binding::Http(http) => http.read(limit).await.map(Some),
             }
         })

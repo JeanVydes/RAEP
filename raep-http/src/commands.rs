@@ -9,7 +9,8 @@ use axum::{
 };
 use raep_ports::{Authenticator, Authorizer};
 use raep_types::{
-    Control, Envelope, Frame, FrameId, ProtocolError, Response as Reply, StandardErrorCode as Code,
+    Control, Domain, Envelope, Frame, FrameId, ProtocolError, Response as Reply,
+    StandardErrorCode as Code,
 };
 
 const FIRST_USE_MILLIS: i64 = 30_000;
@@ -18,8 +19,8 @@ pub(crate) fn error(e: ProtocolError) -> Response {
     (status(&e), Json(e)).into_response()
 }
 
-pub(crate) async fn info<A, U: Authenticator>(
-    State(state): State<Shared<A, U>>,
+pub(crate) async fn info<D: Domain, A, U: Authenticator>(
+    State(state): State<Shared<D, A, U>>,
     headers: HeaderMap,
 ) -> Response {
     match state.authenticate(&headers).await {
@@ -28,8 +29,8 @@ pub(crate) async fn info<A, U: Authenticator>(
     }
 }
 
-pub(crate) async fn commands<A: Authorizer + Sync, U: Authenticator>(
-    State(state): State<Shared<A, U>>,
+pub(crate) async fn commands<D: Domain, A: Authorizer<D::Resource> + Sync, U: Authenticator>(
+    State(state): State<Shared<D, A, U>>,
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
@@ -37,7 +38,7 @@ pub(crate) async fn commands<A: Authorizer + Sync, U: Authenticator>(
         Ok(a) => a,
         Err(e) => return error(e),
     };
-    let Ok(frame) = state.codec.decode_text(&bytes) else {
+    let Ok(frame) = state.codec.decode_text::<D>(&bytes) else {
         return error(failure(Code::MalformedRequest, "invalid frame"));
     };
     let id = frame.id().clone();
@@ -109,7 +110,7 @@ pub(crate) async fn commands<A: Authorizer + Sync, U: Authenticator>(
     encode(&state, response)
 }
 
-fn encode<A, U>(state: &Shared<A, U>, response: Frame) -> Response {
+fn encode<D: Domain, A, U>(state: &Shared<D, A, U>, response: Frame<D>) -> Response {
     let code = match &response {
         Frame::Response(answer) => match &answer.message {
             Reply::Rejected(e) => status(e),
@@ -136,8 +137,8 @@ fn encode<A, U>(state: &Shared<A, U>, response: Frame) -> Response {
 }
 
 /// Equivalent to closing the WS carrier. Does not close host sessions.
-pub(crate) async fn release<A, U: Authenticator>(
-    State(state): State<Shared<A, U>>,
+pub(crate) async fn release<D: Domain, A, U: Authenticator>(
+    State(state): State<Shared<D, A, U>>,
     headers: HeaderMap,
 ) -> Response {
     let identity = match state.authenticate(&headers).await {

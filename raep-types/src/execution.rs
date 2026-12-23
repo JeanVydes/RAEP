@@ -8,7 +8,7 @@
 //! work is happening; several can coexist, and none of them is a terminal
 //! authority.
 
-use crate::{ErrorCode, ExecutionId, ExtensionName};
+use crate::{ErrorCode, ExecutionId};
 use serde::{Deserialize, Serialize};
 
 // Serde's internally tagged unit visitor discards all remaining fields.
@@ -100,62 +100,47 @@ impl ExecutionLifecycle {
     }
 }
 
-/// One kind of observable work.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ActivityKind {
-    /// Generating content.
-    Generating,
-    /// Exposed reasoning.
-    Reasoning,
-    /// Executing a tool.
-    ToolExecution,
-    /// Waiting on a consumer response.
-    AwaitingInteraction,
-    /// Host-specific named activity.
-    Extension(ExtensionName),
-}
-
-/// One activity occurrence.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct Activity {
-    /// What is happening.
-    pub kind: ActivityKind,
-    /// Correlating detail, for example a tool call id.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-}
-
 /// The current set of activities for one execution.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct ActivitySet {
+///
+/// `A` is the domain-defined activity vocabulary. Equality is used only to
+/// avoid duplicate activities and to finish an exact activity; no protocol
+/// interpretation of its value is ever performed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ActivitySet<A> {
     /// Activities in progress. Order is significant only for presentation.
-    pub active: Vec<Activity>,
+    pub active: Vec<A>,
 }
 
-impl ActivitySet {
+impl<A> Default for ActivitySet<A> {
+    fn default() -> Self {
+        Self { active: Vec::new() }
+    }
+}
+
+impl<A: PartialEq> ActivitySet<A> {
     /// Starts an activity. A repeated identical activity is not duplicated.
-    pub fn start(&mut self, activity: Activity) {
+    pub fn start(&mut self, activity: A) {
         if !self.active.contains(&activity) {
             self.active.push(activity);
         }
     }
 
     /// Ends an activity.
-    pub fn finish(&mut self, activity: &Activity) {
+    pub fn finish(&mut self, activity: &A) {
         self.active.retain(|current| current != activity);
     }
 
-    /// Returns whether any activity matches a kind.
-    pub fn contains(&self, kind: &ActivityKind) -> bool {
-        self.active.iter().any(|activity| &activity.kind == kind)
+    /// Returns whether the set currently contains this exact activity.
+    pub fn contains(&self, activity: &A) -> bool {
+        self.active.contains(activity)
     }
 }
 
 /// One observation emitted by a runtime for an execution.
 ///
 /// Lifecycle and activity remain separate dimensions. Unknown runtime states
-/// are preserved as opaque values and never settle the execution.
+/// are preserved as opaque values and never settle the execution. `A` is the
+/// domain-defined activity vocabulary.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(
     deny_unknown_fields,
@@ -163,7 +148,7 @@ impl ActivitySet {
     content = "value",
     rename_all = "snake_case"
 )]
-pub enum ExecutionObservation {
+pub enum ExecutionObservation<A> {
     /// The authoritative lifecycle changed.
     Lifecycle(ExecutionLifecycle),
     /// A lifecycle state the protocol does not classify.
@@ -172,9 +157,9 @@ pub enum ExecutionObservation {
         state: String,
     },
     /// The set of activities in progress changed.
-    Activities(ActivitySet),
+    Activities(ActivitySet<A>),
 }
-impl ExecutionObservation {
+impl<A> ExecutionObservation<A> {
     /// Only an authoritative lifecycle settlement is terminal.
     pub fn is_terminal(&self) -> bool {
         matches!(self, Self::Lifecycle(ExecutionLifecycle::Settled { .. }))
@@ -182,9 +167,9 @@ impl ExecutionObservation {
 }
 /// One runtime observation of the identified execution.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct ExecutionObservationPayload {
+pub struct ExecutionObservationPayload<A> {
     /// Execution identity.
     pub execution_id: ExecutionId,
     /// Lifecycle or activities.
-    pub observation: ExecutionObservation,
+    pub observation: ExecutionObservation<A>,
 }

@@ -13,17 +13,17 @@ use raep_types::{OperationContractId, Principal, ResourceRef, Scope};
 /// A decision is bound to a resource and, for extension calls, an exact contract.
 /// Neither a capability nor a descriptor is proof of permission.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ScopeCheck {
+pub struct ScopeCheck<R> {
     /// Required scope for this action.
     pub scope: Scope,
     /// Actual resource, never inferred from an untrusted display name.
-    pub resource: ResourceRef,
+    pub resource: ResourceRef<R>,
     /// Only extension operations carry a contract.
     pub operation: Option<OperationContractId>,
 }
 
-/// Authorization port for sessions, tools and management operations.
-pub trait Authorizer {
+/// Authorization port for sessions, resources and management operations.
+pub trait Authorizer<R> {
     /// Adapter-specific failure.
     type Error: AdapterError;
 
@@ -31,6 +31,6 @@ pub trait Authorizer {
     fn authorize<'a>(
         &'a self,
         principal: &'a Principal,
-        scope: &'a ScopeCheck,
+        scope: &'a ScopeCheck<R>,
     ) -> BoxFuture<'a, Result<Authorization, Self::Error>>;
 }

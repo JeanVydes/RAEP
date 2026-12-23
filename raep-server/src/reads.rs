@@ -1,17 +1,17 @@
 //! Authorized discovery and presentation for both immediate and streamed reads.
 use raep_ports::{Authorizer, ScopeCheck};
 use raep_types::{
-    AttachMode, AttachmentId, DiscoveryResult, PresentationLimits, ResourceRef, ResourceRequest,
-    Response, ValidatedView, View,
+    AttachMode, AttachmentId, DiscoveryResult, Domain, PresentationLimits, ResourceRef,
+    ResourceRequest, Response, ValidatedView, View,
 };
 
 use crate::{connection::ConnectionContext, server::ProtocolServer, ServerError};
-impl ProtocolServer {
-    pub(crate) async fn discover<A: Authorizer + Sync>(
+impl<D: Domain> ProtocolServer<D> {
+    pub(crate) async fn discover<A: Authorizer<D::Resource> + Sync>(
         &self,
         authorizer: &A,
         connection: &ConnectionContext,
-    ) -> Result<Response, ServerError> {
+    ) -> Result<Response<D>, ServerError> {
         let agents = self
             .runtime
             .agents()
@@ -54,8 +54,8 @@ impl ProtocolServer {
     pub(crate) async fn resolve(
         &self,
         connection: &ConnectionContext,
-        request: ResourceRequest,
-    ) -> Result<Response, ServerError> {
+        request: ResourceRequest<D>,
+    ) -> Result<Response<D>, ServerError> {
         let resolved = self
             .runtime
             .resources()
@@ -68,12 +68,12 @@ impl ProtocolServer {
         Ok(Response::Resource(resolved))
     }
 
-    pub(crate) async fn present<A: Authorizer + Sync>(
+    pub(crate) async fn present<A: Authorizer<D::Resource> + Sync>(
         &self,
         authorizer: &A,
         connection: &ConnectionContext,
-        request: ResourceRequest,
-    ) -> Result<Response, ServerError> {
+        request: ResourceRequest<D>,
+    ) -> Result<Response<D>, ServerError> {
         let target = request.resource;
         let raw = self
             .runtime
@@ -95,14 +95,14 @@ impl ProtocolServer {
         Ok(Response::Presentation(view.into_view()))
     }
 
-    pub(crate) async fn authorized_view<A: Authorizer + Sync>(
+    pub(crate) async fn authorized_view<A: Authorizer<D::Resource> + Sync>(
         &self,
         authorizer: &A,
         connection: &ConnectionContext,
-        raw: View,
+        raw: View<D>,
         allow_actions: bool,
-    ) -> Result<ValidatedView, ServerError> {
-        let view = ValidatedView::new(raw, &PresentationLimits::default())
+    ) -> Result<ValidatedView<D>, ServerError> {
+        let view = ValidatedView::<D>::new(raw, &PresentationLimits::default())
             .map_err(|_| ServerError::InvalidDurableBinding)?;
         let target = &view.as_view().resource;
         self.runtime
@@ -116,7 +116,7 @@ impl ProtocolServer {
             let descriptor = self
                 .runtime
                 .operations()
-                .get(contract)
+                .get(&contract)
                 .ok_or(ServerError::ResourceUnavailable)?;
             self.authorize(
                 authorizer,
@@ -124,7 +124,7 @@ impl ProtocolServer {
                 &ScopeCheck {
                     scope: descriptor.scope.clone(),
                     resource: target.clone(),
-                    operation: Some(contract.clone()),
+                    operation: Some(contract),
                 },
             )
             .await?;

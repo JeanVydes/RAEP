@@ -15,8 +15,8 @@ impl raep_ports::Authenticator for Authenticator {
                 return Err(raep_http::auth::AuthError::Invalid);
             }
             Ok(raep_ports::Authentication {
-                principal: raep_types::Principal {
-                    subject: raep_types::SubjectId::new(TOKEN)
+                principal: raep_reference::Principal {
+                    subject: raep_reference::SubjectId::new(TOKEN)
                         .map_err(|_| raep_http::auth::AuthError::Invalid)?,
                     tenant: None,
                 },
@@ -34,15 +34,16 @@ impl raep_ports::Authenticator for Authenticator {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub struct AllowAlice;
 
-impl raep_ports::Authorizer for AllowAlice {
+impl raep_ports::Authorizer<raep_reference::ReferenceResource> for AllowAlice {
     type Error = std::convert::Infallible;
 
     fn authorize<'a>(
         &'a self,
-        principal: &'a raep_types::Principal,
-        _scope: &'a raep_ports::ScopeCheck,
+        principal: &'a raep_reference::Principal,
+        _scope: &'a raep_ports::ScopeCheck<raep_reference::ReferenceResource>,
     ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authorization, Self::Error>> {
         Box::pin(async move {
             Ok(

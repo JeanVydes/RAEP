@@ -3,21 +3,21 @@
 //! assuming that invoking a contract confers continuing access to its output.
 use raep_conformance::reference_runtime::{operations, ReferenceRuntime};
 use raep_ports::{Authentication, Authorization, Authorizer, BoxFuture, ScopeCheck};
+use raep_reference::*;
 use raep_server::{ConnectionContext, ProtocolServer, ServerConfig};
-use raep_types::*;
 use serde_json::json;
 
 struct Access {
     denied: Option<(ExecutionId, OperationContractId)>,
 }
 
-impl Authorizer for Access {
+impl Authorizer<ReferenceResource> for Access {
     type Error = std::convert::Infallible;
 
     fn authorize<'a>(
         &'a self,
         _: &'a Principal,
-        check: &'a ScopeCheck,
+        check: &'a ScopeCheck<ReferenceResource>,
     ) -> BoxFuture<'a, Result<Authorization, Self::Error>> {
         Box::pin(async move {
             let denied = self.denied.as_ref().is_some_and(|(execution, contract)| {
@@ -38,13 +38,17 @@ impl Authorizer for Access {
 
 const ALLOW: Access = Access { denied: None };
 
-async fn call(server: &ProtocolServer, peer: &ConnectionContext, request: Request) -> Response {
+async fn call(
+    server: &ProtocolServer<ReferenceDomain>,
+    peer: &ConnectionContext,
+    request: Request,
+) -> Response {
     let frame = Envelope::new(FrameId::generate(), 1, (), request);
     server.dispatch(peer, frame, &ALLOW, 1).await.message
 }
 
 async fn start(
-    server: &ProtocolServer,
+    server: &ProtocolServer<ReferenceDomain>,
     peer: &ConnectionContext,
     contract: &OperationContractId,
 ) -> (AttachmentId, ExecutionId) {
@@ -73,7 +77,7 @@ async fn start(
 }
 
 async fn read_one(
-    server: &ProtocolServer,
+    server: &ProtocolServer<ReferenceDomain>,
     peer: &ConnectionContext,
     id: &AttachmentId,
     access: &Access,
@@ -99,9 +103,11 @@ async fn exact_result_grant_is_checked_on_every_read_without_mutating_retention(
         .unwrap()
         .id
         .clone();
-    let server =
-        ProtocolServer::with_runtime(ServerConfig::default(), host.bind_operations(registry))
-            .unwrap();
+    let server = ProtocolServer::<ReferenceDomain>::with_runtime(
+        ServerConfig::default(),
+        host.bind_operations(registry),
+    )
+    .unwrap();
     let auth = Authentication {
         principal: Principal {
             subject: SubjectId::new("alice").unwrap(),

@@ -1,6 +1,6 @@
 # ADR-0015 - Semantic presentation
 
-**Status:** accepted
+**Status:** superseded by [ADR-0030](0030-generic-domain-and-presentation.md)
 
 ## Context
 

@@ -25,10 +25,10 @@ struct Calls {
     answers: AtomicUsize,
     response: std::sync::OnceLock<ControllerLease>,
 }
-impl ExecutionControl for Calls {
+impl ExecutionControl<ReferenceDomain> for Calls {
     fn submit<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
         message: Message,
     ) -> RuntimeFuture<'a, ExecutionId> {
@@ -37,14 +37,14 @@ impl ExecutionControl for Calls {
     }
     fn cancel<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         execution: &'a ExecutionId,
     ) -> RuntimeFuture<'a, ()> {
         self.cancels.fetch_add(1, Ordering::SeqCst);
         self.host.cancel(ctx, execution)
     }
 }
-type Connection = Client<NetworkCarrier>;
+type Connection = Client<ReferenceDomain, NetworkCarrier<ReferenceDomain>>;
 
 async fn during_silence(client: &mut Connection, command: Request) -> FrameId {
     let cursor = client.cursor().unwrap();
@@ -89,7 +89,7 @@ async fn trace(
     let mut reply = None;
     let mut events = Vec::new();
     while reply.is_none() || events.len() < expected {
-        let item: Processed = client.receive_selectable().await.unwrap().unwrap();
+        let item: Processed<ReferenceDomain> = client.receive_selectable().await.unwrap().unwrap();
         match &item.frame {
             Frame::Response(r) => {
                 assert_eq!(r.header.metadata.request, request);
@@ -236,16 +236,16 @@ async fn interactive(ws: bool) {
         host.clone(),
         calls.clone(),
         host.clone(),
-        OperationRegistry::new(8, 16384, 65536),
+        OperationRegistry::<ReferenceDomain>::new(8, 16384, 65536),
     );
     let server = ProtocolServer::with_runtime(ServerConfig::default(), binding).unwrap();
     let app = raep_http::router(raep_http::shared_state(server, AllowAll, Token, 4).unwrap());
     let (origin, _tasks) = serve(app).await;
     let ep = Endpoint::new(&origin, "alice").unwrap();
     let mut client = connect(if ws {
-        ep.websocket().await.unwrap()
+        ep.websocket::<ReferenceDomain>().await.unwrap()
     } else {
-        ep.http_sse().await.unwrap()
+        ep.http_sse::<ReferenceDomain>().await.unwrap()
     })
     .await;
     let connection = client.handshake().welcome.connection.clone();

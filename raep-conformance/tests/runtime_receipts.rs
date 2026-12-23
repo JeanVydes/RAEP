@@ -6,8 +6,8 @@ use raep_memory::MemoryAuthorizer;
 use raep_ports::{
     InvocationContext, OperationHandler, OperationSpec, RuntimeError, RuntimeFuture, ScopeCheck,
 };
+use raep_reference::*;
 use raep_server::operations::OperationRegistry;
-use raep_types::*;
 use serde_json::{json, Value};
 use std::{
     sync::{
@@ -26,7 +26,7 @@ use peer::{now, Peer};
 // A deliberately non-idempotent host. One request rejects with no effect;
 // a second returns a contradictory output after the effect. Neither duplicates.
 struct Probe(Arc<AtomicUsize>);
-impl OperationSpec for Probe {
+impl OperationSpec<ReferenceDomain> for Probe {
     type Input = Value;
     type Output = Value;
     fn descriptor(&self) -> OperationDescriptor {
@@ -49,10 +49,10 @@ impl OperationSpec for Probe {
         }
     }
 }
-impl OperationHandler for Probe {
+impl OperationHandler<ReferenceDomain> for Probe {
     fn invoke<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a ResourceRef,
         input: Value,
     ) -> RuntimeFuture<'a, InvocationOutcome<Value>> {
@@ -79,7 +79,7 @@ async fn authorization_precedes_effects_and_failed_or_indeterminate_receipts_nev
     let count = Arc::new(AtomicUsize::new(0));
     let probe = Probe(count.clone());
     let contract = probe.descriptor();
-    let mut registry = OperationRegistry::new(1, 4096, 1024);
+    let mut registry = OperationRegistry::<ReferenceDomain>::new(1, 4096, 1024);
     registry.register_dynamic(probe).unwrap();
     let (mut peer, binding) = Peer::attach(
         ReferenceRuntime::new().bind_operations(registry),
@@ -104,7 +104,7 @@ async fn authorization_precedes_effects_and_failed_or_indeterminate_receipts_nev
     assert_eq!(count.load(Ordering::SeqCst), 0);
     peer.grants.grant(
         peer.connection.principal().clone(),
-        ScopeCheck {
+        ScopeCheck::<ReferenceResource> {
             scope: contract.scope,
             resource: address.clone(),
             operation: Some(contract.id.clone()),
@@ -127,7 +127,7 @@ async fn authorization_precedes_effects_and_failed_or_indeterminate_receipts_nev
         );
     }
     assert_eq!(count.load(Ordering::SeqCst), 2);
-    peer.grants = MemoryAuthorizer::default();
+    peer.grants = MemoryAuthorizer::<ReferenceResource>::default();
     rejected(peer.send(denied).await, StandardErrorCode::Forbidden);
     assert_eq!(count.load(Ordering::SeqCst), 2);
 }
@@ -170,7 +170,7 @@ async fn waiting() -> (Peer, Attachment, ExecutionId, InteractionId) {
     let host = ReferenceRuntime::interactive();
     host.advance_to(now());
     let (mut peer, binding) = Peer::attach(
-        host.bind_operations(OperationRegistry::new(1, 4096, 1024)),
+        host.bind_operations(OperationRegistry::<ReferenceDomain>::new(1, 4096, 1024)),
         CapabilitySet::new(),
     )
     .await;

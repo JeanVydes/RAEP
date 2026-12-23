@@ -1,5 +1,6 @@
 //! Commit the exact Close receipt before the ordinary wire response.
 use super::*;
+use raep_reference::*;
 #[path = "../support/ws.rs"]
 #[allow(dead_code)]
 mod ws;
@@ -35,8 +36,10 @@ fn close_receipt_is_durable_before_reply() {
 }
 
 pub(super) fn verify_receipt(root: &Path) {
-    let (key, fingerprint): (raep_core::OperationKey, raep_core::Fingerprint) =
-        serde_json::from_reader(fs::File::open(root.join("close-effect")).unwrap()).unwrap();
+    let (key, fingerprint): (
+        raep_core::OperationKey<ReferenceResource>,
+        raep_core::Fingerprint,
+    ) = serde_json::from_reader(fs::File::open(root.join("close-effect")).unwrap()).unwrap();
     let stored: serde_json::Value =
         serde_json::from_reader(fs::File::open(root.join("journal.json")).unwrap()).unwrap();
     let operations = stored["sessions"][session().as_str()]["operations"]
@@ -58,7 +61,7 @@ pub(super) fn verify_receipt(root: &Path) {
 
 pub(super) async fn precommit_expired(
     host: &Host,
-    ctx: &raep_ports::InvocationContext,
+    ctx: &raep_ports::InvocationContext<ReferenceResource>,
     session: &SessionId,
 ) {
     use raep_ports::{CloseSettlement, DurableSessionJournal};
@@ -129,8 +132,10 @@ pub(super) async fn expire_before_attach(host: &Host, addr: std::net::SocketAddr
 }
 
 pub(super) fn verify_retired(root: &Path) {
-    let (key, _): (raep_core::OperationKey, raep_core::Fingerprint) =
-        serde_json::from_reader(fs::File::open(root.join("close-effect")).unwrap()).unwrap();
+    let (key, _): (
+        raep_core::OperationKey<ReferenceResource>,
+        raep_core::Fingerprint,
+    ) = serde_json::from_reader(fs::File::open(root.join("close-effect")).unwrap()).unwrap();
     let stored: serde_json::Value =
         serde_json::from_reader(fs::File::open(root.join("journal.json")).unwrap()).unwrap();
     let key = serde_json::to_value(key).unwrap();
@@ -154,7 +159,7 @@ fn authoritative_close_expiry_denies_an_attach_that_saw_the_open_host() {
 use raep_ports::{InvocationContext, RuntimeError};
 pub(super) async fn host_close(
     host: &Host,
-    ctx: &InvocationContext,
+    ctx: &InvocationContext<ReferenceResource>,
     id: &SessionId,
 ) -> Result<(), RuntimeError> {
     if !matches!(host.stage, Stage::CloseCommitted | Stage::CloseExpired) || id != &session() {

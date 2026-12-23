@@ -1,4 +1,4 @@
-use raep_types::*;
+use raep_reference::*;
 use serde_json::json;
 fn descriptor() -> OperationDescriptor {
     OperationDescriptor {

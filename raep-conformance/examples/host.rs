@@ -5,17 +5,11 @@ use raep_ports::{
     Authentication, Authorization, Authorizer, BoxFuture, InvocationContext, OperationHandler,
     OperationSpec, RuntimeFuture, ScopeCheck,
 };
+use raep_reference::*;
 use raep_server::{
     operations::{OperationError, OperationRegistry},
     runtime::RuntimeBinding,
     ProtocolServer, ServerConfig,
-};
-use raep_types::{
-    AgentId, AttachAccess, AttachRequest, CapabilitySet, ClientId, ContractVersion,
-    DiscoverRequest, Envelope, ExtensionName, FrameId, Idempotency, InvocationId, InvocationMode,
-    InvocationOutcome, InvokeRequest, Negotiate, OperationContractId, OperationDescriptor,
-    Principal, Request, ResourceKind, ResourceRef, Response, Scope, SessionId, SessionTarget,
-    SideEffect, StandardScope, SubjectId,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -42,17 +36,17 @@ fn descriptor(name: &str, title: &str) -> Result<OperationDescriptor, OperationE
 
 /// Rust input and output types, not operator-supplied schema strings, define the wire contract.
 struct Trim(OperationDescriptor);
-impl OperationSpec for Trim {
+impl OperationSpec<ReferenceDomain> for Trim {
     type Input = String;
     type Output = String;
     fn descriptor(&self) -> OperationDescriptor {
         self.0.clone()
     }
 }
-impl OperationHandler for Trim {
+impl OperationHandler<ReferenceDomain> for Trim {
     fn invoke<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a ResourceRef,
         text: String,
     ) -> RuntimeFuture<'a, InvocationOutcome<String>> {
@@ -62,17 +56,17 @@ impl OperationHandler for Trim {
 
 /// A host-defined identity transform: the extension, not RAEP, defines the acceptable document.
 struct Echo(OperationDescriptor);
-impl OperationSpec for Echo {
+impl OperationSpec<ReferenceDomain> for Echo {
     type Input = Value;
     type Output = Value;
     fn descriptor(&self) -> OperationDescriptor {
         self.0.clone()
     }
 }
-impl OperationHandler for Echo {
+impl OperationHandler<ReferenceDomain> for Echo {
     fn invoke<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a ResourceRef,
         input: Value,
     ) -> RuntimeFuture<'a, InvocationOutcome<Value>> {
@@ -87,13 +81,13 @@ struct LocalPolicy {
     contracts: [OperationContractId; 2],
 }
 
-impl Authorizer for LocalPolicy {
+impl Authorizer<ReferenceResource> for LocalPolicy {
     type Error = std::convert::Infallible;
 
     fn authorize<'a>(
         &'a self,
         principal: &'a Principal,
-        check: &'a ScopeCheck,
+        check: &'a ScopeCheck<ReferenceResource>,
     ) -> BoxFuture<'a, Result<Authorization, Self::Error>> {
         let permitted = principal == &self.owner
             && match (&check.scope, &check.resource, &check.operation) {
@@ -102,9 +96,11 @@ impl Authorizer for LocalPolicy {
                         .as_ref()
                         .is_none_or(|id| self.contracts.contains(id))
                 }
-                (Scope::Standard(StandardScope::Control), ResourceRef::Agent(agent), None) => {
-                    agent == &self.agent
-                }
+                (
+                    Scope::Standard(StandardScope::Control),
+                    ResourceRef::Domain(ReferenceResource::Agent(agent)),
+                    None,
+                ) => agent == &self.agent,
                 (Scope::Extension(name), ResourceRef::Session(id), Some(contract)) => {
                     self.session.as_ref() == Some(id)
                         && name == &contract.name
@@ -126,7 +122,7 @@ impl Authorizer for LocalPolicy {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut registry = OperationRegistry::new(2, 16_384, 65_536);
+    let mut registry = OperationRegistry::<ReferenceDomain>::new(2, 16_384, 65_536);
     let trim = descriptor("example.trim", "Trim whitespace")?;
     let trim_id = trim.id.clone();
     registry.register(Trim(trim))?;
@@ -197,7 +193,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let Response::Discovery(catalog) = answer.message else {
         return Err("discovery failed".into());
     };
-    if !catalog.agents.iter().any(|a| a.id == policy.agent)
+    if !catalog.agents.iter().any(|a| a.agent.id == policy.agent)
         || !policy
             .contracts
             .iter()

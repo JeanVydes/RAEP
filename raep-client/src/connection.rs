@@ -7,13 +7,13 @@ use std::{collections::BTreeMap, future::Future};
 /// traversal, waiting time and buffers, reject incompatible wire versions and
 /// close resources on drop. Assume cancellation invalidates the generation
 /// unless using [Client::receive_selectable] on a [CancelSafeRead] carrier.
-pub trait Carrier {
+pub trait Carrier<D: Domain> {
     /// Transport-specific typed failure.
     type Error: std::error::Error + Send + Sync + 'static;
     /// Hand one complete frame to the peer; no automatic effect replay.
-    fn send(&mut self, frame: Frame) -> impl Future<Output = Result<(), Self::Error>> + Send;
+    fn send(&mut self, frame: Frame<D>) -> impl Future<Output = Result<(), Self::Error>> + Send;
     /// Read one validated frame, returning None at end of stream.
-    fn recv(&mut self) -> impl Future<Output = Result<Option<Frame>, Self::Error>> + Send;
+    fn recv(&mut self) -> impl Future<Output = Result<Option<Frame<D>>, Self::Error>> + Send;
     /// Close the connection. Must be safe to retry after cancellation.
     fn shutdown(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send {
         async { Ok(()) }
@@ -30,7 +30,7 @@ pub trait Carrier {
 ///
 /// This is a behavioral promise, not a Rust memory-safety requirement.
 /// It makes no guarantee about cancelled writes, negotiation or shutdown.
-pub trait CancelSafeRead: Carrier {}
+pub trait CancelSafeRead<D: Domain>: Carrier<D> {}
 
 /// Both offers are checked against the server's effective result.
 #[derive(Clone, Debug)]
@@ -55,7 +55,7 @@ pub enum ConnectError<E: std::error::Error> {
     Client(#[from] ClientError),
 }
 
-pub(crate) async fn negotiate<C: Carrier>(
+pub(crate) async fn negotiate<D: Domain, C: Carrier<D>>(
     carrier: &mut C,
     offer: &Negotiate,
 ) -> Result<Handshake, ConnectError<C::Error>> {
@@ -112,13 +112,13 @@ pub(crate) enum State {
 
 /// One negotiated logical stream over an owned carrier. The client never
 /// resubmits ambiguous effects automatically.
-pub struct Client<C> {
+pub struct Client<D: Domain, C: Carrier<D>> {
     pub(crate) carrier: Option<C>,
     pub(crate) handshake: Handshake,
     pub(crate) offer: Negotiate,
     pub(crate) state: State,
-    pub(crate) requests: Requests,
-    pub(crate) tracker: StreamTracker,
+    pub(crate) requests: Requests<D>,
+    pub(crate) tracker: StreamTracker<D>,
     pub(crate) capacity: usize,
     pub(crate) binding: Option<Attachment>,
     pub(crate) interrupted: bool,
@@ -131,16 +131,18 @@ pub struct Client<C> {
 /// A typed frame and independent correlation/delivery outcomes. Apply an
 /// event only on [Delivery::Deliver], then call [Client::confirm_processed].
 #[derive(Debug)]
-pub struct Processed {
+pub struct Processed<D: Domain> {
     /// Original frame, including typed gap details and correlation.
-    pub frame: Frame,
+    pub frame: Frame<D>,
     /// Whether a pending request was answered or merely referenced.
     pub correlation: Correlated,
     /// Consumer action for the stream.
     pub delivery: Delivery,
-    pub(crate) generation: u64,
+    /// Stream generation this delivery belongs to.
+    pub generation: u64,
 }
-impl<C: Carrier> Client<C> {
+
+impl<D: Domain, C: Carrier<D>> Client<D, C> {
     /// Negotiate, retaining at most `capacity` requests and observations each.
     /// # Errors
     /// Rejects zero capacity, invalid negotiation and transport errors.
@@ -216,7 +218,7 @@ impl<C: Carrier> Client<C> {
     /// Refuses duplicate IDs, full windows, absent options, wrong bindings and I/O failures.
     pub async fn send(
         &mut self,
-        envelope: Envelope<Request>,
+        envelope: Envelope<Request<D>>,
     ) -> Result<FrameId, SendError<C::Error>> {
         self.ready()?;
         self.requests
@@ -243,14 +245,13 @@ impl<C: Carrier> Client<C> {
             return Err(ClientError::Attachment.into());
         }
         self.check_capability(envelope.message.required_standard_capability())?;
-        if matches!(&envelope.message,Request::RespondInteraction(r) if matches!(r.answer,InteractionAnswer::ClientTool(_)))
-            && !self
-                .handshake
-                .welcome
-                .capabilities
-                .contains(StandardCapability::ClientTools)
-        {
-            return Err(ClientError::CapabilityRequired.into());
+        if let Request::RespondInteraction(response) = &envelope.message {
+            if !D::interaction_answer_supported(
+                &response.answer,
+                &self.handshake.welcome.capabilities,
+            ) {
+                return Err(ClientError::CapabilityRequired.into());
+            }
         }
         let id = envelope.header.id.clone();
         let pending = Unanswered::capture(&envelope, self.binding.as_ref(), &self.contracts);
@@ -258,7 +259,7 @@ impl<C: Carrier> Client<C> {
         self.write(envelope.into()).await?;
         Ok(id)
     }
-    pub(crate) async fn write(&mut self, frame: Frame) -> Result<(), SendError<C::Error>> {
+    pub(crate) async fn write(&mut self, frame: Frame<D>) -> Result<(), SendError<C::Error>> {
         self.ready()?;
         self.state = State::Disconnected;
         self.carrier

@@ -1,18 +1,19 @@
 use super::{DurableStorageError, JournalEntry};
 use crate::ObservationCursor;
 use raep_core::{Fingerprint, OperationKey};
-use raep_types::{Event, ExecutionId, Message, OperationContractId, SessionId, StreamId};
+use raep_types::{Domain, Event, ExecutionId, OperationContractId, SessionId, StreamId};
 
 /// One accepted execution without a terminal observation.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(bound(serialize = "", deserialize = ""))]
 #[serde(deny_unknown_fields)]
-pub struct PendingExecution {
+pub struct PendingExecution<D: Domain> {
     /// Exact contract for a started operation; absent for a regular submission.
     pub contract: Option<OperationContractId>,
     /// Runtime-issued execution identity.
     pub execution_id: ExecutionId,
     /// Submission authority and stable invocation.
-    pub key: OperationKey,
+    pub key: OperationKey<D::Resource>,
     /// Exact host position to resume after; absent before the first observation.
     pub cursor: Option<ObservationCursor>,
     /// Most recent authoritative lifecycle, even if its event has been evicted.
@@ -22,7 +23,7 @@ pub struct PendingExecution {
     /// later observations advance the cursor or evict the result from replay.
     pub output_cursor: Option<ObservationCursor>,
 }
-impl PendingExecution {
+impl<D: Domain> PendingExecution<D> {
     /// Advances the host checkpoint and eventual-result evidence together.
     /// Validate the output payload against the registered schema before
     /// calling this method. The journal stores the resulting projection in the
@@ -34,7 +35,7 @@ impl PendingExecution {
     /// cursor, mismatched or repeated result, or success lacking a result.
     pub fn advance(
         &mut self,
-        event: &Event,
+        event: &Event<D>,
         cursor: &ObservationCursor,
     ) -> Result<(), DurableStorageError> {
         use raep_types::{ExecutionObservation, ExecutionOutcome};
@@ -88,32 +89,33 @@ impl PendingExecution {
 }
 
 /// A prepared input whose runtime result needs reconciliation.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(bound(serialize = "", deserialize = ""))]
 #[serde(deny_unknown_fields)]
-pub struct PendingSubmission {
+pub struct PendingSubmission<D: Domain> {
     /// Stable identity of the admitted operation.
-    pub key: OperationKey,
+    pub key: OperationKey<D::Resource>,
     /// Canonical fingerprint bound to the identity.
     pub fingerprint: Fingerprint,
     /// Original negotiated mechanisms, not the recovering peer's offer.
     /// This snapshot is never proof of permission.
     pub negotiated: raep_types::CapabilitySet,
     /// Exact input stored before the runtime call.
-    pub input: Message,
+    pub input: D::Message,
 }
 
 /// One consistent view of outstanding session work.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PendingWork {
+#[derive(Debug, PartialEq)]
+pub struct PendingWork<D: Domain> {
     /// Accepted executions awaiting terminal observations.
-    pub executions: Vec<PendingExecution>,
+    pub executions: Vec<PendingExecution<D>>,
     /// Prepared submissions awaiting stable-key runtime reconciliation.
-    pub submissions: Vec<PendingSubmission>,
+    pub submissions: Vec<PendingSubmission<D>>,
 }
 
 /// Runtime-independent intent atomically admitted before execution.
-#[derive(Clone, Debug, PartialEq)]
-pub struct OperationReservation {
+#[derive(Debug, PartialEq)]
+pub struct OperationReservation<D: Domain> {
     /// Available execution capacity, never permission. A false value forbids
     /// new reservations and stable-key retries, but must not hide an existing
     /// receipt, in-flight operation, conflict or non-retryable uncertainty.
@@ -121,7 +123,7 @@ pub struct OperationReservation {
     /// Authorized owning session; not part of the semantic invocation key.
     pub session: SessionId,
     /// Stable operation identity.
-    pub key: OperationKey,
+    pub key: OperationKey<D::Resource>,
     /// Canonical request fingerprint.
     pub fingerprint: Fingerprint,
     /// Current admission time used to expire old terminal receipts.
@@ -129,7 +131,7 @@ pub struct OperationReservation {
     /// Minimum period for replaying terminal outcomes.
     pub retention_millis: i64,
     /// Recovery data for a user input, absent for other operations.
-    pub intent: OperationIntent,
+    pub intent: OperationIntent<D>,
     /// Whether an exact retry may reclaim an indeterminate record because the
     /// caller guarantees stable identity. Reclaiming a submission only permits
     /// receipt lookup, never a new host effect.
@@ -141,14 +143,14 @@ pub struct OperationReservation {
 }
 
 /// Typed recovery information associated with an admitted operation.
-#[derive(Clone, Debug, PartialEq)]
-pub enum OperationIntent {
+#[derive(Debug, PartialEq)]
+pub enum OperationIntent<D: Domain> {
     /// Claim an open challenge with this reservation's stable key, atomically.
     RespondInteraction {
         /// Session-local challenge, independent of replay retention.
         interaction: raep_types::InteractionId,
         /// Validate before admission; never re-execute after uncertainty.
-        answer: Box<raep_types::InteractionAnswer>,
+        answer: Box<D::InteractionAnswer>,
     },
     /// Retain the exact contract for validation of long-running outputs.
     Invocation {
@@ -165,21 +167,113 @@ pub enum OperationIntent {
         /// Original negotiated mechanisms for host planning on retry.
         negotiated: raep_types::CapabilitySet,
         /// Bounded input retained with the original reservation.
-        input: Box<Message>,
+        input: Box<D::Message>,
     },
 }
 
 /// A bounded snapshot used to restore one session before serving a client.
-#[derive(Clone, Debug, PartialEq)]
-pub struct JournalRecovery {
+#[derive(Debug, PartialEq)]
+pub struct JournalRecovery<D: Domain> {
     /// Allocated once under the fence, preserved through retention and restart.
     pub stream: StreamId,
     /// Durable sequence high-water mark, including evicted events.
     pub high_water: u64,
     /// Retained events, oldest first, within the caller's item and byte bounds.
-    pub entries: Vec<JournalEntry>,
+    pub entries: Vec<JournalEntry<D>>,
     /// Accepted executions without terminal observations.
-    pub pending_executions: Vec<PendingExecution>,
+    pub pending_executions: Vec<PendingExecution<D>>,
     /// Prepared inputs whose result has not been settled.
-    pub pending_submissions: Vec<PendingSubmission>,
+    pub pending_submissions: Vec<PendingSubmission<D>>,
+}
+
+impl<D: Domain> Clone for PendingExecution<D> {
+    fn clone(&self) -> Self {
+        Self {
+            contract: self.contract.clone(),
+            execution_id: self.execution_id.clone(),
+            key: self.key.clone(),
+            cursor: self.cursor.clone(),
+            last_lifecycle: self.last_lifecycle.clone(),
+            output_cursor: self.output_cursor.clone(),
+        }
+    }
+}
+
+impl<D: Domain> Clone for PendingSubmission<D> {
+    fn clone(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+            fingerprint: self.fingerprint.clone(),
+            negotiated: self.negotiated.clone(),
+            input: self.input.clone(),
+        }
+    }
+}
+
+impl<D: Domain> Default for PendingWork<D> {
+    fn default() -> Self {
+        Self {
+            executions: Vec::new(),
+            submissions: Vec::new(),
+        }
+    }
+}
+
+impl<D: Domain> Clone for PendingWork<D> {
+    fn clone(&self) -> Self {
+        Self {
+            executions: self.executions.clone(),
+            submissions: self.submissions.clone(),
+        }
+    }
+}
+
+impl<D: Domain> Clone for OperationReservation<D> {
+    fn clone(&self) -> Self {
+        Self {
+            allow_effect: self.allow_effect,
+            session: self.session.clone(),
+            key: self.key.clone(),
+            fingerprint: self.fingerprint.clone(),
+            now_millis: self.now_millis,
+            retention_millis: self.retention_millis,
+            intent: self.intent.clone(),
+            retry_with_stable_key: self.retry_with_stable_key,
+        }
+    }
+}
+
+impl<D: Domain> Clone for OperationIntent<D> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::RespondInteraction {
+                interaction,
+                answer,
+            } => Self::RespondInteraction {
+                interaction: interaction.clone(),
+                answer: answer.clone(),
+            },
+            Self::Invocation { contract } => Self::Invocation {
+                contract: contract.clone(),
+            },
+            Self::Command => Self::Command,
+            Self::Close => Self::Close,
+            Self::Submission { negotiated, input } => Self::Submission {
+                negotiated: negotiated.clone(),
+                input: input.clone(),
+            },
+        }
+    }
+}
+
+impl<D: Domain> Clone for JournalRecovery<D> {
+    fn clone(&self) -> Self {
+        Self {
+            stream: self.stream.clone(),
+            high_water: self.high_water,
+            entries: self.entries.clone(),
+            pending_executions: self.pending_executions.clone(),
+            pending_submissions: self.pending_submissions.clone(),
+        }
+    }
 }

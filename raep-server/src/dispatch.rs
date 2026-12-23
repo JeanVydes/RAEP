@@ -4,7 +4,9 @@
 use std::time::Instant;
 
 use raep_ports::{Authorization, Authorizer, ScopeCheck};
-use raep_types::{AttachMode, Correlation, Envelope, FrameId, Request, ResourceRef, Response};
+use raep_types::{
+    AttachMode, Correlation, Domain, Envelope, FrameId, Request, ResourceRef, Response,
+};
 
 use crate::{
     bounds::ReplyLimit,
@@ -66,39 +68,38 @@ impl RequestClock {
     }
 }
 
-pub(crate) struct DispatchTiming<'a> {
+pub(crate) struct DispatchTiming<'a, D: Domain> {
     pub(crate) clock: &'a RequestClock,
-    pub(crate) reply: &'a ReplyLimit,
+    pub(crate) reply: &'a ReplyLimit<D>,
 }
 
-impl ProtocolServer {
+impl<D: Domain> ProtocolServer<D> {
     /// Execute a decoded typed request and return its correlated response.
-    pub async fn dispatch<A: Authorizer + Sync>(
+    pub async fn dispatch<A: Authorizer<D::Resource> + Sync>(
         &self,
         connection: &ConnectionContext,
-        frame: Envelope<Request>,
+        frame: Envelope<Request<D>>,
         authorizer: &A,
         now_millis: i64,
-    ) -> Envelope<Response> {
+    ) -> Envelope<Response<D>> {
         self.dispatch_ordered(connection, frame, authorizer, now_millis, None)
             .await
     }
 
     /// Shared dispatcher with an optional carrier receive-order callback.
-    pub async fn dispatch_ordered<A: Authorizer + Sync>(
+    pub async fn dispatch_ordered<A: Authorizer<D::Resource> + Sync>(
         &self,
         connection: &ConnectionContext,
-        frame: Envelope<Request>,
+        frame: Envelope<Request<D>>,
         authorizer: &A,
         now_millis: i64,
         barrier: Option<AdmissionBarrier>,
-    ) -> Envelope<Response> {
+    ) -> Envelope<Response<D>> {
         let read = crate::request_policy::is_query_only(&frame.message);
-        let reply = ReplyLimit {
-            request: frame.header.id,
-            bytes: usize::try_from(self.config().connection.frame_bytes.get())
-                .unwrap_or(usize::MAX),
-        };
+        let reply = ReplyLimit::new(
+            frame.header.id,
+            usize::try_from(self.config().connection.frame_bytes.get()).unwrap_or(usize::MAX),
+        );
         let clock = RequestClock::new(now_millis);
         let result = self
             .dispatch_request(
@@ -136,18 +137,18 @@ impl ProtocolServer {
         output
     }
 
-    async fn dispatch_request<A: Authorizer + Sync>(
+    async fn dispatch_request<A: Authorizer<D::Resource> + Sync>(
         &self,
         connection: &ConnectionContext,
-        request: Request,
+        request: Request<D>,
         authorizer: &A,
         clock: &RequestClock,
-        reply: &ReplyLimit,
+        reply: &ReplyLimit<D>,
         mut barrier: Option<AdmissionBarrier>,
-    ) -> Result<Response, ServerError> {
+    ) -> Result<Response<D>, ServerError> {
         self.validate_connection(connection, clock.now()?)?;
         effects::check_negotiated(&request, connection.capabilities()).map_err(
-            |error| match error.into_response() {
+            |error| match error.into_response::<D>() {
                 Response::Rejected(error) => ServerError::Wire(error),
                 _ => ServerError::CapabilityRequired,
             },
@@ -176,8 +177,8 @@ impl ProtocolServer {
             self.require_mode(connection, session, *generation, &authority)?;
             self.require_bound_resource(connection, session.id(), &authority.check.resource)
                 .await?;
-            for part in effects::content_parts(&request) {
-                self.require_content_binding(connection, session.id(), part, authorizer)
+            for resource in effects::request_resources::<D>(&request) {
+                self.require_content_binding(connection, session.id(), &resource, authorizer)
                     .await?;
             }
             self.validate_connection(connection, clock.now()?)?;
@@ -221,11 +222,11 @@ impl ProtocolServer {
         }
     }
 
-    pub(crate) async fn authorize<A: Authorizer + Sync>(
+    pub(crate) async fn authorize<A: Authorizer<D::Resource> + Sync>(
         &self,
         authorizer: &A,
         connection: &ConnectionContext,
-        check: &ScopeCheck,
+        check: &ScopeCheck<D::Resource>,
     ) -> Result<(), ServerError> {
         match authorizer
             .authorize(connection.principal(), check)
@@ -240,9 +241,9 @@ impl ProtocolServer {
     fn require_mode(
         &self,
         connection: &ConnectionContext,
-        session: &Session,
+        session: &Session<D>,
         generation: u64,
-        authority: &RequestAuthority<'_>,
+        authority: &RequestAuthority<'_, D>,
     ) -> Result<(), ServerError> {
         let attachment = authority
             .attachment
@@ -262,7 +263,7 @@ impl ProtocolServer {
         &self,
         connection: &ConnectionContext,
         session: &raep_types::SessionId,
-        resource: &ResourceRef,
+        resource: &ResourceRef<D::Resource>,
     ) -> Result<(), ServerError> {
         let matches = match resource {
             ResourceRef::Session(address) => address == session,

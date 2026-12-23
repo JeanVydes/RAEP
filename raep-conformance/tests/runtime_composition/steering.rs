@@ -5,10 +5,10 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 struct Inbox(Mutex<Vec<SteerRequest>>);
-impl Steering for Inbox {
+impl Steering<ReferenceDomain> for Inbox {
     fn steer<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         request: &'a SteerRequest,
     ) -> RuntimeFuture<'a, SteeringUpdate> {
         Box::pin(async move {

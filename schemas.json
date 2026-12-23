@@ -4,19 +4,19 @@
   "description": "Transport boundary. Disjoint message names make the family unambiguous.",
   "anyOf": [
     {
-      "description": "Request",
+      "description": "Request direction.",
       "$ref": "#/$defs/Envelope"
     },
     {
-      "description": "Response",
+      "description": "Response direction.",
       "$ref": "#/$defs/Envelope2"
     },
     {
-      "description": "Event",
+      "description": "Event direction.",
       "$ref": "#/$defs/Envelope3"
     },
     {
-      "description": "Control",
+      "description": "Control direction.",
       "$ref": "#/$defs/Envelope4"
     }
   ],
@@ -99,7 +99,7 @@
       ]
     },
     "ActivitySet": {
-      "description": "The current set of activities for one execution.",
+      "description": "The current set of activities for one execution.\n\n`A` is the domain-defined activity vocabulary. Equality is used only to\navoid duplicate activities and to finish an exact activity; no protocol\ninterpretation of its value is ever performed.",
       "type": "object",
       "properties": {
         "active": {
@@ -143,8 +143,8 @@
         }
       ]
     },
-    "AgentDescriptor": {
-      "description": "Public identity, not host configuration.",
+    "Agent": {
+      "description": "Public reference agent projection.",
       "type": "object",
       "properties": {
         "description": {
@@ -155,12 +155,27 @@
           ]
         },
         "id": {
-          "description": "Stable identifier within its typed domain.",
+          "description": "Stable identity.",
           "$ref": "#/$defs/AgentId"
         },
         "name": {
-          "description": "Case-sensitive public name.",
+          "description": "Public display name.",
           "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name"
+      ]
+    },
+    "AgentDescriptor": {
+      "description": "Public domain-defined agent representation, not host configuration.",
+      "type": "object",
+      "properties": {
+        "agent": {
+          "description": "Domain-defined public agent projection.",
+          "$ref": "#/$defs/Agent"
         },
         "resources": {
           "description": "Public references, each subject to its own access check.",
@@ -172,17 +187,15 @@
       },
       "additionalProperties": false,
       "required": [
-        "id",
-        "name",
+        "agent",
         "resources"
       ]
     },
     "AgentId": {
-      "description": "Opaque AgentId (1–128 Unicode scalar values).",
+      "description": "Opaque reference agent identity (1–128 Unicode scalar values).",
       "type": "string",
       "maxLength": 128,
-      "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "minLength": 1
     },
     "ApprovalDecision": {
       "description": "Decision only, not an authority grant.",
@@ -276,7 +289,7 @@
           "$ref": "#/$defs/InvocationId"
         },
         "target": {
-          "description": "Create a new session for an agent or access an existing session.",
+          "description": "Create a new session for a domain target or access an existing session.",
           "$ref": "#/$defs/SessionTarget"
         }
       },
@@ -919,7 +932,7 @@
       "pattern": "^[\\s\\S]+$"
     },
     "Control": {
-      "description": "Control messages. Each variant owns its exact payload.",
+      "description": "Control messages. The control vocabulary is protocol-owned and domain-neutral.",
       "oneOf": [
         {
           "description": "Offer server capabilities and limits.",
@@ -1012,7 +1025,7 @@
           ]
         },
         {
-          "description": "Server to client only: stop delivery on the named attachment without settling any request.",
+          "description": "Stop delivery on the named attachment without settling any request.",
           "type": "object",
           "properties": {
             "payload": {
@@ -1106,7 +1119,7 @@
       "type": "object",
       "properties": {
         "agents": {
-          "description": "Public agent descriptors visible to this principal.",
+          "description": "Public domain agent descriptors visible to this principal.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/AgentDescriptor"
@@ -1234,7 +1247,7 @@
       ]
     },
     "Event": {
-      "description": "Event messages. Each variant owns its exact payload.",
+      "description": "Event messages for one domain.",
       "oneOf": [
         {
           "description": "Advance delivery at an undisclosed event without revealing its body or request.",
@@ -1577,7 +1590,7 @@
       ]
     },
     "ExecutionObservation": {
-      "description": "One observation emitted by a runtime for an execution.\n\nLifecycle and activity remain separate dimensions. Unknown runtime states\nare preserved as opaque values and never settle the execution.",
+      "description": "One observation emitted by a runtime for an execution.\n\nLifecycle and activity remain separate dimensions. Unknown runtime states\nare preserved as opaque values and never settle the execution. `A` is the\ndomain-defined activity vocabulary.",
       "oneOf": [
         {
           "description": "The authoritative lifecycle changed.",
@@ -1733,7 +1746,7 @@
       ]
     },
     "ExtensionContent": {
-      "description": "Host-defined content within the negotiated frame bound.",
+      "description": "Host-defined content within the negotiated frame bound.\n\nThis is the protocol-owned extension-content carrier: the host that offers\nthe matching extension mechanism interprets the payload through its typed\nDTO.",
       "type": "object",
       "properties": {
         "name": {
@@ -2051,7 +2064,7 @@
       ]
     },
     "InputChunk": {
-      "description": "Input is admitted only on explicit finish.",
+      "description": "Input is admitted only on explicit finish.\n\n`P` is the domain-defined content fragment.",
       "oneOf": [
         {
           "description": "Part variant.",
@@ -2213,7 +2226,7 @@
           "$ref": "#/$defs/InteractionId"
         },
         "request": {
-          "description": "Typed challenge defining the permitted answer.",
+          "description": "Domain-defined challenge defining the permitted answer.",
           "$ref": "#/$defs/InteractionRequest"
         }
       },
@@ -2282,11 +2295,11 @@
       ]
     },
     "InteractionResponse": {
-      "description": "Correlated reply to an open interaction.",
+      "description": "Correlated reply to an open interaction.\n\n`A` is the domain-defined interaction answer.",
       "type": "object",
       "properties": {
         "answer": {
-          "description": "Response matching the original challenge type.",
+          "description": "Domain-defined response matching the original challenge.",
           "$ref": "#/$defs/InteractionAnswer"
         },
         "attachment": {
@@ -2504,11 +2517,10 @@
       ]
     },
     "MessageId": {
-      "description": "Opaque MessageId (1–128 Unicode scalar values).",
+      "description": "Opaque reference message identity (1–128 Unicode scalar values).",
       "type": "string",
       "maxLength": 128,
-      "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "minLength": 1
     },
     "Negotiate": {
       "description": "Client response to a server offer.",
@@ -2666,7 +2678,7 @@
       ]
     },
     "OperationDescriptor": {
-      "description": "Public metadata of one runtime operation.\nValidate at registration with the effective limits, before schema compilation.",
+      "description": "Public metadata of one runtime operation.\nValidate at registration with the effective limits, before schema compilation.\n\n`K` is the domain-defined resource applicability class.",
       "type": "object",
       "properties": {
         "description": {
@@ -2870,6 +2882,52 @@
         }
       ]
     },
+    "ReferenceResource": {
+      "description": "Reference-domain application resources.",
+      "oneOf": [
+        {
+          "description": "A reference agent.",
+          "type": "object",
+          "properties": {
+            "agent": {
+              "$ref": "#/$defs/AgentId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "agent"
+          ]
+        },
+        {
+          "description": "A reference message.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "$ref": "#/$defs/MessageId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "message"
+          ]
+        }
+      ]
+    },
+    "ReferenceResourceKind": {
+      "description": "Applicability class of a reference resource.",
+      "oneOf": [
+        {
+          "description": "Agent resource class.",
+          "type": "string",
+          "const": "agent"
+        },
+        {
+          "description": "Message resource class.",
+          "type": "string",
+          "const": "message"
+        }
+      ]
+    },
     "Replay": {
       "description": "Resume strictly after this cursor; absent means from origin.",
       "type": "object",
@@ -2928,7 +2986,7 @@
       ]
     },
     "Request": {
-      "description": "Request messages. Each variant owns its exact payload.",
+      "description": "Request messages for one domain.",
       "oneOf": [
         {
           "description": "Discover public agents and contracts.",
@@ -3174,17 +3232,12 @@
       "pattern": "^[\\s\\S]+$"
     },
     "ResourceKind": {
-      "description": "Applicable resource class.",
+      "description": "Applicable resource class.\n\n`K` is the domain-defined applicability class; protocol-owned classes and\nextension resource classes remain explicit.",
       "oneOf": [
         {
           "description": "Discovery surface of the server.",
           "type": "string",
           "const": "server"
-        },
-        {
-          "description": "Agent variant.",
-          "type": "string",
-          "const": "agent"
         },
         {
           "description": "Session variant.",
@@ -3197,9 +3250,17 @@
           "const": "execution"
         },
         {
-          "description": "Message variant.",
-          "type": "string",
-          "const": "message"
+          "description": "Domain-defined resource class.",
+          "type": "object",
+          "properties": {
+            "domain": {
+              "$ref": "#/$defs/ReferenceResourceKind"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "domain"
+          ]
         },
         {
           "description": "Extension variant.",
@@ -3217,25 +3278,12 @@
       ]
     },
     "ResourceRef": {
-      "description": "Identifies a resource, not its owner or accessibility.",
+      "description": "Identifies a resource, not its owner or accessibility.\n\n`Server`, `Session` and `Execution` are protocol-owned. Application\nresources are defined by the domain through `R`. Extension resources remain\naddressable to preserve the existing extension mechanism.",
       "oneOf": [
         {
           "description": "Authenticated discovery target, never an implicit grant.",
           "type": "string",
           "const": "server"
-        },
-        {
-          "description": "Agent variant.",
-          "type": "object",
-          "properties": {
-            "agent": {
-              "$ref": "#/$defs/AgentId"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "agent"
-          ]
         },
         {
           "description": "Session variant.",
@@ -3264,20 +3312,20 @@
           ]
         },
         {
-          "description": "Message variant.",
+          "description": "Domain-defined resource variant.",
           "type": "object",
           "properties": {
-            "message": {
-              "$ref": "#/$defs/MessageId"
+            "domain": {
+              "$ref": "#/$defs/ReferenceResource"
             }
           },
           "additionalProperties": false,
           "required": [
-            "message"
+            "domain"
           ]
         },
         {
-          "description": "Extension variant.",
+          "description": "Extension resource variant.",
           "type": "object",
           "properties": {
             "extension": {
@@ -3315,7 +3363,7 @@
       "type": "object",
       "properties": {
         "content": {
-          "description": "Ordered nonempty visible content.",
+          "description": "Domain-defined visible content.",
           "$ref": "#/$defs/Content"
         },
         "resource": {
@@ -3330,7 +3378,7 @@
       ]
     },
     "Response": {
-      "description": "Response messages. Each variant owns its exact payload.",
+      "description": "Response messages for one domain.",
       "oneOf": [
         {
           "description": "Return visible public descriptors.",
@@ -3625,10 +3673,10 @@
       "pattern": "^[\\s\\S]+$"
     },
     "SessionTarget": {
-      "description": "Explicit session creation or access.",
+      "description": "Explicit session creation or access.\n\n`T` is the domain-defined creation target. A session does not have to\nrepresent an AI agent; a domain may target any service or resource it owns.",
       "oneOf": [
         {
-          "description": "Create variant.",
+          "description": "Create a new session for a domain-defined target.",
           "type": "object",
           "properties": {
             "create": {
@@ -3647,18 +3695,18 @@
             "scoped_create": {
               "type": "object",
               "properties": {
-                "agent": {
-                  "description": "Requested participant; the evidence must independently bind this agent.",
-                  "$ref": "#/$defs/AgentId"
-                },
                 "evidence": {
                   "description": "Exact original evidence, not a grant or a replacement credential.",
                   "$ref": "#/$defs/AdmissionEvidence"
+                },
+                "target": {
+                  "description": "Requested domain target; the evidence must independently bind it.",
+                  "$ref": "#/$defs/AgentId"
                 }
               },
               "additionalProperties": false,
               "required": [
-                "agent",
+                "target",
                 "evidence"
               ]
             }
@@ -3887,7 +3935,7 @@
           "$ref": "#/$defs/AttachmentId"
         },
         "content": {
-          "description": "Ordered nonempty visible content.",
+          "description": "Domain-defined ordered content.",
           "$ref": "#/$defs/Content"
         },
         "execution": {
@@ -3972,7 +4020,7 @@
           "$ref": "#/$defs/AttachmentId"
         },
         "chunk": {
-          "description": "Next fragment or explicit stream termination.",
+          "description": "Next domain fragment or explicit stream termination.",
           "$ref": "#/$defs/InputChunk"
         },
         "index": {
@@ -3986,7 +4034,7 @@
           "$ref": "#/$defs/InvocationId"
         },
         "message": {
-          "description": "Identity of the message being updated.",
+          "description": "Identity of the domain message being updated.",
           "$ref": "#/$defs/MessageId"
         }
       },
@@ -4033,7 +4081,7 @@
           "$ref": "#/$defs/InvocationId"
         },
         "message": {
-          "description": "Complete input with its own message identity.",
+          "description": "Complete domain message with its own identity.",
           "$ref": "#/$defs/Message"
         }
       },
@@ -4068,24 +4116,22 @@
       ]
     },
     "ToolCallId": {
-      "description": "Opaque ToolCallId (1–128 Unicode scalar values).",
+      "description": "Opaque reference tool-call identity (1–128 Unicode scalar values).",
       "type": "string",
       "maxLength": 128,
-      "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "minLength": 1
     },
     "ToolName": {
-      "description": "Opaque ToolName (1–128 Unicode scalar values).",
+      "description": "Opaque reference tool name (1–128 Unicode scalar values).",
       "type": "string",
       "maxLength": 128,
-      "minLength": 1,
-      "pattern": "^[\\s\\S]+$"
+      "minLength": 1
     },
     "ToolObservation": {
-      "description": "Tool lifecycle observations, not instructions to run a tool.",
+      "description": "Tool lifecycle observations, not instructions to run a tool.\n\n`I` is the domain tool-call identity, `C` the call, `P` the progress detail\nand `R` the result. RAEP owns the observable lifecycle and delivery; the\ndomain owns every field.",
       "oneOf": [
         {
-          "description": "Requested variant.",
+          "description": "A tool call was requested.",
           "type": "object",
           "properties": {
             "requested": {
@@ -4098,7 +4144,7 @@
           ]
         },
         {
-          "description": "Started variant.",
+          "description": "A tool call started.",
           "type": "object",
           "properties": {
             "started": {
@@ -4111,11 +4157,26 @@
           ]
         },
         {
-          "description": "Progress variant.",
+          "description": "A tool call reported domain-defined progress.",
           "type": "object",
           "properties": {
             "progress": {
-              "$ref": "#/$defs/ToolProgress"
+              "type": "object",
+              "properties": {
+                "detail": {
+                  "description": "Domain-defined progress detail.",
+                  "$ref": "#/$defs/ToolProgress"
+                },
+                "id": {
+                  "description": "Call identity.",
+                  "$ref": "#/$defs/ToolCallId"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "detail"
+              ]
             }
           },
           "additionalProperties": false,
@@ -4124,11 +4185,26 @@
           ]
         },
         {
-          "description": "Settled variant.",
+          "description": "A tool call settled with a domain-defined result.",
           "type": "object",
           "properties": {
             "settled": {
-              "$ref": "#/$defs/ToolSettlement"
+              "type": "object",
+              "properties": {
+                "id": {
+                  "description": "Call identity.",
+                  "$ref": "#/$defs/ToolCallId"
+                },
+                "result": {
+                  "description": "Domain-defined final result.",
+                  "$ref": "#/$defs/ToolResult"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "result"
+              ]
             }
           },
           "additionalProperties": false,
@@ -4404,18 +4480,18 @@
       ]
     },
     "View": {
-      "description": "One semantic view of a resource.\n\nRaw wire projection; require [ValidatedView] before rendering under negotiated limits.",
+      "description": "One semantic view of a resource.\n\nRaw wire projection; require [`ValidatedView`] before rendering under\nnegotiated limits. The domain owns `root` and `fallback`.",
       "type": "object",
       "properties": {
         "accessible_label": {
-          "description": "Accessible summary of the whole view.",
+          "description": "Accessible summary of the whole view supplied by the domain.",
           "type": [
             "string",
             "null"
           ]
         },
         "fallback": {
-          "description": "Shown when a client does not support `root`.",
+          "description": "Domain-supplied alternative shown when the root cannot be represented.",
           "anyOf": [
             {
               "$ref": "#/$defs/Component"
@@ -4445,11 +4521,11 @@
           "minimum": 0
         },
         "root": {
-          "description": "Root component.",
+          "description": "Root domain presentation value.",
           "$ref": "#/$defs/Component"
         },
         "title": {
-          "description": "Human-readable title.",
+          "description": "Human-readable title supplied by the domain.",
           "type": [
             "string",
             "null"

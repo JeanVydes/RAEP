@@ -1,9 +1,9 @@
 //! A replayable local log: a host checkpoint is not a transport sequence.
 use super::Editor;
 use raep_ports::{ExecutionObservationPort, ObservationCursor, RuntimeError, RuntimeFuture};
-use raep_types::{Event, ExecutionId};
+use raep_reference::{Event, ExecutionId, ReferenceDomain};
 
-impl ExecutionObservationPort for Editor {
+impl ExecutionObservationPort<ReferenceDomain> for Editor {
     fn next<'a>(
         &'a self,
         id: &'a ExecutionId,

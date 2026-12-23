@@ -7,8 +7,8 @@ mod work;
 use access::LocalAccess;
 use editor::Editor;
 use extensions::{Count, Highlight, Palette};
+use raep_reference::{AgentId, Principal, ReferenceDomain, SubjectId, ViewId};
 use raep_server::{OperationRegistry, ProtocolServer, RuntimeBinding, ServerConfig};
-use raep_types::{AgentId, Principal, SubjectId, ViewId};
 use std::{env, error::Error, io::Write, sync::Arc};
 use tokio::net::TcpListener;
 
@@ -27,7 +27,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // These handlers belong to this application, not to a protocol registry
     // supplied by a fixture. A view may point at the same discovered contract.
-    let mut catalog = OperationRegistry::new(2, 16_384, 16_384);
+    let mut catalog = OperationRegistry::<ReferenceDomain>::new(2, 16_384, 16_384);
     let count = extensions::descriptor("editor.count", "Count Unicode characters")?;
     let highlight = extensions::highlight_contract()?;
     let policy = LocalAccess {

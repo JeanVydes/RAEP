@@ -1,5 +1,6 @@
 //! Generate the normative JSON Schema and the protocol index without parsing Rust source.
-use raep_types::{Frame, StandardCapability, StandardFrameKind, WIRE_VERSION};
+use raep_reference::Frame;
+use raep_types::{StandardCapability, StandardFrameKind, WIRE_VERSION};
 use std::{env, fs, io, path::Path};
 
 fn reference() -> String {

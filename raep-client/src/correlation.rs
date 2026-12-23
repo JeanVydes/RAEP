@@ -42,16 +42,34 @@ pub enum Correlated {
     },
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct Requests {
-    pub pending: BTreeMap<FrameId, Unanswered>,
-    pub previous: Vec<Unanswered>,
+pub(crate) struct Requests<D: Domain> {
+    pub pending: BTreeMap<FrameId, Unanswered<D>>,
+    pub previous: Vec<Unanswered<D>>,
 }
 
-impl Requests {
+impl<D: Domain> Default for Requests<D> {
+    fn default() -> Self {
+        Self {
+            pending: BTreeMap::new(),
+            previous: Vec::new(),
+        }
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for Requests<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Requests")
+            .field("pending", &self.pending.len())
+            .field("previous", &self.previous.len())
+            .finish()
+    }
+}
+
+impl<D: Domain> Requests<D> {
     pub fn check(
         &self,
-        request: &Envelope<Request>,
+        request: &Envelope<Request<D>>,
         capacity: usize,
         binding: Option<&Attachment>,
     ) -> Result<(), ClientError> {
@@ -77,7 +95,7 @@ impl Requests {
         }
         Ok(())
     }
-    pub fn related(&self, event: &Envelope<Event>) -> Correlated {
+    pub fn related(&self, event: &Envelope<Event<D>>) -> Correlated {
         match &event.header.metadata.request {
             None => Correlated::Event,
             Some(id) if self.pending.contains_key(id) => Correlated::RelatedEvent {
@@ -91,7 +109,7 @@ impl Requests {
     }
 }
 
-pub(crate) fn answers(request: &Request, response: &Response) -> bool {
+pub(crate) fn answers<D: Domain>(request: &Request<D>, response: &Response<D>) -> bool {
     match (request, response) {
         (_, Response::Rejected(_))
         | (Request::Discover(_), Response::Discovery(_))

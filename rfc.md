@@ -27,13 +27,22 @@ To implement a peer, use the three documents together:
 
 ## 1. Model
 
-A **host** operates one or more agents. Its **runtime** decides what agents
-do. A **server** mediates remote interaction; a **client** consumes it. A
-**connection** establishes a communication context. A **session** identifies
-continued access to an agent independently of any connection. An **attachment**
-is an authorized binding to that session. An **execution** is one instance
-of work. A session MAY contain concurrent executions. Neither alternating
-turns nor a particular host history model are assumed.
+A **host** operates one or more agents or other domain resources. Its
+**runtime** decides what they do. A **server** mediates remote interaction; a
+**client** consumes it. A **connection** establishes a communication context.
+A **session** identifies continued access to a domain target independently of
+any connection. An **attachment** is an authorized binding to that session. An
+**execution** is one instance of work. A session MAY contain concurrent
+executions. Neither alternating turns nor a particular host history model are
+assumed.
+
+RAEP is domain-generic: the protocol owns the mechanisms, while each
+deployment supplies a `Domain` vocabulary for agents, resources, session
+targets, messages, content, tools, reasoning, usage, activities, interactions
+and presentation. The protocol does not require a domain value to represent
+an AI agent, inference message, token count or UI component. The examples and
+`schemas.json` use a reference domain; another domain can use materially
+different values without changing any RAEP mechanism.
 
 A request asks for a decision or an action. A response reports that request's
 outcome. An event records a public fact on an ordered stream. Controls manage
@@ -110,9 +119,11 @@ descriptors. Prior discovery does not authorize a later invocation.
 Revalidate access on reconnect, expiry or replacement. An observer cannot
 assume control by submitting a controller's attachment identifier.
 
-Attach explicitly requests creation for an agent or access to an existing
-session. The result identifies the granted binding and stream. Reject requests
-outside the granted mode. Acquisition requires a vacant controller slot.
+Attach explicitly requests creation for a domain-defined target or access to
+an existing session. The creation target is opaque to RAEP; a domain may use
+an agent identity, a service route or any other typed target. The result
+identifies the granted binding and stream. Reject requests outside the granted
+mode. Acquisition requires a vacant controller slot.
 Replacement requires renewed control authority and an atomic match against
 the expected live attachment. A stale expectation leaves the current controller
 unchanged. A successful replacement invalidates the former authority before
@@ -235,8 +246,9 @@ server issues a connection ID.
  "message":{"type":"control.welcome","payload":{"connection":"k","capabilities":{"standard":[],"extensions":[]}}}}
 ```
 
-The client already knows the agent ID. It creates a session and acquires
-control. No position has been allocated yet.
+The client already knows the domain creation target (shown here as the
+reference domain's agent ID). It creates a session and acquires control. No
+position has been allocated yet.
 
 ```json
 {"header":{"version":"2.0","id":"a","timestamp":1700000000003,"metadata":null},
@@ -278,22 +290,25 @@ execution `e`. The first event is processed and acknowledged independently.
 
 ## 6. Messages and streaming
 
-Submit a nonempty ordered collection of content parts with a message ID.
-A visible message need not correspond to a provider request. Text, structured
-values, resources and extension content are distinct; a structured value is
-not an instruction to configure inference. Media resolution requires separate
-access checks, media-class validation and size limits. A reference MUST NOT
+Messages, content and content parts are domain-defined values. The protocol
+owns their admission, correlation, ordering, streaming positions, explicit
+finish/abort, authorization hooks and bounds; the domain owns their structure
+and semantic validation. A visible message need not correspond to a provider
+request. A structured value is not an instruction to configure inference.
+Domain values that reference resources must report those references to the
+authorization boundary, and media resolution MUST require separate access
+checks, media-class validation and size limits. A reference MUST NOT
 automatically initiate a network fetch.
 
-For output, open a message within the indicated execution. Add each new part
-at the next zero-based index. A text delta names an existing text part and
-the exact length already received in UTF-8 bytes. Append only at that offset.
-Never coerce nontext parts to text. Close ends assembly. Suppress replayed
-positions before assembly. Reject a second opening, noncontiguous index,
-wrong offset, delta after close or duplicate close at a fresh position.
-On a sequence gap, recover continuity before applying further deltas.
-Bound concurrent open messages and assembled bytes independently of frame
-size. Release buffers at closure, failure or abandonment.
+For the reference domain's output, open a message within the indicated
+execution. Add each new part at the next zero-based index. A text delta names
+an existing text part and the exact length already received in UTF-8 bytes.
+Append only at that offset. Never coerce nontext parts to text. Close ends
+assembly. Suppress replayed positions before assembly. Reject a second opening,
+noncontiguous index, wrong offset, delta after close or duplicate close at a
+fresh position. On a sequence gap, recover continuity before applying further
+deltas. Bound concurrent open messages and assembled bytes independently of
+frame size. Release buffers at closure, failure or abandonment.
 
 ## 7. Execution and observation
 
@@ -312,22 +327,25 @@ admission for that session; already admitted executions can still publish
 terminal events. Keep delivery open to drain those events if needed.
 
 Activities may overlap without changing lifecycle. A tool observation relates
-a request, progress and result by tool identity. Observing a tool does not
-authorize executing it. Reasoning is only what the host elects to expose.
-Usage measurements can be absent; absence is not zero. None of these
-observations requires a separate capability.
+a request, started, domain-defined progress and domain-defined settlement by
+domain tool identity. Observing a tool does not authorize executing it.
+Reasoning is only what the host elects to expose. Usage is a domain-defined
+value; measurements can be absent and absence MUST NOT be represented as
+zero. None of these observations requires a separate capability, and RAEP
+does not interpret their domain fields.
 
 ## 8. Interactions
 
 Associate each open interaction with its identity, execution, expected reply,
-authority and expiry. Recheck all of them at response time. The deadline
-`expires_at_ms` is exclusive: at that Unix millisecond the interaction
-is already expired. A sender timestamp cannot extend it. Approval answers
-carry a decision, not an execution grant. An input request accepts content;
-a client tool result must match its call; an extension answer must match
-the challenged name. Reject mismatches without consuming the challenge.
-Resolve at most once. Replaying an identical invocation may reproduce its
-receipt; a contradictory response cannot replace a resolution. Expiry or
+authority and expiry. Recheck all of them at response time. The domain defines
+the challenge and answer vocabulary and supplies a mandatory typed `accepts`
+check; the protocol MUST invoke it before claiming a challenge. In the
+reference domain, approval answers carry a decision, not an execution grant,
+an input request accepts content, a client tool result must match its call,
+and an extension answer must match the challenged name. Reject mismatches
+without consuming the challenge. Resolve at most once. Replaying an identical
+invocation may reproduce its receipt; a contradictory response cannot replace
+a resolution. Expiry or
 revocation prevents further use. The host decides how to act on the answer.
 
 ## 9. Operations
@@ -533,12 +551,17 @@ defines the inventory. In addition to durability:
   after JSON encoding. Check each fragment and total size; reject gaps,
   overlap or continuation after `finish` or `abort`. Transfer is not
   permission to consume a resource.
-- A semantic view is a bounded, versioned projection. Its negotiated query
-  returns a correlated response rather than inventing a stream position.
-  Published view updates are sequenced events. Discard stale revisions
-  and validate bounds before rendering. Actions refer to
-  registered contracts and actual resources. Check them like ordinary
-  invocations. Ignoring a view must not prevent using the operation catalog.
+- A semantic view is a bounded, versioned projection whose root is the
+  domain-defined presentation value. RAEP owns view identity, revision,
+  resource correlation, authorization, delivery, replay, overall limits and
+  the check that every operation reference in the view names an authorized,
+  applicable, negotiated contract. The domain MUST validate its own structure
+  and report its operation references through a mandatory typed boundary;
+  decoding alone is never validation. Its negotiated query returns a
+  correlated response rather than inventing a stream position. Published view
+  updates are sequenced events. Discard stale revisions and validate before
+  rendering. Check actions like ordinary invocations. Ignoring a view must not
+  prevent using the operation catalog.
 
 ## 14. Bindings
 
@@ -712,10 +735,11 @@ State the role (client or server), exact wire version, supported bindings
 and optional mechanisms in a conformance claim. Core behavior is required
 on each claimed binding. A syntax-only codec is not a conforming peer.
 
-Validate the Draft 2020-12 schema with local references only. For each
-vector, test its `frame` against its `valid` flag, not the wrapper. A
-positive example tests representation, not whether sending that frame at
-an arbitrary point would be legal. Then exercise real peers through
+Validate the Draft 2020-12 schema with local references only. The checked-in
+schema is generated for the reference domain; a deployment generates its own
+schema from its `Domain` type. For each vector, test its `frame` against its
+`valid` flag, not the wrapper. A positive example tests representation, not
+whether sending that frame at an arbitrary point would be legal. Then exercise real peers through
 discovery, attachment, work, observations, cancellation,
 reconnect, replay and unknown extensions. Test negative authority decisions
 and conflicting retries. Each negotiated mechanism requires operational

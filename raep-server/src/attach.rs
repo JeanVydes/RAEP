@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use raep_core::{Admission, OperationKey, Reservation};
 use raep_ports::InvocationContext;
 use raep_types::{
-    AttachAccess, AttachRequest, Attachment, AttachmentId, ProtocolError, Request, ResourceRef,
+    AttachAccess, AttachRequest, Attachment, AttachmentId, Domain, ProtocolError, Request,
     Response, SessionId, SessionTarget,
 };
 
@@ -19,14 +19,14 @@ use crate::{
     ServerError,
 };
 
-impl ProtocolServer {
+impl<D: Domain> ProtocolServer<D> {
     pub(crate) async fn attach_request(
         &self,
         connection: &ConnectionContext,
-        request: AttachRequest,
+        request: AttachRequest<D>,
         clock: &RequestClock,
         mut barrier: Option<AdmissionBarrier>,
-    ) -> Result<Response, ServerError> {
+    ) -> Result<Response<D>, ServerError> {
         let (session, pin) = match &request.target {
             SessionTarget::Existing(id) => {
                 if !self
@@ -39,13 +39,13 @@ impl ProtocolServer {
                 }
                 (self.session(id)?, None)
             }
-            SessionTarget::Create(agent) | SessionTarget::ScopedCreate { agent, .. } => {
+            SessionTarget::Create(target) | SessionTarget::ScopedCreate { target, .. } => {
                 if request.after.is_some() || request.access != AttachAccess::AcquireController {
                     return Err(ServerError::InvalidFrame(
                         "invalid initial session attachment".into(),
                     ));
                 }
-                self.create_session(connection, &request, agent, clock, &mut barrier)
+                self.create_session(connection, &request, target, clock, &mut barrier)
                     .await?
             }
         };
@@ -68,14 +68,14 @@ impl ProtocolServer {
     async fn create_session(
         &self,
         connection: &ConnectionContext,
-        request: &AttachRequest,
-        agent: &raep_types::AgentId,
+        request: &AttachRequest<D>,
+        target: &D::SessionTarget,
         clock: &RequestClock,
         barrier: &mut Option<AdmissionBarrier>,
-    ) -> Result<(Arc<Session>, Option<Arc<LiveCreate>>), ServerError> {
+    ) -> Result<(Arc<Session<D>>, Option<Arc<LiveCreate>>), ServerError> {
         let key = OperationKey::new(
             connection.principal().clone(),
-            ResourceRef::Agent(agent.clone()),
+            D::session_target_resource(target),
             request.invocation.clone(),
         );
         let evidence = match &request.target {
@@ -96,7 +96,7 @@ impl ProtocolServer {
             if !connection.admits_at(now) {
                 return Err(ServerError::Forbidden);
             }
-            let pin = state.pin(connection.principal(), agent, evidence)?;
+            let pin = state.pin(connection.principal(), target, evidence)?;
             let key = match &pin {
                 Some(live) => key.in_lifetime(live.lifetime),
                 None => key,
@@ -151,12 +151,12 @@ impl ProtocolServer {
             connection.capabilities().clone(),
         );
         let runtime = self.runtime.clone();
-        let agent = agent.clone();
+        let target = target.clone();
         let clock = *clock;
         let worker_pin = pin.clone();
         let worker = self.tasks.spawn(task_slot, async move {
             release(&mut barrier);
-            let id = match runtime.sessions().create(&context, &agent).await {
+            let id = match runtime.sessions().create(&context, &target).await {
                 Ok(id) => id,
                 Err(error) if worker_pin.is_some() => {
                     return match crate::effects::EffectFailure::from(error) {
@@ -183,8 +183,8 @@ impl ProtocolServer {
     fn bind_session(
         &self,
         connection: &ConnectionContext,
-        session: &Arc<Session>,
-        request: AttachRequest,
+        session: &Arc<Session<D>>,
+        request: AttachRequest<D>,
         clock: &RequestClock,
     ) -> Result<Attachment, ServerError> {
         let attachment = AttachmentId::generate();
@@ -228,7 +228,7 @@ impl ProtocolServer {
     pub(crate) fn detach_request(
         &self,
         connection: &ConnectionContext,
-        session: &Session,
+        session: &Session<D>,
         attachment: &AttachmentId,
         generation: u64,
         clock: &RequestClock,
@@ -254,12 +254,12 @@ impl ProtocolServer {
     }
 }
 
-struct BootstrapReservation {
-    registry: Arc<Mutex<Bootstrap>>,
-    reservation: Option<Reservation>,
+struct BootstrapReservation<D: Domain> {
+    registry: Arc<Mutex<Bootstrap<D>>>,
+    reservation: Option<Reservation<D::Resource>>,
 }
 
-impl BootstrapReservation {
+impl<D: Domain> BootstrapReservation<D> {
     fn complete(
         mut self,
         outcome: Result<SessionId, ProtocolError>,
@@ -280,7 +280,7 @@ impl BootstrapReservation {
     }
 }
 
-impl Drop for BootstrapReservation {
+impl<D: Domain> Drop for BootstrapReservation<D> {
     fn drop(&mut self) {
         if let Some(reservation) = self.reservation.take() {
             self.registry

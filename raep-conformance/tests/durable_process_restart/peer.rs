@@ -2,7 +2,7 @@
 //! dispatch shortcut. Unexpected frames fail the stage instead of being skipped.
 use super::{auth, execution, host, input, session, Stage};
 use futures_util::{SinkExt, StreamExt};
-use raep_types::*;
+use raep_reference::*;
 use std::net::SocketAddr;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as WsMessage};
 

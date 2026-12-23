@@ -2,7 +2,7 @@
 //! ordinary admission. Dropping Attach only drops the wait, not a journal
 //! reservation or the task responsible for its settlement.
 use raep_ports::OperationIntent;
-use raep_types::ResourceRef;
+use raep_types::{Domain, ResourceRef};
 use std::sync::Arc;
 
 use crate::{
@@ -16,10 +16,10 @@ use crate::{
     ServerError,
 };
 
-impl ProtocolServer {
+impl<D: Domain> ProtocolServer<D> {
     pub(crate) async fn resume_session(
         &self,
-        session: &Arc<Session>,
+        session: &Arc<Session<D>>,
         _connection: &ConnectionContext,
         now_millis: i64,
     ) -> Result<(), ServerError> {
@@ -31,7 +31,8 @@ impl ProtocolServer {
         }
         let prepared = session.state().submissions.clone();
         for pending in prepared {
-            if pending.key.resource() != &ResourceRef::Session(session.id().clone()) {
+            if pending.key.resource() != &ResourceRef::<D::Resource>::Session(session.id().clone())
+            {
                 return Err(ServerError::InvalidDurableBinding);
             }
             let Ok(slot) = self.tasks.reserve() else {
@@ -70,11 +71,11 @@ impl ProtocolServer {
                     Ok(AdmissionResult::Execute(operation)) => operation,
                 };
                 let runtime = server.runtime.clone();
-                let reply = ReplyLimit {
-                    request: raep_types::FrameId::generate(),
-                    bytes: usize::try_from(server.config().connection.frame_bytes.get())
+                let reply = ReplyLimit::new(
+                    raep_types::FrameId::generate(),
+                    usize::try_from(server.config().connection.frame_bytes.get())
                         .unwrap_or(usize::MAX),
-                };
+                );
                 drop(server);
                 let context = operation.context(&pending.negotiated);
                 let outcome = reconcile_submission(&runtime, &context, session.id()).await;

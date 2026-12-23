@@ -2,16 +2,16 @@
 use super::{AdmittedOperation, ReservationOwner};
 use crate::{bounds::ReplyLimit, effects::EffectFailure, session::PersistenceBinding, ServerError};
 use raep_ports::PendingExecution;
-use raep_types::{InvocationOutcome, OperationContractId, Response};
+use raep_types::{Domain, InvocationOutcome, OperationContractId, Response};
 
-impl AdmittedOperation {
+impl<D: Domain> AdmittedOperation<D> {
     pub(crate) async fn settle(
         mut self,
         contract: Option<OperationContractId>,
-        result: Result<Response, EffectFailure>,
+        result: Result<Response<D>, EffectFailure>,
         now: i64,
-        reply: &ReplyLimit,
-    ) -> Result<Response, ServerError> {
+        reply: &ReplyLimit<D>,
+    ) -> Result<Response<D>, ServerError> {
         let (outcome, mut indeterminate) = match result {
             Ok(response) => (response, false),
             Err(EffectFailure::Rejected(error)) => (Response::Rejected(error), false),
@@ -149,8 +149,8 @@ impl AdmittedOperation {
     fn pending(
         &self,
         contract: Option<OperationContractId>,
-        outcome: &Response,
-    ) -> Option<PendingExecution> {
+        outcome: &Response<D>,
+    ) -> Option<PendingExecution<D>> {
         let execution = match outcome {
             Response::Accepted(accepted) => &accepted.execution,
             Response::Invoked(InvocationOutcome::Started(execution)) => execution,
@@ -167,7 +167,7 @@ impl AdmittedOperation {
     }
 }
 
-impl Drop for AdmittedOperation {
+impl<D: Domain> Drop for AdmittedOperation<D> {
     fn drop(&mut self) {
         if self.starts_execution {
             let mut state = self.session.state();

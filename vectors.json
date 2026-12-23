@@ -501,7 +501,9 @@
               {
                 "image": {
                   "resource": {
-                    "message": "m2"
+                    "domain": {
+                      "message": "m2"
+                    }
                   }
                 }
               }
@@ -1308,7 +1310,7 @@
           "after": null,
           "target": {
             "scoped_create": {
-              "agent": "agent",
+              "target": "agent",
               "evidence": [
                 0,
                 255
@@ -1337,7 +1339,7 @@
           "after": null,
           "target": {
             "scoped_create": {
-              "agent": "agent",
+              "target": "agent",
               "evidence": []
             }
           },

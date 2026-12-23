@@ -2,13 +2,13 @@
 
 use raep_ports::ScopeCheck;
 use raep_types::{
-    AttachAccess, AttachmentId, InvocationId, OperationDescriptor, Request, ResourceRef, Scope,
-    SessionId, SessionTarget, SideEffect, StandardScope,
+    AttachAccess, AttachmentId, Domain, InvocationId, OperationDescriptor, Request, ResourceRef,
+    Scope, SessionId, SessionTarget, SideEffect, StandardScope,
 };
 
 /// Inputs to authorization and admission after resolving an attachment.
-pub(crate) struct RequestAuthority<'a> {
-    pub(crate) check: ScopeCheck,
+pub(crate) struct RequestAuthority<'a, D: Domain> {
+    pub(crate) check: ScopeCheck<D::Resource>,
     pub(crate) attachment: Option<&'a AttachmentId>,
     pub(crate) invocation: Option<&'a InvocationId>,
     pub(crate) controller_required: bool,
@@ -27,11 +27,11 @@ pub(crate) enum PolicyError {
 /// Resolve action semantics after looking up the server-issued attachment.
 /// Addressed subresources must still be proven to belong to that session;
 /// the check it returns is a request for authorization, never a grant.
-pub(crate) fn authority<'a>(
-    request: &'a Request,
+pub(crate) fn authority<'a, D: Domain>(
+    request: &'a Request<D>,
     attached_session: Option<&SessionId>,
-    contract: Option<&OperationDescriptor>,
-) -> Result<RequestAuthority<'a>, PolicyError> {
+    contract: Option<&OperationDescriptor<D::ResourceKind>>,
+) -> Result<RequestAuthority<'a, D>, PolicyError> {
     let binding = request.attachment();
     if binding.is_some() && attached_session.is_none() {
         return Err(PolicyError::AttachmentRequired);
@@ -57,9 +57,9 @@ pub(crate) fn authority<'a>(
         Request::Attach(r) => {
             let (scope, resource) = match (&r.target, &r.access) {
                 (
-                    SessionTarget::Create(agent) | SessionTarget::ScopedCreate { agent, .. },
+                    SessionTarget::Create(target) | SessionTarget::ScopedCreate { target, .. },
                     AttachAccess::AcquireController | AttachAccess::ReplaceController { .. },
-                ) => (StandardScope::Control, ResourceRef::Agent(agent.clone())),
+                ) => (StandardScope::Control, D::session_target_resource(target)),
                 (
                     SessionTarget::Create(_) | SessionTarget::ScopedCreate { .. },
                     AttachAccess::Observe,
@@ -144,13 +144,13 @@ pub(crate) fn authority<'a>(
     })
 }
 
-pub(crate) fn is_query_only(request: &Request) -> bool {
+pub(crate) fn is_query_only<D: Domain>(request: &Request<D>) -> bool {
     matches!(
         request,
         Request::Discover(_) | Request::Resource(_) | Request::Presentation(_)
     )
 }
 
-pub(crate) fn requires_controller(contract: &OperationDescriptor) -> bool {
+pub(crate) fn requires_controller<R>(contract: &OperationDescriptor<R>) -> bool {
     contract.side_effect != SideEffect::ReadOnly
 }

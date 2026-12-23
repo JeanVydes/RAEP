@@ -3,8 +3,8 @@ use crate::{request_policy::requires_controller, reservation::ControllerWindow};
 use jsonschema::JSONSchema;
 use raep_ports::{BoxFuture, InvocationContext, OperationHandler, RuntimeError};
 use raep_types::{
-    CapabilitySet, InvocationMode, InvocationOutcome, InvokeRequest, OperationContractId,
-    OperationDescriptor, ResourceRef,
+    CapabilitySet, Domain, InvocationMode, InvocationOutcome, InvokeRequest, OperationContractId,
+    OperationDescriptor, ResourceRef, StandardCapability, ValidatedView,
 };
 use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
@@ -49,27 +49,28 @@ mod validation;
 use validation::{bounded, compile};
 
 type DispatchResult = Result<InvocationOutcome<Value>, OperationError>;
-trait Erased: Send + Sync {
+trait Erased<D: Domain>: Send + Sync {
     fn call<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
-        resource: &'a ResourceRef,
+        ctx: &'a InvocationContext<D::Resource>,
+        resource: &'a ResourceRef<D::Resource>,
         input: Value,
-        admission: Option<ControllerWindow>,
+        admission: Option<ControllerWindow<D>>,
     ) -> BoxFuture<'a, DispatchResult>;
 }
-impl<H> Erased for H
+impl<D, H> Erased<D> for H
 where
-    H: OperationHandler,
+    D: Domain,
+    H: OperationHandler<D>,
     H::Input: DeserializeOwned + Send,
     H::Output: Serialize,
 {
     fn call<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
-        resource: &'a ResourceRef,
+        ctx: &'a InvocationContext<D::Resource>,
+        resource: &'a ResourceRef<D::Resource>,
         input: Value,
-        admission: Option<ControllerWindow>,
+        admission: Option<ControllerWindow<D>>,
     ) -> BoxFuture<'a, DispatchResult> {
         Box::pin(async move {
             let typed = serde_json::from_value(input).map_err(|_| OperationError::Input)?;
@@ -85,23 +86,23 @@ where
         })
     }
 }
-struct Entry {
-    descriptor: OperationDescriptor,
+struct Entry<D: Domain> {
+    descriptor: OperationDescriptor<D::ResourceKind>,
     input: JSONSchema,
     output: JSONSchema,
-    handler: Box<dyn Erased>,
+    handler: Box<dyn Erased<D>>,
 }
 
 /// Single heterogeneous registry. Registration takes exclusive access; the
 /// runtime exposes only a shared reference after composition.
-pub struct OperationRegistry {
+pub struct OperationRegistry<D: Domain> {
     offers: CapabilitySet,
-    entries: BTreeMap<OperationContractId, Entry>,
+    entries: BTreeMap<OperationContractId, Entry<D>>,
     capacity: usize,
     max_schema_bytes: usize,
     max_payload_bytes: usize,
 }
-impl OperationRegistry {
+impl<D: Domain> OperationRegistry<D> {
     /// Creates an empty catalog with explicit local resource limits.
     pub fn new(capacity: usize, max_schema_bytes: usize, max_payload_bytes: usize) -> Self {
         Self {
@@ -118,7 +119,7 @@ impl OperationRegistry {
     /// Rejects invalid schemas, duplicate contract IDs and over-capacity catalogs.
     pub fn register<H>(&mut self, handler: H) -> Result<(), OperationError>
     where
-        H: OperationHandler + 'static,
+        H: OperationHandler<D> + 'static,
         H::Input: DeserializeOwned + Send + JsonSchema,
         H::Output: Serialize + JsonSchema,
     {
@@ -140,14 +141,14 @@ impl OperationRegistry {
     /// The same schema and registry constraints apply as for typed handlers.
     pub fn register_dynamic<H>(&mut self, handler: H) -> Result<(), OperationError>
     where
-        H: OperationHandler<Input = Value, Output = Value> + 'static,
+        H: OperationHandler<D, Input = Value, Output = Value> + 'static,
     {
         self.install(handler.descriptor(), Box::new(handler))
     }
     fn install(
         &mut self,
-        descriptor: OperationDescriptor,
-        handler: Box<dyn Erased>,
+        descriptor: OperationDescriptor<D::ResourceKind>,
+        handler: Box<dyn Erased<D>>,
     ) -> Result<(), OperationError> {
         if self.entries.contains_key(&descriptor.id) {
             return Err(OperationError::Duplicate);
@@ -188,28 +189,28 @@ impl OperationRegistry {
         &self.offers
     }
     /// Exact lookup. No fallback to a different version.
-    pub fn get(&self, id: &OperationContractId) -> Option<&OperationDescriptor> {
+    pub fn get(&self, id: &OperationContractId) -> Option<&OperationDescriptor<D::ResourceKind>> {
         self.entries.get(id).map(|entry| &entry.descriptor)
     }
     /// Installed metadata, before the server applies caller visibility.
-    pub fn descriptors(&self) -> impl Iterator<Item = &OperationDescriptor> {
+    pub fn descriptors(&self) -> impl Iterator<Item = &OperationDescriptor<D::ResourceKind>> {
         self.entries.values().map(|entry| &entry.descriptor)
     }
-    /// Resolves every action, including nested and fallback components, against
+    /// Resolves every operation reported by the domain presentation against
     /// the very same contracts used for dispatch. A valid view is not a grant.
     ///
     /// # Errors
     /// Rejects unavailable capabilities, unknown versions and inapplicable targets.
     pub fn validate_view(
         &self,
-        view: &raep_types::ValidatedView,
+        view: &ValidatedView<D>,
         negotiated: &CapabilitySet,
     ) -> Result<(), OperationError> {
-        if !negotiated.contains(raep_types::StandardCapability::Presentation) {
+        if !negotiated.contains(StandardCapability::Presentation) {
             return Err(OperationError::Capability);
         }
         for id in view.operations() {
-            self.applicable(id, &view.as_view().resource, negotiated)?;
+            self.applicable(&id, &view.as_view().resource, negotiated)?;
         }
         Ok(())
     }
@@ -217,14 +218,18 @@ impl OperationRegistry {
     fn applicable(
         &self,
         id: &OperationContractId,
-        resource: &ResourceRef,
+        resource: &ResourceRef<D::Resource>,
         negotiated: &CapabilitySet,
-    ) -> Result<&Entry, OperationError> {
+    ) -> Result<&Entry<D>, OperationError> {
         let entry = self.entries.get(id).ok_or(OperationError::Unknown)?;
         if !entry.descriptor.requires.is_subset(negotiated) {
             return Err(OperationError::Capability);
         }
-        if !entry.descriptor.resources.contains(&resource.kind()) {
+        if !entry
+            .descriptor
+            .resources
+            .contains(&raep_types::resource_kind::<D>(resource))
+        {
             return Err(OperationError::Resource);
         }
         Ok(entry)
@@ -248,9 +253,9 @@ impl OperationRegistry {
     /// Called only by the authenticated and admitted dispatcher.
     pub(crate) async fn invoke(
         &self,
-        ctx: &InvocationContext,
-        request: &InvokeRequest,
-        controller: impl FnOnce() -> ControllerWindow,
+        ctx: &InvocationContext<D::Resource>,
+        request: &InvokeRequest<D>,
+        controller: impl FnOnce() -> ControllerWindow<D>,
     ) -> DispatchResult {
         let entry = self.applicable(&request.contract, &request.resource, ctx.negotiated())?;
         let descriptor = &entry.descriptor;

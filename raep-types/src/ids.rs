@@ -110,20 +110,16 @@ pub fn generate()->Self{Self(Uuid::new_v4().to_string())}
 identities!(
     FrameId,
     SessionId,
-    ToolCallId,
-    AgentId,
     ClientId,
     ConnectionId,
     AttachmentId,
     ExecutionId,
-    MessageId,
     InteractionId,
     InvocationId,
     SubjectId,
     TenantId,
     ResourceId,
     StreamId,
-    ToolName,
     ViewId,
     ContractVersion
 );

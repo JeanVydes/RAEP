@@ -113,7 +113,7 @@ load, not a comparison baseline. The 37 earlier cases were not rerun.
 | `framing/sse_record_roundtrip` | 3.824 µs | 3.472 µs – 4.080 µs | 3.689 µs | 4.220 µs | 261,483 work units/s |
 | `framing/ws_text_roundtrip` | 4.268 µs | 3.890 µs – 4.751 µs | 4.056 µs | 4.800 µs | 234,279 work units/s |
 
-- Assembly applies the public `MessageAssembler` to prepared `Processed`
+- Assembly applies the public `raep_reference::MessageAssembler` to prepared `Processed`
   events. Both cases assemble 16,386 UTF-8 bytes; only the number of deltas
   changes. Socket I/O, correlation, application rendering and ACK are not
   timed here.

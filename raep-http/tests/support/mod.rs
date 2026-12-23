@@ -9,10 +9,10 @@ use raep_http::{
     router, shared_state,
 };
 use raep_ports::*;
+use raep_reference::*;
 use raep_server::{
     operations::OperationRegistry, runtime::RuntimeBinding, ProtocolServer, ServerConfig,
 };
-use raep_types::*;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -68,15 +68,15 @@ pub struct Host {
     pub read_started: tokio::sync::Notify,
     pub release_read: tokio::sync::Notify,
 }
-impl AgentDiscovery for Host {
+impl AgentDiscovery<ReferenceDomain> for Host {
     fn discover<'a>(&'a self, _: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 }
-impl SessionAccess for Host {
+impl SessionAccess<ReferenceDomain> for Host {
     fn create<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a AgentId,
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async { Ok(SessionId::new("s1").unwrap()) })
@@ -84,25 +84,33 @@ impl SessionAccess for Host {
     fn exists<'a>(&'a self, _: &'a Principal, id: &'a SessionId) -> RuntimeFuture<'a, bool> {
         Box::pin(async move { Ok(id.as_str() == "s1") })
     }
-    fn close<'a>(&'a self, _: &'a InvocationContext, _: &'a SessionId) -> RuntimeFuture<'a, ()> {
+    fn close<'a>(
+        &'a self,
+        _: &'a InvocationContext<ReferenceResource>,
+        _: &'a SessionId,
+    ) -> RuntimeFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
 }
-impl ExecutionControl for Host {
+impl ExecutionControl<ReferenceDomain> for Host {
     fn submit<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a SessionId,
         _: Message,
     ) -> RuntimeFuture<'a, ExecutionId> {
         self.count.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(ExecutionId::new("accepted").unwrap()) })
     }
-    fn cancel<'a>(&'a self, _: &'a InvocationContext, _: &'a ExecutionId) -> RuntimeFuture<'a, ()> {
+    fn cancel<'a>(
+        &'a self,
+        _: &'a InvocationContext<ReferenceResource>,
+        _: &'a ExecutionId,
+    ) -> RuntimeFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
 }
-impl ExecutionObservationPort for Host {
+impl ExecutionObservationPort<ReferenceDomain> for Host {
     fn next<'a>(
         &'a self,
         execution: &'a ExecutionId,
@@ -125,10 +133,10 @@ impl ExecutionObservationPort for Host {
         })
     }
 }
-impl InteractionAccess for Host {
+impl InteractionAccess<ReferenceDomain> for Host {
     fn respond<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a SessionId,
         _: &'a InteractionId,
         _: InteractionAnswer,
@@ -136,7 +144,7 @@ impl InteractionAccess for Host {
         Box::pin(async { Err(RuntimeError::NotFound) })
     }
 }
-impl ResourceAccess for Host {
+impl ResourceAccess<ReferenceDomain> for Host {
     fn belongs_to<'a>(
         &'a self,
         _: &'a Principal,
@@ -164,15 +172,17 @@ pub fn deployment() -> (Router, Arc<Host>) {
     deployment_with(AllowAll)
 }
 
-pub fn deployment_with<A: Authorizer + Send + Sync + 'static>(policy: A) -> (Router, Arc<Host>) {
+pub fn deployment_with<A: Authorizer<ReferenceResource> + Send + Sync + 'static>(
+    policy: A,
+) -> (Router, Arc<Host>) {
     let (state, host) = configured(policy, ServerConfig::default());
     (router(state), host)
 }
 
-pub(super) fn configured<A: Authorizer>(
+pub(super) fn configured<A: Authorizer<ReferenceResource>>(
     policy: A,
     config: ServerConfig,
-) -> (raep_http::Shared<A, Token>, Arc<Host>) {
+) -> (raep_http::Shared<ReferenceDomain, A, Token>, Arc<Host>) {
     let host = Arc::new(Host::default());
     let runtime = RuntimeBinding::new(
         host.clone(),
@@ -181,7 +191,7 @@ pub(super) fn configured<A: Authorizer>(
         host.clone(),
         host.clone(),
         host.clone(),
-        OperationRegistry::new(4, 4096, 4096),
+        OperationRegistry::<ReferenceDomain>::new(4, 4096, 4096),
     );
     let server = ProtocolServer::with_runtime(config, runtime).unwrap();
     (shared_state(server, policy, Token, 4).unwrap(), host)

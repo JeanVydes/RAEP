@@ -1,9 +1,10 @@
 //! A separate process using only the public network, client and wire APIs.
 mod conversation;
 
-use raep_client::{Client, Correlated, Delivery, MessageAssembler, Processed};
+use raep_client::{Client, Correlated, Delivery, Processed};
 use raep_net::{Endpoint, NetworkCarrier};
-use raep_types::*;
+use raep_reference::MessageAssembler;
+use raep_reference::*;
 use serde_json::json;
 use std::{
     env,
@@ -13,7 +14,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-type Connection = Client<NetworkCarrier>;
+type Connection = Client<ReferenceDomain, NetworkCarrier<ReferenceDomain>>;
 
 fn timestamp() -> Result<i64> {
     Ok(i64::try_from(
@@ -35,10 +36,10 @@ enum Binding {
     HttpSse,
 }
 impl Binding {
-    async fn open(self, endpoint: &Endpoint) -> Result<NetworkCarrier> {
+    async fn open(self, endpoint: &Endpoint) -> Result<NetworkCarrier<ReferenceDomain>> {
         Ok(match self {
-            Self::WebSocket => endpoint.websocket().await?,
-            Self::HttpSse => endpoint.http_sse().await?,
+            Self::WebSocket => endpoint.websocket::<ReferenceDomain>().await?,
+            Self::HttpSse => endpoint.http_sse::<ReferenceDomain>().await?,
         })
     }
 }
@@ -72,7 +73,7 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn receive(client: &mut Connection) -> Result<Processed> {
+async fn receive(client: &mut Connection) -> Result<Processed<ReferenceDomain>> {
     let incoming = client.receive().await?.ok_or("unexpected end of stream")?;
     if let Frame::Response(reply) = &incoming.frame {
         if let Response::Rejected(error) = &reply.message {
@@ -123,7 +124,7 @@ async fn walkthrough(
     };
     let agent = catalog.agents.first().ok_or("no visible agent")?;
     let create = AttachRequest {
-        target: SessionTarget::Create(agent.id.clone()),
+        target: SessionTarget::Create(agent.agent.id.clone()),
         access: AttachAccess::AcquireController,
         invocation: InvocationId::generate(),
         after: None,
@@ -131,7 +132,7 @@ async fn walkthrough(
     let Response::Attached(binding) = call(client, Request::Attach(create)).await? else {
         return Err("missing session".into());
     };
-    println!("Created a session with {}.", agent.name);
+    println!("Created a session with {}.", agent.agent.name);
     extensions(client, &catalog, &binding).await?;
     let mut output = MessageAssembler::new(
         &binding,
@@ -201,7 +202,7 @@ async fn extensions(
         return Err("missing editor actions".into());
     };
     let view = ValidatedView::new(view, &PresentationLimits::default())?;
-    if !view.operations().contains(&&count) {
+    if !view.operations().contains(&count) {
         return Err("missing count action".into());
     }
     for (contract, input, expected) in [

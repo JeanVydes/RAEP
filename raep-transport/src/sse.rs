@@ -18,7 +18,7 @@
 //! SSE text is UTF-8. Invalid UTF-8 is an explicit [`SseError::InvalidUtf8`]
 //! error, never a lossy replacement.
 
-use raep_types::{Envelope, Event, WireMessage};
+use raep_types::{Domain, Envelope, Event, WireMessage};
 use thiserror::Error;
 
 /// Default SSE retry hint from the RFC.
@@ -135,7 +135,7 @@ impl SseCodec {
 
     /// Encodes a retained event. Its SSE id is local to the authenticated
     /// attachment stream; the complete stream position remains in the data.
-    pub fn encode(&self, envelope: &Envelope<Event>) -> Result<String, SseError> {
+    pub fn encode<D: Domain>(&self, envelope: &Envelope<Event<D>>) -> Result<String, SseError> {
         let event = self.event(envelope)?;
         let id = envelope.header.metadata.position.sequence;
         Ok(format!(
@@ -145,7 +145,7 @@ impl SseCodec {
     }
 
     /// Encodes the bounded data and framing fields for a streaming writer.
-    pub fn event(&self, envelope: &Envelope<Event>) -> Result<SseEvent, SseError> {
+    pub fn event<D: Domain>(&self, envelope: &Envelope<Event<D>>) -> Result<SseEvent, SseError> {
         let data =
             serde_json::to_string(envelope).map_err(|e| SseError::InvalidJson(e.to_string()))?;
         if data.len() > self.max_data_bytes {
@@ -163,13 +163,13 @@ impl SseCodec {
 
     /// Decode a single event. A missing or mismatched sequence or discriminator
     /// is never silently accepted as a different observation.
-    pub fn decode(&self, event: &SseEvent) -> Result<Envelope<Event>, SseError> {
+    pub fn decode<D: Domain>(&self, event: &SseEvent) -> Result<Envelope<Event<D>>, SseError> {
         if event.data.len() > self.max_data_bytes {
             return Err(SseError::RecordTooLarge {
                 limit: self.max_data_bytes,
             });
         }
-        let envelope: Envelope<Event> =
+        let envelope: Envelope<Event<D>> =
             serde_json::from_str(&event.data).map_err(|e| SseError::InvalidData(e.to_string()))?;
         let sequence = envelope.header.metadata.position.sequence;
         if event.id != Some(sequence.get()) {

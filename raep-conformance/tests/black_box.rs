@@ -12,8 +12,8 @@ use raep_conformance::reference_runtime::ReferenceRuntime;
 use raep_ports::{
     Authentication, Authenticator as AuthPort, Authorization, Authorizer, BoxFuture, ScopeCheck,
 };
+use raep_reference::*;
 use raep_server::{ProtocolServer, RuntimeBinding, ServerConfig};
-use raep_types::*;
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -61,12 +61,12 @@ impl AuthPort for Policy {
         self.authenticate(c)
     }
 }
-impl Authorizer for Policy {
+impl Authorizer<ReferenceResource> for Policy {
     type Error = std::convert::Infallible;
     fn authorize<'a>(
         &'a self,
         p: &'a Principal,
-        check: &'a ScopeCheck,
+        check: &'a ScopeCheck<ReferenceResource>,
     ) -> BoxFuture<'a, Result<Authorization, Self::Error>> {
         Box::pin(async move {
             if self.deny_read.load(Ordering::SeqCst)
@@ -80,12 +80,13 @@ impl Authorizer for Policy {
         })
     }
 }
-fn app<A: Authorizer + Send + Sync + 'static>(
-    host: RuntimeBinding,
+fn app<A: Authorizer<ReferenceResource> + Send + Sync + 'static>(
+    host: RuntimeBinding<ReferenceDomain>,
     policy: A,
     identity: Policy,
 ) -> Router {
-    let server = ProtocolServer::with_runtime(ServerConfig::default(), host).unwrap();
+    let server =
+        ProtocolServer::<ReferenceDomain>::with_runtime(ServerConfig::default(), host).unwrap();
     raep_http::router(raep_http::shared_state(server, policy, identity, 8).unwrap())
 }
 fn negotiation() -> Frame {

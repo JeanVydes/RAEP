@@ -8,14 +8,14 @@ enum ReadMode {
     Selectable,
 }
 
-impl<C: Carrier> Client<C> {
+impl<D: Domain, C: Carrier<D>> Client<D, C> {
     /// Receive one frame and inspect its delivery before processing. The client
     /// stops reading at the confirmation window; an event never settles a request.
     /// EOF returns None. Cancellation or invalid peer state requires reconnection.
     ///
     /// # Errors
     /// Returns transport, protocol, ordering or backpressure errors.
-    pub async fn receive(&mut self) -> Result<Option<Processed>, NextError<C::Error>> {
+    pub async fn receive(&mut self) -> Result<Option<Processed<D>>, NextError<C::Error>> {
         self.read_frame(ReadMode::Exclusive).await
     }
 
@@ -26,9 +26,9 @@ impl<C: Carrier> Client<C> {
     /// # Errors
     /// As for [Self::receive]. EOF, carrier errors and invalid frames still
     /// require reconnection. Local backpressure occurs before carrier I/O.
-    pub async fn receive_selectable(&mut self) -> Result<Option<Processed>, NextError<C::Error>>
+    pub async fn receive_selectable(&mut self) -> Result<Option<Processed<D>>, NextError<C::Error>>
     where
-        C: CancelSafeRead,
+        C: CancelSafeRead<D>,
     {
         self.read_frame(ReadMode::Selectable).await
     }
@@ -36,7 +36,7 @@ impl<C: Carrier> Client<C> {
     async fn read_frame(
         &mut self,
         mode: ReadMode,
-    ) -> Result<Option<Processed>, NextError<C::Error>> {
+    ) -> Result<Option<Processed<D>>, NextError<C::Error>> {
         self.ready()?;
         if self.tracker.pending_confirmations() >= self.capacity {
             return Err(ClientError::ConfirmationBackpressure.into());
@@ -80,7 +80,7 @@ impl<C: Carrier> Client<C> {
 
     fn observation(
         &mut self,
-        event: &Envelope<Event>,
+        event: &Envelope<Event<D>>,
     ) -> Result<(Correlated, Delivery), ClientError> {
         if self.interrupted {
             return Err(ClientError::Attachment);
@@ -91,22 +91,17 @@ impl<C: Carrier> Client<C> {
         {
             return Err(ClientError::StreamReplaced);
         }
-        if matches!(
-            &event.message,
-            Event::Interaction(Observed {
-                value: InteractionEvent::Opened(InteractionOpened {
-                    request: InteractionRequest::ClientTool(_),
-                    ..
-                }),
-                ..
-            })
-        ) && !self
-            .handshake
-            .welcome
-            .capabilities
-            .contains(StandardCapability::ClientTools)
+        if let Event::Interaction(Observed {
+            value: InteractionEvent::Opened(opened),
+            ..
+        }) = &event.message
         {
-            return Err(ClientError::CapabilityRequired);
+            if !D::interaction_request_supported(
+                &opened.request,
+                &self.handshake.welcome.capabilities,
+            ) {
+                return Err(ClientError::CapabilityRequired);
+            }
         }
         let delivery = self.tracker.accept(event, self.tracker.generation())?;
         Ok((self.requests.related(event), delivery))
@@ -114,7 +109,7 @@ impl<C: Carrier> Client<C> {
 
     fn answer(
         &mut self,
-        response: &Envelope<Response>,
+        response: &Envelope<Response<D>>,
     ) -> Result<(Correlated, Delivery), ClientError> {
         let id = &response.header.metadata.request;
         let gap = if let Response::Rejected(error) = &response.message {
@@ -230,7 +225,7 @@ impl<C: Carrier> Client<C> {
     ///
     /// # Errors
     /// Rejects stale, altered, duplicate-delivery, non-event or out-of-order frames.
-    pub fn confirm_processed(&mut self, processed: &Processed) -> Result<(), ClientError> {
+    pub fn confirm_processed(&mut self, processed: &Processed<D>) -> Result<(), ClientError> {
         let (Frame::Event(event), Delivery::Deliver { sequence }) =
             (&processed.frame, &processed.delivery)
         else {

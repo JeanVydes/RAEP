@@ -4,15 +4,12 @@
 use raep_conformance::reference_runtime::{operations, ReferenceRuntime};
 use raep_memory::MemoryAuthorizer;
 use raep_ports::{Authorization, Authorizer, Presentation, RuntimeFuture, ScopeCheck};
+use raep_reference::*;
 use raep_server::operations::OperationError;
-use raep_types::{
-    CapabilitySet, Component, ContractVersion, OperationContractId, PresentationLimits, Principal,
-    ResourceRef, SessionId, StandardCapability, SubjectId, ValidatedView, View, ViewId,
-};
 use std::sync::Arc;
 
 struct Projection(OperationContractId);
-impl Presentation for Projection {
+impl Presentation<ReferenceDomain> for Projection {
     fn view<'a>(&'a self, _: &'a Principal, resource: &'a ResourceRef) -> RuntimeFuture<'a, View> {
         Box::pin(async move {
             Ok(View {
@@ -73,19 +70,19 @@ async fn projected_actions_obey_the_exact_registry_but_do_not_authorize_invocati
         Err(OperationError::Capability)
     ));
     registry.validate_view(&validated, &caps).unwrap();
-    let check = ScopeCheck {
+    let check = ScopeCheck::<ReferenceResource> {
         resource,
         scope: descriptor.scope,
         operation: Some(descriptor.id.clone()),
     };
-    let auth = MemoryAuthorizer::default();
+    let auth = MemoryAuthorizer::<ReferenceResource>::default();
     assert!(matches!(
         auth.authorize(&principal, &check).await.unwrap(),
         Authorization::Denied { .. }
     ));
 
     let mut wrong_resource = view.clone();
-    wrong_resource.resource = ResourceRef::Execution(raep_types::ExecutionId::generate());
+    wrong_resource.resource = ResourceRef::Execution(raep_reference::ExecutionId::generate());
     assert!(matches!(
         registry.validate_view(&ValidatedView::new(wrong_resource, &limits).unwrap(), &caps),
         Err(OperationError::Resource)

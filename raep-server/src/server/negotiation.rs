@@ -2,9 +2,9 @@
 use super::ProtocolServer;
 use crate::connection::{ConnectionContext, ConnectionError};
 use raep_ports::Authentication;
-use raep_types::{ConnectionId, Negotiate, Welcome};
+use raep_types::{ConnectionId, Domain, Negotiate, Welcome};
 
-impl ProtocolServer {
+impl<D: Domain> ProtocolServer<D> {
     /// Authenticate the context supplied by the carrier and negotiate supported
     /// mechanisms. This does not bind an attachment to a session.
     ///

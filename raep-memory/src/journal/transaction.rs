@@ -2,11 +2,11 @@ use super::*;
 
 // Stage only the session's bounded challenge projection. Publish after all
 // fallible pending-execution checks, under the very same journal lock.
-pub(super) fn project_interactions(
-    state: &State,
-    entry: &JournalEntry,
+pub(super) fn project_interactions<D: Domain>(
+    state: &State<D>,
+    entry: &JournalEntry<D>,
     limit: usize,
-) -> Result<Option<InteractionLedger>, DurableStorageError> {
+) -> Result<Option<InteractionLedger<D>>, DurableStorageError> {
     let event = &entry.envelope.message;
     if !matches!(event, raep_types::Event::Interaction(_)) && !event.is_terminal() {
         return Ok(None);
@@ -20,9 +20,9 @@ pub(super) fn project_interactions(
     Ok(Some(ledger))
 }
 
-pub(super) fn check_append(
-    state: &State,
-    entry: &JournalEntry,
+pub(super) fn check_append<D: Domain>(
+    state: &State<D>,
+    entry: &JournalEntry<D>,
     token: u64,
 ) -> Result<(), DurableStorageError> {
     entry.validate()?;
@@ -45,7 +45,11 @@ pub(super) fn check_append(
     Ok(())
 }
 
-pub(super) fn append_validated(state: &mut State, entry: JournalEntry, max_entries: usize) {
+pub(super) fn append_validated<D: Domain>(
+    state: &mut State<D>,
+    entry: JournalEntry<D>,
+    max_entries: usize,
+) {
     let session = entry.session().as_str().to_owned();
     state
         .streams
@@ -59,9 +63,9 @@ pub(super) fn append_validated(state: &mut State, entry: JournalEntry, max_entri
     }
 }
 
-pub(super) fn apply_observation(
-    state: &mut State,
-    entry: &JournalEntry,
+pub(super) fn apply_observation<D: Domain>(
+    state: &mut State<D>,
+    entry: &JournalEntry<D>,
 ) -> Result<(), DurableStorageError> {
     let Some(execution) = entry.envelope.message.execution() else {
         return Ok(());
@@ -97,12 +101,12 @@ pub(super) fn apply_observation(
     Ok(())
 }
 
-pub(super) fn validate_record<'a>(
-    state: &'a State,
+pub(super) fn validate_record<'a, D: Domain>(
+    state: &'a State<D>,
     session: &SessionId,
-    key: &OperationKey,
+    key: &OperationKey<D::Resource>,
     fingerprint: &Fingerprint,
-) -> Result<&'a OperationRecord, DurableStorageError> {
+) -> Result<&'a OperationRecord<D>, DurableStorageError> {
     state
         .operations
         .get(key)
@@ -116,14 +120,14 @@ pub(super) fn validate_record<'a>(
         })
 }
 
-pub(super) fn settle(
-    state: &mut State,
+pub(super) fn settle<D: Domain>(
+    state: &mut State<D>,
     session: &SessionId,
-    key: &OperationKey,
+    key: &OperationKey<D::Resource>,
     fingerprint: &Fingerprint,
-    outcome: &Response,
+    outcome: &Response<D>,
     timestamp_and_capacity: (i64, usize),
-    entry: Option<&JournalEntry>,
+    entry: Option<&JournalEntry<D>>,
 ) -> Result<(), DurableStorageError> {
     let (at, max_operations) = timestamp_and_capacity;
     let record = validate_record(state, session, key, fingerprint)?;
@@ -214,7 +218,10 @@ pub(super) fn settle(
     Ok(())
 }
 
-fn expected_sequence(state: &State, resource: &str) -> Result<u64, DurableStorageError> {
+fn expected_sequence<D: Domain>(
+    state: &State<D>,
+    resource: &str,
+) -> Result<u64, DurableStorageError> {
     state
         .high_water
         .get(resource)
@@ -224,8 +231,8 @@ fn expected_sequence(state: &State, resource: &str) -> Result<u64, DurableStorag
         .ok_or_else(|| DurableStorageError::Integrity("journal sequence exhausted".to_owned()))
 }
 
-impl MemoryJournal {
-    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+impl<D: Domain> MemoryJournal<D> {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, State<D>> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

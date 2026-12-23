@@ -7,7 +7,7 @@ use raep_ports::{
     JournalEntry, JournalRecovery, OperationIntent, OperationReservation, OwnershipLease,
     PendingExecution, PendingSubmission, PendingWork,
 };
-use raep_types::{ExecutionId, Response, SessionId, StreamId};
+use raep_reference::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -50,7 +50,7 @@ fn fence(state: &Snapshot, resource: &str, token: u64) -> Result<(), DurableStor
     }
 }
 
-impl DurableSessionJournal for DurableFixture {
+impl DurableSessionJournal<ReferenceDomain> for DurableFixture {
     fn acquire<'a>(
         &'a self,
         resource: &'a str,
@@ -116,7 +116,7 @@ impl DurableSessionJournal for DurableFixture {
         max_bytes: usize,
         max_operations: usize,
         token: u64,
-    ) -> BoxFuture<'a, Result<JournalRecovery, DurableStorageError>> {
+    ) -> BoxFuture<'a, Result<JournalRecovery<ReferenceDomain>, DurableStorageError>> {
         Box::pin(async move {
             self.update(|state| {
                 fence(state, session, token)?;
@@ -133,7 +133,7 @@ impl DurableSessionJournal for DurableFixture {
         session: &'a str,
         max_operations: usize,
         token: u64,
-    ) -> BoxFuture<'a, Result<PendingWork, DurableStorageError>> {
+    ) -> BoxFuture<'a, Result<PendingWork<ReferenceDomain>, DurableStorageError>> {
         Box::pin(async move {
             let _transaction = self
                 .transaction
@@ -149,7 +149,7 @@ impl DurableSessionJournal for DurableFixture {
     }
     fn append<'a>(
         &'a self,
-        entry: JournalEntry,
+        entry: JournalEntry<ReferenceDomain>,
         token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
         Box::pin(async move {
@@ -158,8 +158,8 @@ impl DurableSessionJournal for DurableFixture {
     }
     fn append_and_settle_operation<'a>(
         &'a self,
-        entry: JournalEntry,
-        key: &'a OperationKey,
+        entry: JournalEntry<ReferenceDomain>,
+        key: &'a OperationKey<ReferenceResource>,
         fingerprint: &'a Fingerprint,
         outcome: &'a Response,
         now: i64,
@@ -173,7 +173,7 @@ impl DurableSessionJournal for DurableFixture {
                 if matches!(
                     outcome,
                     Response::Accepted(_)
-                        | Response::Invoked(raep_types::InvocationOutcome::Started(_))
+                        | Response::Invoked(raep_reference::InvocationOutcome::Started(_))
                 ) {
                     entry.validate_submission(key, outcome)?;
                 }
@@ -186,9 +186,9 @@ impl DurableSessionJournal for DurableFixture {
     }
     fn reserve_operation<'a>(
         &'a self,
-        reservation: &'a OperationReservation,
+        reservation: &'a OperationReservation<ReferenceDomain>,
         token: u64,
-    ) -> BoxFuture<'a, Result<DurableAdmission, DurableStorageError>> {
+    ) -> BoxFuture<'a, Result<DurableAdmission<ReferenceDomain>, DurableStorageError>> {
         Box::pin(async move {
             self.update(|state| {
                 fence(state, reservation.session.as_str(), token)?;
@@ -208,7 +208,7 @@ impl DurableSessionJournal for DurableFixture {
     fn settle_operation<'a>(
         &'a self,
         session: &'a SessionId,
-        key: &'a OperationKey,
+        key: &'a OperationKey<ReferenceResource>,
         fingerprint: &'a Fingerprint,
         outcome: &'a Response,
         now: i64,
@@ -227,7 +227,7 @@ impl DurableSessionJournal for DurableFixture {
     fn settle_closed<'a>(
         &'a self,
         session: &'a SessionId,
-        key: &'a OperationKey,
+        key: &'a OperationKey<ReferenceResource>,
         fingerprint: &'a Fingerprint,
         now: i64,
         token: u64,
@@ -247,7 +247,7 @@ impl DurableSessionJournal for DurableFixture {
     fn mark_operation_indeterminate<'a>(
         &'a self,
         session: &'a SessionId,
-        key: &'a OperationKey,
+        key: &'a OperationKey<ReferenceResource>,
         fingerprint: &'a Fingerprint,
         token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>> {

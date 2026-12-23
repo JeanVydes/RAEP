@@ -1,7 +1,7 @@
 use super::*;
 #[test]
 fn a_full_registry_rejects_instead_of_exceeding_capacity() {
-    let mut registry = IdempotencyRegistry::<u32>::new(1).unwrap();
+    let mut registry = IdempotencyRegistry::<u32, ReferenceResource>::new(1).unwrap();
     let request = fingerprint("content");
     let Admission::Reserved(first) = registry.admit(&key("first"), &request).unwrap() else {
         panic!("first admission reserves");
@@ -53,7 +53,7 @@ fn active_receipts_are_not_forgotten_by_age_or_capacity() {
 
 #[test]
 fn eviction_keeps_an_in_flight_operation_and_evicts_settled_fifo() {
-    let mut registry = IdempotencyRegistry::<u32>::new(2).unwrap();
+    let mut registry = IdempotencyRegistry::<u32, ReferenceResource>::new(2).unwrap();
     let request = fingerprint("content");
 
     // An in-flight operation is never evicted, even when it is the oldest.
@@ -96,7 +96,7 @@ fn eviction_keeps_an_in_flight_operation_and_evicts_settled_fifo() {
 
 #[test]
 fn retention_expiry_drops_only_settled_entries() {
-    let mut registry = IdempotencyRegistry::<u32>::new(4).unwrap();
+    let mut registry = IdempotencyRegistry::<u32, ReferenceResource>::new(4).unwrap();
     let request = fingerprint("content");
     let Admission::Reserved(reservation) = registry.admit(&key("settled"), &request).unwrap()
     else {
@@ -114,7 +114,7 @@ fn retention_expiry_drops_only_settled_entries() {
 
 #[test]
 fn an_indeterminate_outcome_survives_retention_expiry() {
-    let mut registry = IdempotencyRegistry::<u32>::new(4).unwrap();
+    let mut registry = IdempotencyRegistry::<u32, ReferenceResource>::new(4).unwrap();
     let request = fingerprint("content");
     let Admission::Reserved(reservation) = registry.admit(&key("op"), &request).unwrap() else {
         panic!("reserves");

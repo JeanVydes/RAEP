@@ -108,6 +108,14 @@ Both bindings serve the same semantics. Choose the smallest boundary you need:
 See the [network client](https://github.com/JeanVydes/RAEP/blob/main/raep-net/README.md),
 [host integration guide](https://github.com/JeanVydes/RAEP/blob/main/docs/implementation-guide.md)
 and [architecture](https://github.com/JeanVydes/RAEP/blob/main/ARCHITECTURE.md).
+The protocol types are generic over `raep_types::Domain`: an application defines
+its own agents, resources, session targets, messages, tools, reasoning, usage,
+activities, interactions and presentation vocabulary. `raep-reference` supplies
+the example vocabulary used by the tests and walkthrough; RAEP contains no
+default domain vocabulary. Presentation keeps the negotiated `presentation`
+mechanism and RAEP-owned view identity, revisions, bounds, authorization and
+operation-reference checks.
+
 The example and benchmark packages are workspace tools, not additional
 runtime dependencies.
 

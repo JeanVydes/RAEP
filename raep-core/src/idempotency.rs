@@ -11,6 +11,7 @@ use raep_types::{InvocationId, Principal, ResourceRef};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
+
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -22,16 +23,16 @@ use std::sync::Arc;
 /// operation.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OperationKey {
+pub struct OperationKey<R> {
     principal: Principal,
-    resource: ResourceRef,
+    resource: ResourceRef<R>,
     invocation: InvocationId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lifetime: Option<AdmissionLifetime>,
 }
-impl OperationKey {
+impl<R> OperationKey<R> {
     /// Binds an invocation to an authenticated principal and authorized resource.
-    pub fn new(principal: Principal, resource: ResourceRef, invocation: InvocationId) -> Self {
+    pub fn new(principal: Principal, resource: ResourceRef<R>, invocation: InvocationId) -> Self {
         Self {
             principal,
             resource,
@@ -56,7 +57,7 @@ impl OperationKey {
         &self.principal
     }
     /// Resource on which the invocation acts.
-    pub fn resource(&self) -> &ResourceRef {
+    pub fn resource(&self) -> &ResourceRef<R> {
         &self.resource
     }
     /// Stable invocation reused across request retries.
@@ -101,10 +102,10 @@ pub enum AdmissionState {
 
 /// The outcome of an admission attempt.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Admission<'a, V> {
+pub enum Admission<'a, V, R: Clone + Eq> {
     /// A fresh reservation was granted, either on first admission or on
     /// explicit re-admission. The caller owns execution and must settle it.
-    Reserved(Reservation),
+    Reserved(Reservation<R>),
     /// The same key is running with the same request: wait, do not execute.
     InFlight,
     /// The same key already settled with the same request.
@@ -171,21 +172,21 @@ impl ReservationState {
 /// operation is abandoned only when the last token is dropped. Equality is
 /// identity equality: two tokens of the same operation are equal.
 #[derive(Debug)]
-pub struct Reservation {
-    key: OperationKey,
+pub struct Reservation<R> {
+    key: OperationKey<R>,
     fingerprint: Fingerprint,
     generation: u64,
     state: Arc<ReservationState>,
 }
 
-impl Reservation {
+impl<R> Reservation<R> {
     /// Returns the operation identity.
-    pub fn key(&self) -> &OperationKey {
+    pub fn key(&self) -> &OperationKey<R> {
         &self.key
     }
 }
 
-impl Clone for Reservation {
+impl<R: Clone> Clone for Reservation<R> {
     fn clone(&self) -> Self {
         self.state.tokens.fetch_add(1, Ordering::Relaxed);
         Self {
@@ -197,7 +198,7 @@ impl Clone for Reservation {
     }
 }
 
-impl Drop for Reservation {
+impl<R> Drop for Reservation<R> {
     fn drop(&mut self) {
         if self.state.tokens.fetch_sub(1, Ordering::AcqRel) == 1 {
             // If still unsettled, the last token leaves the outcome
@@ -207,7 +208,7 @@ impl Drop for Reservation {
     }
 }
 
-impl PartialEq for Reservation {
+impl<R: Clone + Eq + PartialEq> PartialEq for Reservation<R> {
     fn eq(&self, other: &Self) -> bool {
         self.key == other.key
             && self.fingerprint == other.fingerprint
@@ -215,7 +216,7 @@ impl PartialEq for Reservation {
     }
 }
 
-impl Eq for Reservation {}
+impl<R: Clone + Eq> Eq for Reservation<R> {}
 
 /// The recorded state of one retained operation.
 #[derive(Clone, Debug)]
@@ -241,6 +242,8 @@ struct Entry<V> {
 
 /// A bounded registry of admitted operations with request identity binding.
 ///
+/// `R` is the domain resource representation of the operation identity.
+///
 /// It is the protocol-level mechanism behind idempotent commands: concurrent
 /// exact duplicates are admitted once, conflicting reuse is rejected, and a
 /// settled outcome is replayable until its retention ends. It is not a cache
@@ -256,10 +259,10 @@ struct Entry<V> {
 ///
 /// use raep_types::{Principal,ResourceRef,SessionId,InvocationId,SubjectId};
 /// let principal = Principal {subject: SubjectId::new("alice").unwrap(),tenant:None};
-/// let session = ResourceRef::Session(SessionId::new("s1").unwrap());
+/// let session = ResourceRef::<()>::Session(SessionId::new("s1").unwrap());
 /// let key = OperationKey::new(principal,session,InvocationId::new("op-1").unwrap());
 /// let fingerprint = Fingerprint::new([9;32]);
-/// let mut registry = IdempotencyRegistry::<u32>::new(8).unwrap();
+/// let mut registry = IdempotencyRegistry::<u32, ()>::new(8).unwrap();
 /// let Admission::Reserved(reservation) = registry.admit(&key, &fingerprint).unwrap() else {
 ///     panic!("first admission is a reservation");
 /// };
@@ -270,13 +273,13 @@ struct Entry<V> {
 /// assert_eq!(*outcome, 42);
 /// ```
 #[derive(Clone, Debug)]
-pub struct IdempotencyRegistry<V> {
+pub struct IdempotencyRegistry<V, R> {
     capacity: usize,
-    entries: HashMap<OperationKey, Entry<V>>,
+    entries: HashMap<OperationKey<R>, Entry<V>>,
     /// Terminal entries in the order their outcome became terminal, tagged
     /// with the admission generation they belong to. Eviction is FIFO over
     /// settled outcomes; the tag makes a stale entry recognizable.
-    evictable: Option<VecDeque<(OperationKey, u64)>>,
+    evictable: Option<VecDeque<(OperationKey<R>, u64)>>,
     generation: u64,
 }
 

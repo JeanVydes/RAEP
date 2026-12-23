@@ -5,7 +5,7 @@ use axum::{
     body::Body,
     http::{Request as HttpRequest, StatusCode},
 };
-use raep_types::*;
+use raep_reference::*;
 use std::sync::atomic::Ordering;
 use support::*;
 use tower::ServiceExt;
@@ -107,13 +107,13 @@ async fn http_release_is_authenticated_scoped_and_revokes_the_old_attachment() {
 }
 
 struct SlowInteraction;
-impl raep_ports::Authorizer for SlowInteraction {
+impl raep_ports::Authorizer<ReferenceResource> for SlowInteraction {
     type Error = std::convert::Infallible;
 
     fn authorize<'a>(
         &'a self,
         _: &'a Principal,
-        check: &'a raep_ports::ScopeCheck,
+        check: &'a raep_ports::ScopeCheck<ReferenceResource>,
     ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authorization, Self::Error>> {
         Box::pin(async move {
             if check.scope == Scope::Standard(StandardScope::Interact) {

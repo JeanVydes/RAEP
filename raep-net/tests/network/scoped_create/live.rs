@@ -14,8 +14,8 @@ fn alice() -> Principal {
 fn installed(
     agents: &[AgentId],
 ) -> (
-    ProtocolServer,
-    Box<[CreateScopeAdmin]>,
+    ProtocolServer<ReferenceDomain>,
+    Box<[CreateScopeAdmin<ReferenceDomain>]>,
     Arc<CountedSessions>,
 ) {
     let host = Arc::new(ReferenceRuntime::new());
@@ -30,7 +30,7 @@ fn installed(
         host.clone(),
         host.clone(),
         host,
-        OperationRegistry::new(0, 1024, 1024),
+        OperationRegistry::<ReferenceDomain>::new(0, 1024, 1024),
     );
     let mut config = ServerConfig::default();
     config.admission.receipts_per_session = NonZeroUsize::new(2).unwrap();
@@ -48,7 +48,7 @@ fn installed(
     (server, admin, sessions)
 }
 
-async fn peer(mut carrier: NetworkCarrier) -> NetworkCarrier {
+async fn peer(mut carrier: NetworkCarrier<ReferenceDomain>) -> NetworkCarrier<ReferenceDomain> {
     let cap = AdvertisedCapability::Known(StandardCapability::ScopedCreate);
     let Some(Frame::Control(Envelope {
         message: Control::Hello(hello),
@@ -79,7 +79,7 @@ async fn peer(mut carrier: NetworkCarrier) -> NetworkCarrier {
 
 fn request(agent: &AgentId, evidence: AdmissionEvidence, id: &InvocationId) -> Request {
     let mut create = attach(SessionTarget::ScopedCreate {
-        agent: agent.clone(),
+        target: agent.clone(),
         evidence,
     });
     create.invocation = id.clone();
@@ -93,14 +93,14 @@ fn denied(response: Response, expected: StandardErrorCode) {
     assert_eq!(error.code, ErrorCode::Standard(expected));
 }
 
-async fn attached(carrier: &mut NetworkCarrier, create: Request) -> Attachment {
+async fn attached(carrier: &mut NetworkCarrier<ReferenceDomain>, create: Request) -> Attachment {
     let Response::Attached(binding) = command(carrier, create).await else {
         panic!("attach")
     };
     binding
 }
 
-async fn detach(carrier: &mut NetworkCarrier, binding: &Attachment) {
+async fn detach(carrier: &mut NetworkCarrier<ReferenceDomain>, binding: &Attachment) {
     assert_eq!(
         command(
             carrier,
@@ -120,7 +120,7 @@ async fn scoped_replay_reconnects_before_retirement_but_cannot_rebind_after_it()
     let app = raep_http::router(raep_http::shared_state(server, AllowAll, Token, 4).unwrap());
     let (origin, _tasks) = serve(app).await;
     let endpoint = Endpoint::new(&origin, "alice").unwrap();
-    let mut ws = peer(endpoint.websocket().await.unwrap()).await;
+    let mut ws = peer(endpoint.websocket::<ReferenceDomain>().await.unwrap()).await;
     let lane = &admins[0];
 
     // Losing an issuance reply does not strand a slot or expose bearer bytes.
@@ -136,7 +136,7 @@ async fn scoped_replay_reconnects_before_retirement_but_cannot_rebind_after_it()
     detach(&mut ws, &original).await;
     ws.shutdown().await.unwrap();
 
-    let mut http = peer(endpoint.http_sse().await.unwrap()).await;
+    let mut http = peer(endpoint.http_sse::<ReferenceDomain>().await.unwrap()).await;
     tokio::time::sleep(Duration::from_millis(10)).await;
     let replay = attached(&mut http, create.clone()).await;
     assert_eq!(original.session, replay.session);
@@ -176,7 +176,7 @@ async fn uncertain_attempt_does_not_block_129_retires_on_independent_lane() {
     let app = raep_http::router(raep_http::shared_state(server, AllowAll, Token, 4).unwrap());
     let (origin, _tasks) = serve(app).await;
     let endpoint = Endpoint::new(&origin, "alice").unwrap();
-    let mut ws = peer(endpoint.websocket().await.unwrap()).await;
+    let mut ws = peer(endpoint.websocket::<ReferenceDomain>().await.unwrap()).await;
     let stable = InvocationId::generate();
     let (uncertain, proof) = admin[0].issue().unwrap();
     assert_eq!(uncertain.slot(), 0);

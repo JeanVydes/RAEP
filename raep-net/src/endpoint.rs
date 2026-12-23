@@ -1,5 +1,6 @@
 //! Credential and destination are pinned together; requests never follow redirects.
 use super::{http::Http, websocket::Socket, Binding, Error, NetworkCarrier, Result};
+use raep_types::Domain;
 use reqwest::{header::HeaderValue, Url};
 use std::{net::IpAddr, time::Duration};
 
@@ -98,7 +99,7 @@ impl Endpoint {
     ///
     /// # Errors
     /// Fails on timeout, TLS, transport or subprotocol mismatch.
-    pub async fn websocket(&self) -> Result<NetworkCarrier> {
+    pub async fn websocket<D: Domain>(&self) -> Result<NetworkCarrier<D>> {
         let socket = tokio::time::timeout(self.limits.connect_timeout, Socket::open(self))
             .await
             .map_err(|_| Error::Deadline)??;
@@ -112,7 +113,7 @@ impl Endpoint {
     ///
     /// # Errors
     /// Fails on timeout, TLS, HTTP rejection or invalid framing.
-    pub async fn http_sse(&self) -> Result<NetworkCarrier> {
+    pub async fn http_sse<D: Domain>(&self) -> Result<NetworkCarrier<D>> {
         let http = tokio::time::timeout(self.limits.connect_timeout, Http::open(self))
             .await
             .map_err(|_| Error::Deadline)??;

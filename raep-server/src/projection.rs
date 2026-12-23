@@ -3,21 +3,21 @@
 
 use raep_ports::{Authorizer, ScopeCheck};
 use raep_types::{
-    AttachMode, Envelope, Event, InteractionEvent, InteractionRequest, ResourceRef, Scope,
-    SessionId, StandardCapability, StandardScope,
+    AttachMode, Domain, Envelope, Event, InteractionEvent, ResourceRef, Scope, SessionId,
+    StandardCapability, StandardScope,
 };
 
 use crate::{connection::ConnectionContext, server::ProtocolServer, ServerError};
 
-impl ProtocolServer {
-    pub(crate) async fn project_event<A: Authorizer + Sync>(
+impl<D: Domain> ProtocolServer<D> {
+    pub(crate) async fn project_event<A: Authorizer<D::Resource> + Sync>(
         &self,
         authorizer: &A,
         connection: &ConnectionContext,
         session: &SessionId,
         mode: &AttachMode,
-        event: Envelope<Event>,
-    ) -> Result<Envelope<Event>, ServerError> {
+        event: Envelope<Event<D>>,
+    ) -> Result<Envelope<Event<D>>, ServerError> {
         let support = connection.capabilities();
         let check = match &event.message {
             Event::Presentation(view) => {
@@ -44,15 +44,7 @@ impl ProtocolServer {
                 let InteractionEvent::Opened(opened) = &observed.value else {
                     return Ok(event);
                 };
-                let supported = match &opened.request {
-                    InteractionRequest::ClientTool(_) => {
-                        support.contains(StandardCapability::ClientTools)
-                    }
-                    InteractionRequest::Extension(extension) => {
-                        support.contains_extension(&extension.name)
-                    }
-                    InteractionRequest::Approval(_) | InteractionRequest::Input(_) => true,
-                };
+                let supported = D::interaction_request_supported(&opened.request, support);
                 if *mode != AttachMode::Controller || !supported {
                     return Ok(event.withheld());
                 }

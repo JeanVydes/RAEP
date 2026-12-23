@@ -2,7 +2,7 @@
 //! an invocable operation contract.
 
 use raep_conformance::reference_runtime::{operations, ReferenceRuntime};
-use raep_types::{AdvertisedCapability, ExtensionName};
+use raep_reference::*;
 
 #[test]
 fn host_extension_content_offers_without_an_operation_contract() {

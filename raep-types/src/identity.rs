@@ -75,56 +75,62 @@ pub enum Scope {
     Extension(ExtensionName),
 }
 /// Identifies a resource, not its owner or accessibility.
+///
+/// `Server`, `Session` and `Execution` are protocol-owned. Application
+/// resources are defined by the domain through `R`. Extension resources remain
+/// addressable to preserve the existing extension mechanism.
 #[derive(
     Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Eq, Hash, Ord, PartialOrd,
 )]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum ResourceRef {
+pub enum ResourceRef<R> {
     /// Authenticated discovery target, never an implicit grant.
     Server,
-    /// Agent variant.
-    Agent(AgentId),
     /// Session variant.
     Session(SessionId),
     /// Execution variant.
     Execution(ExecutionId),
-    /// Message variant.
-    Message(MessageId),
-    /// Extension variant.
+    /// Domain-defined resource variant.
+    Domain(R),
+    /// Extension resource variant.
     Extension(ExtensionResourceRef),
 }
 /// Applicable resource class.
+///
+/// `K` is the domain-defined applicability class; protocol-owned classes and
+/// extension resource classes remain explicit.
 #[derive(
     Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Eq, Hash, Ord, PartialOrd,
 )]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum ResourceKind {
+pub enum ResourceKind<K> {
     /// Discovery surface of the server.
     Server,
-    /// Agent variant.
-    Agent,
     /// Session variant.
     Session,
     /// Execution variant.
     Execution,
-    /// Message variant.
-    Message,
+    /// Domain-defined resource class.
+    Domain(K),
     /// Extension variant.
     Extension(ExtensionName),
 }
 /// Explicit session creation or access.
+///
+/// `T` is the domain-defined creation target. A session does not have to
+/// represent an AI agent; a domain may target any service or resource it owns.
 #[derive(
     Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Eq, Hash, Ord, PartialOrd,
 )]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum SessionTarget {
-    /// Create variant.
-    Create(AgentId),
+pub enum SessionTarget<T> {
+    /// Create a new session for a domain-defined target.
+    Create(T),
     /// Create using original host-issued evidence for a specific admission lifetime.
     /// Requires the scoped creation mechanism and renewed authorization.
     ScopedCreate {
-        /// Requested participant; the evidence must independently bind this agent.
-        agent: AgentId,
+        /// Requested domain target; the evidence must independently bind it.
+        target: T,
         /// Exact original evidence, not a grant or a replacement credential.
         evidence: AdmissionEvidence,
     },
@@ -218,17 +224,17 @@ pub enum ErrorCode {
     /// Extension variant.
     Extension(ExtensionName),
 }
-impl ResourceRef {
-    /// Class of this reference, for operation applicability checks only.
-    pub fn kind(&self) -> ResourceKind {
-        match self {
-            Self::Server => ResourceKind::Server,
-            Self::Agent(_) => ResourceKind::Agent,
-            Self::Session(_) => ResourceKind::Session,
-            Self::Execution(_) => ResourceKind::Execution,
-            Self::Message(_) => ResourceKind::Message,
-            Self::Extension(r) => ResourceKind::Extension(r.kind.clone()),
-        }
+/// Class of a domain-bound resource reference, used only for operation
+/// applicability checks.
+pub fn resource_kind<D: crate::Domain>(
+    resource: &ResourceRef<D::Resource>,
+) -> ResourceKind<D::ResourceKind> {
+    match resource {
+        ResourceRef::Server => ResourceKind::Server,
+        ResourceRef::Session(_) => ResourceKind::Session,
+        ResourceRef::Execution(_) => ResourceKind::Execution,
+        ResourceRef::Domain(value) => ResourceKind::Domain(D::resource_kind(value)),
+        ResourceRef::Extension(r) => ResourceKind::Extension(r.kind.clone()),
     }
 }
 /// Positive sequence. Beginning-of-stream is the absence of a cursor.

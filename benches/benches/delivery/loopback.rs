@@ -6,16 +6,16 @@ use criterion::Criterion;
 use futures_util::future::join_all;
 use raep_client::{Client, Delivery, Processed};
 use raep_conformance::reference_runtime::ReferenceRuntime;
+use raep_reference::*;
 use raep_server::{ProtocolServer, ServerConfig};
-use raep_types::*;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-type Peer = Client<WebSocketCarrier>;
+type Peer = Client<ReferenceDomain, WebSocketCarrier>;
 
-async fn receive(peer: &mut Peer) -> Processed {
+async fn receive(peer: &mut Peer) -> Processed<ReferenceDomain> {
     measured(measured(peer.receive().await).ok_or("connection closed"))
 }
 

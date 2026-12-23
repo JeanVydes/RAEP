@@ -2,14 +2,15 @@
 use super::*;
 use crate::operations::{OperationError, OperationRegistry};
 use raep_ports::{OperationHandler, OperationSpec};
-use raep_types::{
-    ContractVersion, ExtensionName, Idempotency, InvocationMode, InvocationOutcome, InvokeRequest,
-    OperationContractId, OperationDescriptor, ResourceKind, Scope, SideEffect,
+use raep_reference::{
+    CapabilitySet, ContractVersion, ExtensionName, Idempotency, InvocationMode, InvocationOutcome,
+    InvokeRequest, OperationContractId, OperationDescriptor, ReferenceDomain, ReferenceResource,
+    ResourceKind, Scope, SideEffect,
 };
 
 struct Counter(Arc<AtomicUsize>);
 
-impl OperationSpec for Counter {
+impl OperationSpec<ReferenceDomain> for Counter {
     type Input = u32;
     type Output = u32;
 
@@ -34,10 +35,10 @@ impl OperationSpec for Counter {
     }
 }
 
-impl OperationHandler for Counter {
+impl OperationHandler<ReferenceDomain> for Counter {
     fn invoke<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a ResourceRef,
         input: u32,
     ) -> RuntimeFuture<'a, InvocationOutcome<u32>> {
@@ -47,7 +48,7 @@ impl OperationHandler for Counter {
     }
 }
 
-async fn dispatch(f: &Fixture, window: ControllerWindow, accepted: bool) {
+async fn dispatch(f: &Fixture, window: ControllerWindow<ReferenceDomain>, accepted: bool) {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = Counter(calls.clone());
     let context = f.context();
@@ -58,7 +59,7 @@ async fn dispatch(f: &Fixture, window: ControllerWindow, accepted: bool) {
         resource: context.key().resource().clone(),
         input: 1.into(),
     };
-    let mut registry = OperationRegistry::new(1, 4096, 128);
+    let mut registry = OperationRegistry::<ReferenceDomain>::new(1, 4096, 128);
     registry.register(counter).unwrap();
     let lease = window.lease.clone();
     let outcome = registry.invoke(&context, &request, || window).await;

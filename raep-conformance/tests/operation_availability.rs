@@ -8,8 +8,8 @@ use raep_memory::MemoryAuthorizer;
 use raep_ports::{
     InvocationContext, OperationHandler, OperationSpec, RuntimeError, RuntimeFuture, ScopeCheck,
 };
+use raep_reference::*;
 use raep_server::operations::OperationRegistry;
-use raep_types::*;
 use serde_json::{json, Value};
 use std::sync::{Arc, RwLock};
 use tokio::sync::Notify;
@@ -34,7 +34,10 @@ fn descriptor(id: OperationContractId) -> OperationDescriptor {
         description: None,
         input_schema: Value::Null,
         output_schema: Value::Null,
-        resources: vec![ResourceKind::Agent, ResourceKind::Session],
+        resources: vec![
+            ResourceKind::Domain(ReferenceResourceKind::Agent),
+            ResourceKind::Session,
+        ],
         requires: CapabilitySet::new(),
         side_effect: SideEffect::ReadOnly,
         mode: InvocationMode::Immediate,
@@ -65,17 +68,17 @@ impl Deployment {
 type Installed = Arc<RwLock<Vec<Arc<Deployment>>>>;
 
 struct Label(OperationContractId, Installed);
-impl OperationSpec for Label {
+impl OperationSpec<ReferenceDomain> for Label {
     type Input = ();
     type Output = String;
     fn descriptor(&self) -> OperationDescriptor {
         descriptor(self.0.clone())
     }
 }
-impl OperationHandler for Label {
+impl OperationHandler<ReferenceDomain> for Label {
     fn invoke<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         target: &'a ResourceRef,
         (): (),
     ) -> RuntimeFuture<'a, InvocationOutcome<String>> {
@@ -98,17 +101,17 @@ impl OperationHandler for Label {
 
 // Optional application contract, not a new standard discovery method.
 struct Available(Installed);
-impl OperationSpec for Available {
+impl OperationSpec<ReferenceDomain> for Available {
     type Input = ();
     type Output = Vec<OperationContractId>;
     fn descriptor(&self) -> OperationDescriptor {
         descriptor(available())
     }
 }
-impl OperationHandler for Available {
+impl OperationHandler<ReferenceDomain> for Available {
     fn invoke<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         target: &'a ResourceRef,
         (): (),
     ) -> RuntimeFuture<'a, InvocationOutcome<Self::Output>> {
@@ -136,7 +139,7 @@ struct Host {
 impl Host {
     async fn new() -> Self {
         let installed = Installed::default();
-        let mut registry = OperationRegistry::new(3, 16384, 65536);
+        let mut registry = OperationRegistry::<ReferenceDomain>::new(3, 16384, 65536);
         for version in ["1", "2"] {
             registry
                 .register(Label(label(version), installed.clone()))
@@ -149,7 +152,7 @@ impl Host {
         )
         .await;
         let session = ResourceRef::Session(binding.session.clone());
-        let agent = ResourceRef::Agent(AgentId::new("demo").unwrap());
+        let agent = ResourceRef::Domain(ReferenceResource::Agent(AgentId::new("demo").unwrap()));
         Self {
             peer,
             binding,
@@ -158,12 +161,12 @@ impl Host {
             installed,
         }
     }
-    fn grants(&self) -> MemoryAuthorizer {
-        let mut policy = MemoryAuthorizer::default();
+    fn grants(&self) -> MemoryAuthorizer<ReferenceResource> {
+        let mut policy = MemoryAuthorizer::<ReferenceResource>::default();
         let mut grant = |scope, resource, operation| {
             policy.grant(
                 self.peer.connection.principal().clone(),
-                ScopeCheck {
+                ScopeCheck::<ReferenceResource> {
                     scope,
                     resource,
                     operation,

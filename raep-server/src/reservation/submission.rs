@@ -2,7 +2,7 @@
 //! durable recovery. It is never reconstructed from the current peer.
 use super::{AdmittedOperation, OperationIntent, OperationReceipt, Session};
 use raep_ports::{DurableAdmission, InvocationContext, PendingSubmission};
-use raep_types::CapabilitySet;
+use raep_types::{CapabilitySet, Domain};
 
 /// Only a reclaimed durable submission requires receipt-only dispatch.
 pub(crate) enum SubmissionPath {
@@ -12,11 +12,11 @@ pub(crate) enum SubmissionPath {
 
 /// Under the session permit, the journal's atomic decision must agree
 /// with the prepared projection. Never redispatch an inconsistent record.
-pub(super) fn path(
-    session: &Session,
-    result: &DurableAdmission,
-    receipt: &OperationReceipt,
-    intent: &OperationIntent,
+pub(super) fn path<D: Domain>(
+    session: &Session<D>,
+    result: &DurableAdmission<D>,
+    receipt: &OperationReceipt<D>,
+    intent: &OperationIntent<D>,
 ) -> Result<SubmissionPath, super::ServerError> {
     let OperationIntent::Submission { input, .. } = intent else {
         return Ok(SubmissionPath::Dispatch);
@@ -38,10 +38,10 @@ pub(super) fn path(
 }
 
 /// Called only after successful reservation, under the ordered session permit.
-pub(super) fn bind(
-    session: &Session,
-    receipt: &OperationReceipt,
-    intent: &OperationIntent,
+pub(super) fn bind<D: Domain>(
+    session: &Session<D>,
+    receipt: &OperationReceipt<D>,
+    intent: &OperationIntent<D>,
 ) -> Option<Box<CapabilitySet>> {
     let OperationIntent::Submission { input, negotiated } = intent else {
         return None;
@@ -63,8 +63,8 @@ pub(super) fn bind(
     Some(Box::new(negotiated.clone()))
 }
 
-impl AdmittedOperation {
-    pub(crate) fn context(&self, peer: &CapabilitySet) -> InvocationContext {
+impl<D: Domain> AdmittedOperation<D> {
+    pub(crate) fn context(&self, peer: &CapabilitySet) -> InvocationContext<D::Resource> {
         InvocationContext::new(
             self.receipt.key.clone(),
             self.receipt.fingerprint.clone(),

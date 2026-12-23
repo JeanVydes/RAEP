@@ -32,7 +32,10 @@ impl DurableFixture {
     }
 
     /// Inspect the crash window without acquiring a lease or turning pending work indeterminate.
-    pub fn inspect(&self, session: &str) -> Result<(u64, PendingWork), DurableStorageError> {
+    pub fn inspect(
+        &self,
+        session: &str,
+    ) -> Result<(u64, PendingWork<ReferenceDomain>), DurableStorageError> {
         match self.load()?.sessions.get(session) {
             Some(s) => Ok((s.high_water(), s.pending(4096)?)),
             None => Ok((0, PendingWork::default())),

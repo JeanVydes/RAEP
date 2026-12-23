@@ -49,9 +49,11 @@ pub enum Idempotency {
 
 /// Public metadata of one runtime operation.
 /// Validate at registration with the effective limits, before schema compilation.
+///
+/// `K` is the domain-defined resource applicability class.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct OperationDescriptor {
+pub struct OperationDescriptor<K> {
     /// Stable identity, namespaced for extensions.
     pub id: OperationContractId,
     /// Scope required in addition to operation and resource checks.
@@ -65,7 +67,7 @@ pub struct OperationDescriptor {
     /// JSON Schema of the output.
     pub output_schema: Value,
     /// Resource kinds the operation applies to.
-    pub resources: Vec<ResourceKind>,
+    pub resources: Vec<ResourceKind<K>>,
     /// Capabilities required to invoke it.
     pub requires: CapabilitySet,
     /// What it does to the world.
@@ -86,7 +88,7 @@ pub const MAX_SCHEMA_BYTES: usize = 64 * 1024;
 /// exhaust the stack while it is walked.
 pub const MAX_SCHEMA_DEPTH: usize = 128;
 
-impl OperationDescriptor {
+impl<K> OperationDescriptor<K> {
     /// Validate local resource bounds and reference policy. The registry must
     /// additionally compile both schemas with a Draft 2020-12 validator.
     pub fn validate(&self, max_schema_bytes: usize) -> Result<(), DescriptorError> {

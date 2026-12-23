@@ -1,6 +1,6 @@
 //! Exercise the typed cancellation handoff with the existing controller window.
 use super::*;
-use raep_types::Message;
+use raep_reference::Message;
 
 struct OwnedExecution {
     id: ExecutionId,
@@ -19,7 +19,7 @@ impl OwnedExecution {
         }
     }
 
-    fn context(&self, f: &Fixture) -> InvocationContext {
+    fn context(&self, f: &Fixture) -> InvocationContext<ReferenceResource> {
         let key = OperationKey::new(
             f.connection.principal().clone(),
             ResourceRef::Execution(self.id.clone()),
@@ -29,10 +29,10 @@ impl OwnedExecution {
     }
 }
 
-impl ExecutionControl for OwnedExecution {
+impl ExecutionControl<ReferenceDomain> for OwnedExecution {
     fn submit<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a SessionId,
         _: Message,
     ) -> RuntimeFuture<'a, ExecutionId> {
@@ -41,7 +41,7 @@ impl ExecutionControl for OwnedExecution {
 
     fn cancel<'a>(
         &'a self,
-        context: &'a InvocationContext,
+        context: &'a InvocationContext<ReferenceResource>,
         id: &'a ExecutionId,
     ) -> RuntimeFuture<'a, ()> {
         assert_eq!(id, &self.id);

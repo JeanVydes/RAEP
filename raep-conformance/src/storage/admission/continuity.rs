@@ -2,7 +2,10 @@
 use super::*;
 
 impl Suite<'_> {
-    pub(in crate::storage) async fn check_sequence(&self, active: &JournalEntry) -> Check {
+    pub(in crate::storage) async fn check_sequence(
+        &self,
+        active: &JournalEntry<ReferenceDomain>,
+    ) -> Check {
         for entry in [
             active.clone(),
             self.phase(4, ExecutionLifecycle::Cancelling)?,
@@ -30,7 +33,10 @@ impl Suite<'_> {
         Ok(())
     }
 
-    pub(in crate::storage) async fn require_live_receipt(&self, r: &OperationReservation) -> Check {
+    pub(in crate::storage) async fn require_live_receipt(
+        &self,
+        r: &OperationReservation<ReferenceDomain>,
+    ) -> Check {
         let mut retry = r.clone();
         retry.now_millis = NOW + RETENTION + 1;
         let accepted = Response::Accepted(ExecutionAccepted {
@@ -46,7 +52,7 @@ impl Suite<'_> {
 
     pub(in crate::storage) async fn check_retirement(
         &mut self,
-        mut r: OperationReservation,
+        mut r: OperationReservation<ReferenceDomain>,
     ) -> Check {
         r.now_millis = NOW + 2 * RETENTION;
         self.require(&r, DurableAdmission::Fresh, "terminal outcome retention")

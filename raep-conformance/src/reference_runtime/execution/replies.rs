@@ -1,9 +1,9 @@
 //! Both authority paths commit at most one matching answer.
 use super::*;
-impl InteractionAccess for ReferenceRuntime {
+impl InteractionAccess<ReferenceDomain> for ReferenceRuntime {
     fn respond<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
         requested: &'a InteractionId,
         answer: InteractionAnswer,
@@ -16,13 +16,13 @@ impl InteractionAccess for ReferenceRuntime {
         })
     }
 }
-impl raep_ports::ClientTools for ReferenceRuntime {
+impl raep_ports::ClientTools<ReferenceDomain> for ReferenceRuntime {
     fn settle<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
         requested: &'a InteractionId,
-        result: ToolSettlement,
+        result: InteractionAnswer,
     ) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
             if !matches!(self.profile, Profile::ClientTools)
@@ -30,19 +30,14 @@ impl raep_ports::ClientTools for ReferenceRuntime {
             {
                 return Err(RuntimeError::Unsupported);
             }
-            self.resolve_interaction(
-                ctx,
-                session,
-                requested,
-                InteractionAnswer::ClientTool(result),
-            )
+            self.resolve_interaction(ctx, session, requested, result)
         })
     }
 }
 impl ReferenceRuntime {
     fn resolve_interaction(
         &self,
-        ctx: &InvocationContext,
+        ctx: &InvocationContext<ReferenceResource>,
         session: &SessionId,
         requested: &InteractionId,
         answer: InteractionAnswer,
@@ -77,7 +72,10 @@ impl ReferenceRuntime {
                 InteractionAnswer::ClientTool(result) => {
                     run.events.push(Event::Tool(Observed {
                         execution: id.clone(),
-                        value: ToolObservation::Settled(result),
+                        value: ToolObservation::Settled {
+                            id: result.id,
+                            result: result.result,
+                        },
                     }));
                     run.answer(id, 1);
                 }
