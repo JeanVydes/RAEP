@@ -284,13 +284,20 @@ async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
     let (response, delivery) = server
         .dispatch_ordered_with_delivery(
             &connection,
-            Envelope::new(FrameId::generate(), 0, (), Request::Invoke(failed)),
+            Envelope::new(FrameId::generate(), 0, (), Request::Invoke(failed.clone())),
             &grants,
             0,
             None,
         )
         .await;
     assert!(matches!(response.message, Response::Rejected(_)));
+    let reads_before = reads.load(Ordering::SeqCst);
+    assert!(matches!(
+        dispatch(Request::Invoke(failed)).await,
+        Response::Rejected(_)
+    ));
+    assert_eq!(reads.load(Ordering::SeqCst), reads_before);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     let delivery = delivery.expect("admitted failure must carry a binding");
     allowed.store(false, Ordering::SeqCst);
     assert!(server

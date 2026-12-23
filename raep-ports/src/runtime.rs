@@ -15,7 +15,7 @@ mod operation;
 pub use operation::{OperationHandler, OperationSpec};
 mod error;
 pub use controller::{ControllerAdmission, ControllerCheck, ControllerLease, InteractionAccess};
-pub use error::{Recovery, RuntimeError};
+pub use error::{Recovery, RetainedResultState, RuntimeError};
 
 /// Admission metadata. The stable key is always available for correlation.
 /// For non-idempotent operations this does not imply permission to retry.

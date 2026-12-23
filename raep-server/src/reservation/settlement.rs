@@ -61,7 +61,9 @@ impl AdmittedOperation {
                     } else {
                         None
                     };
-                    if reconcile {
+                    if reconcile
+                        && matches!(&outcome, Response::Invoked(InvocationOutcome::Returned(_)))
+                    {
                         state.admission.settle_reconciled(key, now)?;
                     } else {
                         state.admission.settle(key, outcome.clone(), now)?;

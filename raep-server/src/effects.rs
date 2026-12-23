@@ -75,6 +75,24 @@ impl From<RuntimeError> for EffectFailure {
     fn from(error: RuntimeError) -> Self {
         use StandardErrorCode as Code;
         let (code, message) = match error {
+            RuntimeError::ResultUnavailable { state } => match state {
+                raep_ports::RetainedResultState::Pending => {
+                    (Code::InvalidPrecondition, "retained result is pending")
+                }
+                raep_ports::RetainedResultState::Expired => {
+                    (Code::ReplayUnavailable, "retained result expired")
+                }
+                raep_ports::RetainedResultState::Failed => {
+                    (Code::BackendFailure, "retained operation failed")
+                }
+                raep_ports::RetainedResultState::Cancelled => {
+                    (Code::Cancelled, "retained operation cancelled")
+                }
+                raep_ports::RetainedResultState::Indeterminate => return Self::unknown_effect(),
+                raep_ports::RetainedResultState::NotRetained => {
+                    (Code::Unsupported, "result was not retained")
+                }
+            },
             RuntimeError::OutcomeUnknown { .. } => return Self::unknown_effect(),
             RuntimeError::Unsupported => (Code::Unsupported, "runtime operation is unsupported"),
             RuntimeError::InvalidIdentifier => (Code::MalformedRequest, "invalid identifier"),
