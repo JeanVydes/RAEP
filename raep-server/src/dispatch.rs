@@ -100,6 +100,7 @@ impl ProtocolServer {
                 .unwrap_or(usize::MAX),
         };
         let clock = RequestClock::new(now_millis);
+        let delivery = self.invocation_delivery_authority(&frame.message);
         let result = self
             .dispatch_request(
                 connection,
@@ -110,6 +111,13 @@ impl ProtocolServer {
                 barrier,
             )
             .await;
+        let result = match (result, delivery) {
+            (Ok(response @ Response::Invoked(_)), Some(authority)) => self
+                .authorize_invocation_delivery(authorizer, connection, &authority, &clock)
+                .await
+                .map(|()| response),
+            (result, _) => result,
+        };
         // Never disclose a completed projection or receipt over a context
         // that expired or was released while the runtime was working.
         let result = result.and_then(|response| {
@@ -237,7 +245,7 @@ impl ProtocolServer {
         }
     }
 
-    fn require_mode(
+    pub(crate) fn require_mode(
         &self,
         connection: &ConnectionContext,
         session: &Session,
