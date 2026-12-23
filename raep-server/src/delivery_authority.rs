@@ -4,7 +4,7 @@ use crate::{
     connection::ConnectionContext, dispatch::RequestClock, server::ProtocolServer, ServerError,
 };
 use raep_ports::Authorizer;
-use raep_types::{AttachmentId, Request};
+use raep_types::{AttachmentId, Request, Response};
 
 pub(crate) struct InvocationDelivery {
     attachment: AttachmentId,
@@ -13,6 +13,23 @@ pub(crate) struct InvocationDelivery {
 }
 
 impl ProtocolServer {
+    pub(crate) async fn finish_invocation_delivery<A: Authorizer + Sync>(
+        &self,
+        authorizer: &A,
+        connection: &ConnectionContext,
+        delivery: Option<InvocationDelivery>,
+        clock: &RequestClock,
+        result: Result<Response, ServerError>,
+    ) -> Result<Response, ServerError> {
+        match (result, delivery) {
+            (Ok(response @ Response::Invoked(_)), Some(authority)) => {
+                self.authorize_invocation_delivery(authorizer, connection, &authority, clock)
+                    .await?;
+                Ok(response)
+            }
+            (result, _) => result,
+        }
+    }
     pub(crate) fn invocation_delivery_authority(
         &self,
         request: &Request,

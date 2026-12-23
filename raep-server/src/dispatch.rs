@@ -111,15 +111,10 @@ impl ProtocolServer {
                 barrier,
             )
             .await;
-        let result = match (result, delivery) {
-            (Ok(response @ Response::Invoked(_)), Some(authority)) => self
-                .authorize_invocation_delivery(authorizer, connection, &authority, &clock)
-                .await
-                .map(|()| response),
-            (result, _) => result,
-        };
-        // Never disclose a completed projection or receipt over a context
-        // that expired or was released while the runtime was working.
+        let result = self
+            .finish_invocation_delivery(authorizer, connection, delivery, &clock, result)
+            .await;
+        // Reject a connection released or expired while the runtime was working.
         let result = result.and_then(|response| {
             self.validate_connection(connection, clock.now()?)?;
             Ok(response)
