@@ -58,6 +58,7 @@ struct Work {
     contract: OperationContractId,
     allowed: Arc<AtomicBool>,
     calls: Arc<AtomicUsize>,
+    revoke_on_work: Arc<AtomicBool>,
 }
 
 impl OperationSpec for Work {
@@ -89,7 +90,9 @@ impl OperationHandler for Work {
     ) -> RuntimeFuture<'a, InvocationOutcome<Value>> {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            self.allowed.store(false, Ordering::SeqCst);
+            if self.revoke_on_work.load(Ordering::SeqCst) {
+                self.allowed.store(false, Ordering::SeqCst);
+            }
             if input == json!(true) {
                 return Err(RuntimeError::Failed {
                     message: "private failure".into(),
@@ -105,6 +108,7 @@ impl OperationHandler for Work {
 async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
     let allowed = Arc::new(AtomicBool::new(true));
     let calls = Arc::new(AtomicUsize::new(0));
+    let revoke_on_work = Arc::new(AtomicBool::new(true));
     let contract = OperationContractId {
         name: ExtensionName::new("demo.read").unwrap(),
         version: ContractVersion::new("1").unwrap(),
@@ -121,6 +125,7 @@ async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
             contract: contract.clone(),
             allowed: allowed.clone(),
             calls: calls.clone(),
+            revoke_on_work: revoke_on_work.clone(),
         })
         .unwrap();
     let runtime = RuntimeBinding::new(
@@ -210,8 +215,18 @@ async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
     failed.input = json!(true);
     allowed.store(true, Ordering::SeqCst);
     grants.checks.store(0, Ordering::SeqCst);
+    let (denied, no_delivery) = server
+        .dispatch_ordered_with_delivery(
+            &connection,
+            Envelope::new(FrameId::generate(), 0, (), Request::Invoke(failed.clone())),
+            &grants,
+            0,
+            None,
+        )
+        .await;
+    assert!(no_delivery.is_none());
     assert!(matches!(
-        dispatch(Request::Invoke(failed.clone())).await,
+        denied.message,
         Response::Rejected(raep_types::ProtocolError {
             code: raep_types::ErrorCode::Standard(raep_types::StandardErrorCode::Forbidden),
             ..
@@ -222,11 +237,34 @@ async fn revoked_invocation_and_replay_do_not_disclose_the_result() {
     grants.deny_all.store(true, Ordering::SeqCst);
     failed.resource = ResourceRef::Execution(ExecutionId::generate());
     assert!(matches!(
-        dispatch(Request::Invoke(failed)).await,
+        dispatch(Request::Invoke(failed.clone())).await,
         Response::Rejected(raep_types::ProtocolError {
             code: raep_types::ErrorCode::Standard(raep_types::StandardErrorCode::Forbidden),
             ..
         })
     ));
     assert_eq!(host.belongs_calls.load(Ordering::SeqCst), 0);
+    // A settled failure also needs a handoff binding, unlike a prior denial.
+    grants.deny_all.store(false, Ordering::SeqCst);
+    allowed.store(true, Ordering::SeqCst);
+    grants.checks.store(10, Ordering::SeqCst);
+    revoke_on_work.store(false, Ordering::SeqCst);
+    failed.resource = ResourceRef::Session(SessionId::new("demo").unwrap());
+    failed.invocation = InvocationId::generate();
+    let (response, delivery) = server
+        .dispatch_ordered_with_delivery(
+            &connection,
+            Envelope::new(FrameId::generate(), 0, (), Request::Invoke(failed)),
+            &grants,
+            0,
+            None,
+        )
+        .await;
+    assert!(matches!(response.message, Response::Rejected(_)));
+    let delivery = delivery.expect("admitted failure must carry a binding");
+    allowed.store(false, Ordering::SeqCst);
+    assert!(server
+        .check_invocation_delivery(&grants, &connection, &delivery, 0)
+        .await
+        .is_err());
 }

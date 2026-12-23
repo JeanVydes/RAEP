@@ -18,6 +18,7 @@ mod connection;
 mod control;
 mod create_scopes;
 mod delivery_authority;
+mod delivery_dispatch;
 mod effects;
 mod error;
 mod observations;

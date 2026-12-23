@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use raep_ports::{Authorization, Authorizer, ScopeCheck};
-use raep_types::{AttachMode, Correlation, Envelope, FrameId, Request, ResourceRef, Response};
+use raep_types::{AttachMode, Envelope, Request, ResourceRef, Response};
 
 use crate::{
     bounds::ReplyLimit,
@@ -93,53 +93,12 @@ impl ProtocolServer {
         now_millis: i64,
         barrier: Option<AdmissionBarrier>,
     ) -> Envelope<Response> {
-        let read = crate::request_policy::is_query_only(&frame.message);
-        let reply = ReplyLimit {
-            request: frame.header.id,
-            bytes: usize::try_from(self.config().connection.frame_bytes.get())
-                .unwrap_or(usize::MAX),
-        };
-        let clock = RequestClock::new(now_millis);
-        let delivery = self.invocation_delivery_authority(&frame.message);
-        let result = self
-            .dispatch_request(
-                connection,
-                frame.message,
-                authorizer,
-                &clock,
-                &reply,
-                barrier,
-            )
-            .await;
-        let result = self
-            .finish_invocation_delivery(authorizer, connection, delivery, &clock, result)
-            .await;
-        // Reject a connection released or expired while the runtime was working.
-        let result = result.and_then(|response| {
-            self.validate_connection(connection, clock.now()?)?;
-            Ok(response)
-        });
-        let response = result.unwrap_or_else(|error| Response::Rejected(error.protocol_error()));
-        let mut output = Envelope::new(
-            FrameId::generate(),
-            clock.now().unwrap_or(now_millis),
-            Correlation {
-                request: reply.request,
-            },
-            response,
-        );
-        if crate::encoded_size(&output, reply.bytes).is_none() {
-            let error = if read {
-                ServerError::TaskLimit
-            } else {
-                ServerError::Indeterminate
-            };
-            output.message = Response::Rejected(error.protocol_error());
-        }
-        output
+        self.dispatch_ordered_with_delivery(connection, frame, authorizer, now_millis, barrier)
+            .await
+            .0
     }
 
-    async fn dispatch_request<A: Authorizer + Sync>(
+    pub(crate) async fn dispatch_request<A: Authorizer + Sync>(
         &self,
         connection: &ConnectionContext,
         request: Request,

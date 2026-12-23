@@ -18,22 +18,23 @@ impl ProtocolServer {
         &self,
         authorizer: &A,
         connection: &ConnectionContext,
-        delivery: Option<InvocationDelivery>,
+        delivery: Option<&InvocationDelivery>,
         clock: &RequestClock,
         result: Result<Response, ServerError>,
     ) -> Result<Response, ServerError> {
         match (result, delivery) {
             (Ok(response), Some(authority)) => {
-                self.authorize_invocation_delivery(authorizer, connection, &authority, clock)
+                self.authorize_invocation_delivery(authorizer, connection, authority, clock)
                     .await?;
                 Ok(response)
             }
             (result, _) => result,
         }
     }
-    /// Capture the binding of an invocation before dispatch. This grants no access.
-    #[must_use]
-    pub fn invocation_delivery_authority(&self, request: &Request) -> Option<InvocationDelivery> {
+    pub(crate) fn invocation_delivery_authority(
+        &self,
+        request: &Request,
+    ) -> Option<InvocationDelivery> {
         let Request::Invoke(input) = request else {
             return None;
         };

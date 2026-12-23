@@ -70,13 +70,18 @@ pub(crate) async fn commands<A: Authorizer + Sync, U: Authenticator>(
             };
             match other {
                 Frame::Request(request) => {
-                    let delivery = state.server.invocation_delivery_authority(&request.message);
-                    let response = state
+                    let (response, delivery) = state
                         .server
-                        .dispatch(&context, request, &state.authorizer, now())
+                        .dispatch_ordered_with_delivery(
+                            &context,
+                            request,
+                            &state.authorizer,
+                            now(),
+                            None,
+                        )
                         .await;
-                    let denied = match (delivery, &response.message) {
-                        (Some(delivery), Reply::Invoked(_)) => state
+                    let denied = match delivery {
+                        Some(delivery) => state
                             .server
                             .check_invocation_delivery(
                                 &state.authorizer,
@@ -86,7 +91,7 @@ pub(crate) async fn commands<A: Authorizer + Sync, U: Authenticator>(
                             )
                             .await
                             .is_err(),
-                        _ => false,
+                        None => false,
                     };
                     if denied {
                         reject(id, failure(Code::Forbidden, "invocation authority changed"))
