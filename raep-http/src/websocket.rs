@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use raep_ports::{Authentication, Authenticator, Authorizer};
-use raep_server::{dispatch::AdmissionBarrier, ConnectionContext};
+use raep_server::{dispatch::AdmissionBarrier, ConnectionContext, InvocationDelivery};
 use raep_types::{
     AttachMode, AttachmentId, Control, DeliveryInterrupted, Domain, Envelope, Event, Frame,
     FrameId, ProtocolError, Request, Response as Reply, StandardErrorCode as Code,
@@ -99,6 +99,7 @@ fn current_projection<D: Domain>(
 struct Completion<D: Domain> {
     answer: Option<Frame<D>>,
     replay: Option<AttachmentId>,
+    delivery: Option<InvocationDelivery<D>>,
 }
 
 struct Owner<D: Domain, A, U> {
@@ -188,9 +189,22 @@ where
         if let Some(id) = completion.replay {
             self.renew(id)
         }
-        let Some(frame) = completion.answer else {
+        let Some(mut frame) = completion.answer else {
             return Ok(());
         };
+        if let (Some(delivery), Frame::Response(answer)) = (completion.delivery.as_ref(), &frame) {
+            if let Err(error) = self
+                .state
+                .server
+                .check_invocation_delivery(&self.state.authorizer, &self.context, delivery, now())
+                .await
+            {
+                frame = reject(
+                    answer.header.metadata.request.clone(),
+                    error.protocol_error(),
+                );
+            }
+        }
         if let Frame::Response(answer) = &frame {
             match &answer.message {
                 Reply::Attached(binding) if !self.readers.contains_key(&binding.attachment) => {

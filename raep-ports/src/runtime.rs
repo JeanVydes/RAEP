@@ -6,14 +6,16 @@ use crate::BoxFuture;
 use raep_core::{Fingerprint, OperationKey};
 pub use raep_types::ExecutionId;
 use raep_types::{
-    CapabilitySet, Domain, DomainAgentDescriptor, Event, InteractionId, InvocationId,
-    OperationDescriptor, Principal, ResourceId, ResourceRef, ResourceResult, SessionId,
-    SteerRequest, SteeringUpdate, StreamInputRequest, TransferRequest, View,
+    CapabilitySet, Domain, DomainAgentDescriptor, Event, InteractionId, InvocationId, Principal,
+    ResourceId, ResourceRef, ResourceResult, SessionId, SteerRequest, SteeringUpdate,
+    StreamInputRequest, TransferRequest, View,
 };
 mod controller;
+mod operation;
+pub use operation::{OperationHandler, OperationSpec};
 mod error;
 pub use controller::{ControllerAdmission, ControllerCheck, ControllerLease, InteractionAccess};
-pub use error::{Recovery, RuntimeError};
+pub use error::{Recovery, RetainedResultState, RuntimeError};
 
 /// Admission metadata. The stable key is always available for correlation.
 /// For non-idempotent operations this does not imply permission to retry.
@@ -232,34 +234,6 @@ pub trait ContentTransfer<D: Domain>: Send + Sync {
         ctx: &'a InvocationContext<D::Resource>,
         request: &'a TransferRequest<D>,
     ) -> RuntimeFuture<'a, ResourceId>;
-}
-
-/// Contract authored by one runtime extension. Only wire registration adds
-/// serialization and schema constraints to the associated types.
-pub trait OperationSpec<D: Domain> {
-    /// Validated data received by this handler.
-    type Input;
-    /// Immediate result or final value of a started execution.
-    type Output;
-    /// Public metadata. For typed registration, both schemas are generated
-    /// from the associated types rather than trusted from the descriptor.
-    fn descriptor(&self) -> OperationDescriptor<D::ResourceKind>;
-}
-
-/// Handler shared by concurrent callers. The server authenticates, authorizes
-/// and admits before dispatch. The future borrows the invocation and resource,
-/// owns the validated input and is Send. Dropping it cannot reverse an effect;
-/// report uncertainty with [`RuntimeError::OutcomeUnknown`]. For request-key
-/// idempotency, persist a stable result before returning. Non-idempotent calls
-/// are never automatically repeated after an ambiguous result.
-pub trait OperationHandler<D: Domain>: OperationSpec<D> + Send + Sync {
-    /// Returns a typed result or the execution that will publish it.
-    fn invoke<'a>(
-        &'a self,
-        context: &'a InvocationContext<D::Resource>,
-        resource: &'a ResourceRef<D::Resource>,
-        input: Self::Input,
-    ) -> RuntimeFuture<'a, raep_types::InvocationOutcome<Self::Output>>;
 }
 
 /// Optional authorized client execution. The server must match and consume

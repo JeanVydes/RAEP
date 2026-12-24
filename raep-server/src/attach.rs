@@ -160,7 +160,8 @@ impl<D: Domain> ProtocolServer<D> {
                 Ok(id) => id,
                 Err(error) if worker_pin.is_some() => {
                     return match crate::effects::EffectFailure::from(error) {
-                        crate::effects::EffectFailure::Rejected(reason) => {
+                        crate::effects::EffectFailure::Rejected(reason)
+                        | crate::effects::EffectFailure::Pending(reason) => {
                             pending.complete(Err(reason.clone()), clock.now()?)?;
                             Err(ServerError::Wire(reason))
                         }
