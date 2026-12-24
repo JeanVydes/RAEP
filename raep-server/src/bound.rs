@@ -51,6 +51,12 @@ impl<D: Domain> ProtocolServer<D> {
         );
         let receipt = OperationReceipt::new(&request, key)?;
         let contract = descriptor.map(|operation| operation.id.clone());
+        let reconcile = contract
+            .as_ref()
+            .is_some_and(|id| self.runtime.operations().reconciles(id));
+        if reconcile && self.journal.is_some() {
+            return Err(ServerError::Runtime(raep_ports::RuntimeError::Unsupported));
+        }
         let retry = matches!(&request, Request::Submit(_))
             || descriptor.is_some_and(|d| {
                 matches!(d.idempotency, Idempotency::RequestId | Idempotency::Natural)
@@ -105,6 +111,18 @@ impl<D: Domain> ProtocolServer<D> {
                     release(&mut barrier);
                     return Ok(response);
                 }
+                AdmissionResult::Reconcile(receipt) => {
+                    release(&mut barrier);
+                    let Request::Invoke(input) = request else {
+                        return Err(ServerError::Indeterminate);
+                    };
+                    let context = raep_ports::InvocationContext::new(
+                        receipt.key,
+                        receipt.fingerprint,
+                        connection.capabilities().clone(),
+                    );
+                    return Ok(effects::reconcile_invocation(&runtime, &context, &input).await);
+                }
                 AdmissionResult::Execute(admitted) => admitted,
             };
             release(&mut barrier);
@@ -122,7 +140,13 @@ impl<D: Domain> ProtocolServer<D> {
                 }
             };
             let response = admitted
-                .settle(contract, result, crate::control::wall_millis()?, &reply)
+                .settle(
+                    contract,
+                    reconcile,
+                    result,
+                    crate::control::wall_millis()?,
+                    &reply,
+                )
                 .await?;
             Ok::<Response<D>, ServerError>(response)
         })?;

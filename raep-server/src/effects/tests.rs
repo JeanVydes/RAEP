@@ -67,6 +67,51 @@ fn invalid_results_after_dispatch_are_indeterminate_not_rejections() {
 }
 
 #[test]
+fn retained_result_states_map_to_distinct_categories_and_recovery() {
+    use raep_ports::{Recovery, RetainedResultState as State};
+    use raep_reference::ReferenceDomain;
+    use raep_types::StandardErrorCode as Code;
+
+    let cases = [
+        (
+            State::Pending,
+            Code::InvalidPrecondition,
+            Recovery::Reconcile,
+        ),
+        (
+            State::Expired,
+            Code::ReplayUnavailable,
+            Recovery::DoNotRetry,
+        ),
+        (State::Failed, Code::BackendFailure, Recovery::DoNotRetry),
+        (State::Cancelled, Code::Cancelled, Recovery::DoNotRetry),
+        (
+            State::Indeterminate,
+            Code::Indeterminate,
+            Recovery::Reconcile,
+        ),
+        (State::NotRetained, Code::Unsupported, Recovery::DoNotRetry),
+    ];
+    for (state, expected_code, expected_recovery) in cases {
+        let error = RuntimeError::ResultUnavailable { state };
+        assert_eq!(error.recovery(), expected_recovery);
+        let failure = EffectFailure::from(error);
+        match state {
+            State::Pending => assert!(matches!(failure, EffectFailure::Pending(_))),
+            State::Indeterminate => assert!(matches!(failure, EffectFailure::Indeterminate(_))),
+            _ => assert!(matches!(failure, EffectFailure::Rejected(_))),
+        }
+        let Response::Rejected(proto) = failure.into_response::<ReferenceDomain>() else {
+            panic!("expected rejected response for {state:?}");
+        };
+        assert_eq!(proto.code, ErrorCode::Standard(expected_code.clone()));
+        let wire =
+            crate::ServerError::Runtime(RuntimeError::ResultUnavailable { state }).protocol_error();
+        assert_eq!(wire.code, ErrorCode::Standard(expected_code));
+    }
+}
+
+#[test]
 fn scoped_target_requires_selection_within_core_attach() {
     let attach = AttachRequest {
         target: SessionTarget::ScopedCreate {

@@ -1,7 +1,6 @@
 //! One reservation over a volatile or fenced durable session. The store is
 //! the receipt authority for a durable session; the local registry is then
 //! never consulted for operation admission.
-
 use std::sync::Arc;
 
 mod controller;
@@ -51,6 +50,7 @@ pub(crate) struct AdmissionPlan<'a, D: Domain> {
 pub(crate) enum AdmissionResult<D: Domain> {
     Execute(Box<AdmittedOperation<D>>),
     Replay(Response<D>),
+    Reconcile(OperationReceipt<D>),
 }
 
 enum ReservationOwner<D: Domain> {
@@ -267,6 +267,7 @@ impl<D: Domain> ProtocolServer<D> {
                 })))
             }
             Decision::Replay { outcome, .. } => Ok(AdmissionResult::Replay(*outcome)),
+            Decision::Reconcile(receipt) => Ok(AdmissionResult::Reconcile(receipt)),
             Decision::Duplicate => Err(ServerError::OperationInFlight),
             Decision::Indeterminate { .. } => Err(ServerError::Indeterminate),
         }

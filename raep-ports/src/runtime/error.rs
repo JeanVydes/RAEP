@@ -1,8 +1,30 @@
 use std::fmt;
 
+/// Authorized state of an unavailable retained result.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum RetainedResultState {
+    /// Execution has not settled.
+    Pending,
+    /// The result lifetime elapsed.
+    Expired,
+    /// Execution failed.
+    Failed,
+    /// Execution was cancelled.
+    Cancelled,
+    /// The outcome could not be established.
+    Indeterminate,
+    /// This operation did not retain a result.
+    NotRetained,
+}
+
 /// The transport-neutral result of a runtime capability call.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RuntimeError {
+    /// An authorized retained result is currently unavailable.
+    ResultUnavailable {
+        /// The authoritative result state.
+        state: RetainedResultState,
+    },
     /// The runtime does not implement the requested capability.
     Unsupported,
     /// An identifier was empty or too long.
@@ -36,6 +58,17 @@ pub enum RuntimeError {
 impl fmt::Display for RuntimeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ResultUnavailable { state } => {
+                let label = match state {
+                    RetainedResultState::Pending => "pending",
+                    RetainedResultState::Expired => "expired",
+                    RetainedResultState::Failed => "failed",
+                    RetainedResultState::Cancelled => "cancelled",
+                    RetainedResultState::Indeterminate => "indeterminate",
+                    RetainedResultState::NotRetained => "not retained",
+                };
+                write!(formatter, "retained result unavailable: {label}")
+            }
             Self::Unsupported => formatter.write_str("the runtime does not support this operation"),
             Self::InvalidIdentifier => formatter.write_str("the identifier is invalid"),
             Self::NotFound => formatter.write_str("the resource was not found"),
@@ -78,6 +111,10 @@ impl RuntimeError {
                 retryable: false, ..
             } => Recovery::DoNotRetry,
             Self::OutcomeUnknown { .. } => Recovery::Reconcile,
+            Self::ResultUnavailable {
+                state: RetainedResultState::Pending | RetainedResultState::Indeterminate,
+            } => Recovery::Reconcile,
+            Self::ResultUnavailable { .. } => Recovery::DoNotRetry,
             Self::Unsupported
             | Self::InvalidIdentifier
             | Self::NotFound

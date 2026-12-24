@@ -274,3 +274,5 @@ fn registration_checks_reference_targets_before_the_first_effect() {
     ));
     assert!(call(&registry, "1", json!(5), &CapabilitySet::new()).is_ok());
 }
+
+mod reconcile;

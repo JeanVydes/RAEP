@@ -24,6 +24,55 @@ fn runtime_errors_distinguish_retryable_failures_from_unknown_outcomes() {
 }
 
 #[test]
+fn retained_result_errors_round_trip_on_host_codecs() {
+    use raep_ports::{RetainedResultState, RuntimeError};
+    for (state, label, display) in [
+        (
+            RetainedResultState::Pending,
+            "Pending",
+            "retained result unavailable: pending",
+        ),
+        (
+            RetainedResultState::Expired,
+            "Expired",
+            "retained result unavailable: expired",
+        ),
+        (
+            RetainedResultState::Failed,
+            "Failed",
+            "retained result unavailable: failed",
+        ),
+        (
+            RetainedResultState::Cancelled,
+            "Cancelled",
+            "retained result unavailable: cancelled",
+        ),
+        (
+            RetainedResultState::Indeterminate,
+            "Indeterminate",
+            "retained result unavailable: indeterminate",
+        ),
+        (
+            RetainedResultState::NotRetained,
+            "NotRetained",
+            "retained result unavailable: not retained",
+        ),
+    ] {
+        let error = RuntimeError::ResultUnavailable { state };
+        assert_eq!(error.to_string(), display);
+        let encoded = serde_json::to_value(&error).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::json!({ "ResultUnavailable": { "state": label } })
+        );
+        assert_eq!(
+            serde_json::from_value::<RuntimeError>(encoded).unwrap(),
+            error
+        );
+    }
+}
+
+#[test]
 fn only_authoritative_lifecycle_observations_are_terminal() {
     use raep_types::ExecutionObservation;
     use raep_types::{ExecutionLifecycle, ExecutionOutcome};

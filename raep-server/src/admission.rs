@@ -58,6 +58,8 @@ pub enum Decision<D: Domain> {
         /// Recorded outcome.
         outcome: Box<Response<D>>,
     },
+    /// The host must read the original outcome without repeating the effect.
+    Reconcile(OperationReceipt<D>),
     /// The earlier operation may have taken effect. Do not execute on this
     /// decision. Reconcile with the effect owner before considering an
     /// explicit [`AdmissionPipeline::retry_indeterminate`].
@@ -70,7 +72,13 @@ pub enum Decision<D: Domain> {
 /// The admission pipeline for one server.
 #[derive(Debug)]
 pub struct AdmissionPipeline<D: Domain> {
-    registry: IdempotencyRegistry<Response<D>, D::Resource>,
+    registry: IdempotencyRegistry<RecordedResponse<D>, D::Resource>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum RecordedResponse<D: Domain> {
+    Cached(Box<Response<D>>),
+    Reconcile,
 }
 
 impl<D: Domain> AdmissionPipeline<D> {
@@ -106,16 +114,19 @@ impl<D: Domain> AdmissionPipeline<D> {
 
     fn decision(
         receipt: OperationReceipt<D>,
-        admission: Admission<'_, Response<D>, D::Resource>,
+        admission: Admission<'_, RecordedResponse<D>, D::Resource>,
     ) -> Result<Decision<D>, ServerError> {
         match admission {
             Admission::Reserved(reservation) => Ok(Decision::Execute(receipt, reservation)),
             Admission::InFlight => Ok(Decision::Duplicate),
             Admission::Conflict => Err(ServerError::IdempotencyConflict),
-            Admission::Recorded { outcome, .. } => Ok(Decision::Replay {
-                receipt,
-                outcome: Box::new(outcome.clone()),
-            }),
+            Admission::Recorded { outcome, .. } => match outcome {
+                RecordedResponse::Cached(response) => Ok(Decision::Replay {
+                    receipt,
+                    outcome: response.clone(),
+                }),
+                RecordedResponse::Reconcile => Ok(Decision::Reconcile(receipt)),
+            },
             Admission::Indeterminate => Ok(Decision::Indeterminate { receipt }),
         }
     }
@@ -150,7 +161,22 @@ impl<D: Domain> AdmissionPipeline<D> {
     ) -> Result<(), ServerError> {
         let accepted = !matches!(outcome, Response::Rejected(_));
         self.registry
-            .settle(reservation, outcome, accepted, recorded_at)
+            .settle(
+                reservation,
+                RecordedResponse::Cached(Box::new(outcome)),
+                accepted,
+                recorded_at,
+            )
+            .map_err(|error| ServerError::InvalidFrame(error.to_string()))
+    }
+
+    pub(crate) fn settle_reconciled(
+        &mut self,
+        reservation: &Reservation<D::Resource>,
+        now: i64,
+    ) -> Result<(), ServerError> {
+        self.registry
+            .settle(reservation, RecordedResponse::Reconcile, true, now)
             .map_err(|error| ServerError::InvalidFrame(error.to_string()))
     }
 
@@ -164,7 +190,10 @@ impl<D: Domain> AdmissionPipeline<D> {
     /// pending, even when its original receipt predates the replay horizon.
     pub fn expire(&mut self, before: i64, pending: &BTreeMap<ExecutionId, PendingExecution<D>>) {
         self.registry.expire_unless(before, |key, outcome| {
-            let execution = match outcome {
+            let RecordedResponse::Cached(response) = outcome else {
+                return false;
+            };
+            let execution = match response.as_ref() {
                 Response::Accepted(accepted) => &accepted.execution,
                 Response::Invoked(InvocationOutcome::Started(execution)) => execution,
                 _ => return false,
