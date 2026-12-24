@@ -57,7 +57,7 @@ pub struct InvokeRequest<D: Domain> {
 /// Correlated reply to an open interaction.
 ///
 /// `A` is the domain-defined interaction answer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InteractionResponse<A> {
     /// Logical binding, rechecked for authority on each use.
@@ -235,35 +235,5 @@ impl<D: Domain> PartialEq for TransferRequest<D> {
             && self.resource == other.resource
             && self.offset == other.offset
             && self.chunk == other.chunk
-    }
-}
-
-impl<D: Domain> std::fmt::Debug for SubmitRequest<D> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
-    }
-}
-
-impl<D: Domain> std::fmt::Debug for InvokeRequest<D> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
-    }
-}
-
-impl<D: Domain> std::fmt::Debug for SteerRequest<D> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
-    }
-}
-
-impl<D: Domain> std::fmt::Debug for StreamInputRequest<D> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
-    }
-}
-
-impl<D: Domain> std::fmt::Debug for TransferRequest<D> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
     }
 }

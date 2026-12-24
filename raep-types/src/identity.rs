@@ -1,6 +1,8 @@
 use crate::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+mod debug;
 /// Authenticated identity. Always preserve the tenant boundary, including its absence.
 #[derive(
     Clone, Debug, PartialEq, Eq, Hash, Ord, PartialOrd, Serialize, Deserialize, JsonSchema,
@@ -79,9 +81,7 @@ pub enum Scope {
 /// `Server`, `Session` and `Execution` are protocol-owned. Application
 /// resources are defined by the domain through `R`. Extension resources remain
 /// addressable to preserve the existing extension mechanism.
-#[derive(
-    Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Eq, Hash, Ord, PartialOrd,
-)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema, Eq, Hash, Ord, PartialOrd)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ResourceRef<R> {
     /// Authenticated discovery target, never an implicit grant.
@@ -99,9 +99,7 @@ pub enum ResourceRef<R> {
 ///
 /// `K` is the domain-defined applicability class; protocol-owned classes and
 /// extension resource classes remain explicit.
-#[derive(
-    Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Eq, Hash, Ord, PartialOrd,
-)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema, Eq, Hash, Ord, PartialOrd)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ResourceKind<K> {
     /// Discovery surface of the server.
@@ -119,9 +117,7 @@ pub enum ResourceKind<K> {
 ///
 /// `T` is the domain-defined creation target. A session does not have to
 /// represent an AI agent; a domain may target any service or resource it owns.
-#[derive(
-    Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Eq, Hash, Ord, PartialOrd,
-)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema, Eq, Hash, Ord, PartialOrd)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionTarget<T> {
     /// Create a new session for a domain-defined target.

@@ -173,9 +173,9 @@ impl raep_types::PresentationVocabulary for Component {
     fn validate(
         &self,
         limits: &raep_types::PresentationLimits,
+        budget: &mut raep_types::PresentationBudget,
     ) -> Result<(), raep_types::PresentationError> {
-        let mut budget = limits.max_nodes;
-        validation::validate_component(self, limits, 1, &mut budget)
+        validation::validate_component(self, limits, 1, budget)
     }
 
     fn operations(

@@ -12,7 +12,11 @@ struct NoPresentation;
 
 impl PresentationVocabulary for NoPresentation {
     type Resource = String;
-    fn validate(&self, _limits: &PresentationLimits) -> Result<(), PresentationError> {
+    fn validate(
+        &self,
+        _limits: &PresentationLimits,
+        _budget: &mut PresentationBudget,
+    ) -> Result<(), PresentationError> {
         Ok(())
     }
     fn operations(

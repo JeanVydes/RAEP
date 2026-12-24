@@ -51,6 +51,24 @@ would make RAEP depend on concrete domains.
     belongs to the negotiated domain. Replay and recovery retain the connection
    or persisted identity checks described above.
 
+## Compatibility between domain versions (GD-R24)
+
+`Domain::compatible_with` has a default implementation requiring exact
+equality of `name` and `version`. A domain may override it only by making an
+explicit semantic decision to accept another exact version. Both peers check
+independently: the client checks the server Hello identity before sending
+Negotiate; the server checks the client Negotiate identity before Welcome.
+Accepting a different version therefore requires a bidirectional compatibility
+statement covering every request, response, event, interaction, error, journal
+and presentation payload that either side may exchange.
+
+Recommendation for this architecture round: use exact name+version equality
+for production domains. A boolean compatibility declaration is not a proof of
+semantic compatibility, and RAEP 2.0 has no common-representation negotiation.
+The mechanism remains overridable for a future explicit compatibility contract,
+but the decision to use cross-version compatibility belongs to Jean. Persisted
+state never uses compatibility: it requires exact identity equality.
+
 ## Alternatives considered
 
 - Keep negotiation domain-neutral and detect incompatibility at the first

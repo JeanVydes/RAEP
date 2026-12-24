@@ -100,6 +100,20 @@ impl<D: Domain> PartialEq for Frame<D> {
 
 impl<D: Domain> std::fmt::Debug for Frame<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
+        match self {
+            Self::Request(value) => formatter
+                .debug_tuple("Frame::Request")
+                .field(value)
+                .finish(),
+            Self::Response(value) => formatter
+                .debug_tuple("Frame::Response")
+                .field(value)
+                .finish(),
+            Self::Event(value) => formatter.debug_tuple("Frame::Event").field(value).finish(),
+            Self::Control(value) => formatter
+                .debug_tuple("Frame::Control")
+                .field(value)
+                .finish(),
+        }
     }
 }

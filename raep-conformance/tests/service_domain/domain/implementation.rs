@@ -9,13 +9,6 @@ impl Domain for ServiceDomain {
         ))
     }
 
-    fn compatible_with(peer: &DomainIdentity) -> bool {
-        let Ok(local) = Self::identity() else {
-            return false;
-        };
-        peer == &local
-    }
-
     type Agent = ServiceFront;
     type AgentId = String;
     type Resource = ServiceResource;

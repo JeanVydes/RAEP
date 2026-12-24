@@ -51,7 +51,7 @@ pub enum Idempotency {
 /// Validate at registration with the effective limits, before schema compilation.
 ///
 /// `K` is the domain-defined resource applicability class.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OperationDescriptor<K> {
     /// Stable identity, namespaced for extensions.
@@ -272,4 +272,23 @@ fn validate_schema_references(
         _ => {}
     }
     Ok(())
+}
+
+impl<K> std::fmt::Debug for OperationDescriptor<K> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OperationDescriptor")
+            .field("id", &self.id)
+            .field("scope", &self.scope)
+            .field("title", &self.title)
+            .field("description", &self.description)
+            .field("input_schema", &"<schema>")
+            .field("output_schema", &"<schema>")
+            .field("resources", &self.resources)
+            .field("requires", &self.requires)
+            .field("side_effect", &self.side_effect)
+            .field("mode", &self.mode)
+            .field("idempotency", &self.idempotency)
+            .finish()
+    }
 }

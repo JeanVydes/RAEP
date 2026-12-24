@@ -12,37 +12,14 @@ use raep_core::{Fingerprint, OperationKey};
 use raep_types::{Domain, Response, SessionId};
 use thiserror::Error;
 
+mod admission;
+pub use admission::DurableAdmission;
 mod entry;
 pub use entry::JournalEntry;
 mod interactions;
 mod pending;
 pub use interactions::{InteractionDenial, InteractionLedger};
 pub use pending::*;
-
-/// Durable operation admission classification.
-#[derive(PartialEq)]
-pub enum DurableAdmission<D: Domain> {
-    /// Execution capacity was unavailable. No record was created or reclaimed.
-    EffectLimit,
-    /// The challenge is not eligible. No new reservation was made.
-    InteractionDenied(InteractionDenial),
-    /// No prior record exists and this call reserved execution.
-    Fresh,
-    /// Atomically reclaimed an exact indeterminate reservation under the fence.
-    /// For a submission this permits only lookup of the original host receipt.
-    Reclaimed,
-    /// The exact operation is executing under another request.
-    InFlight,
-    /// A terminal outcome is available for replay.
-    Replayed {
-        /// Original operation outcome.
-        outcome: Box<Response<D>>,
-    },
-    /// The operation may have taken effect and requires reconciliation.
-    Indeterminate,
-    /// An operation identity was reused with different semantics.
-    Conflict,
-}
 
 /// Fenced ownership of one session's durable writes.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -266,27 +243,4 @@ pub trait DurableSessionJournal<D: Domain>: Send + Sync + std::fmt::Debug {
         session: &'a str,
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>>;
-}
-
-impl<D: Domain> Clone for DurableAdmission<D> {
-    fn clone(&self) -> Self {
-        match self {
-            Self::EffectLimit => Self::EffectLimit,
-            Self::InteractionDenied(denial) => Self::InteractionDenied(*denial),
-            Self::Fresh => Self::Fresh,
-            Self::Reclaimed => Self::Reclaimed,
-            Self::InFlight => Self::InFlight,
-            Self::Replayed { outcome } => Self::Replayed {
-                outcome: outcome.clone(),
-            },
-            Self::Indeterminate => Self::Indeterminate,
-            Self::Conflict => Self::Conflict,
-        }
-    }
-}
-
-impl<D: Domain> std::fmt::Debug for DurableAdmission<D> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("DurableAdmission")
-    }
 }

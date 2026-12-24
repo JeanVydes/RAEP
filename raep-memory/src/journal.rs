@@ -23,7 +23,7 @@ pub enum Durability {
     Volatile,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct OperationRecord<D: Domain> {
     session: SessionId,
     contract: Option<OperationContractId>,
@@ -34,14 +34,13 @@ struct OperationRecord<D: Domain> {
     recorded_at_millis: Option<i64>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 enum OperationState<D: Domain> {
     InFlight,
     Indeterminate,
     Terminal(Box<Response<D>>),
 }
 
-#[derive(Debug)]
 struct State<D: Domain> {
     interactions: BTreeMap<String, InteractionLedger<D>>,
     entries: BTreeMap<String, Vec<JournalEntry<D>>>,

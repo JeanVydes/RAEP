@@ -105,7 +105,7 @@ impl ExecutionLifecycle {
 /// `A` is the domain-defined activity vocabulary. Equality is used only to
 /// avoid duplicate activities and to finish an exact activity; no protocol
 /// interpretation of its value is ever performed.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ActivitySet<A> {
     /// Activities in progress. Order is significant only for presentation.
     pub active: Vec<A>,
@@ -141,7 +141,7 @@ impl<A: PartialEq> ActivitySet<A> {
 /// Lifecycle and activity remain separate dimensions. Unknown runtime states
 /// are preserved as opaque values and never settle the execution. `A` is the
 /// domain-defined activity vocabulary.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(
     deny_unknown_fields,
     tag = "kind",
@@ -166,10 +166,47 @@ impl<A> ExecutionObservation<A> {
     }
 }
 /// One runtime observation of the identified execution.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ExecutionObservationPayload<A> {
     /// Execution identity.
     pub execution_id: ExecutionId,
     /// Lifecycle or activities.
     pub observation: ExecutionObservation<A>,
+}
+
+impl<A> std::fmt::Debug for ActivitySet<A> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ActivitySet")
+            .field("active", &self.active.len())
+            .finish()
+    }
+}
+
+impl<A> std::fmt::Debug for ExecutionObservation<A> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Lifecycle(lifecycle) => formatter
+                .debug_tuple("ExecutionObservation::Lifecycle")
+                .field(lifecycle)
+                .finish(),
+            Self::UnknownState { .. } => {
+                formatter.write_str("ExecutionObservation::UnknownState(<redacted>)")
+            }
+            Self::Activities(activities) => formatter
+                .debug_tuple("ExecutionObservation::Activities")
+                .field(activities)
+                .finish(),
+        }
+    }
+}
+
+impl<A> std::fmt::Debug for ExecutionObservationPayload<A> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ExecutionObservationPayload")
+            .field("execution_id", &self.execution_id)
+            .field("observation", &self.observation)
+            .finish()
+    }
 }

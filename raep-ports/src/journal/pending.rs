@@ -201,18 +201,37 @@ impl<D: Domain> Clone for PendingWork<D> {
 
 impl<D: Domain> std::fmt::Debug for PendingExecution<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("PendingExecution")
+        formatter
+            .debug_struct("PendingExecution")
+            .field("domain", &self.domain)
+            .field("contract", &self.contract)
+            .field("execution_id", &self.execution_id)
+            .field("cursor", &self.cursor.is_some())
+            .field("last_lifecycle", &self.last_lifecycle)
+            .field("output_cursor", &self.output_cursor.is_some())
+            .finish()
     }
 }
 
 impl<D: Domain> std::fmt::Debug for PendingSubmission<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("PendingSubmission")
+        formatter
+            .debug_struct("PendingSubmission")
+            .field("domain", &self.domain)
+            .field("key", &self.key)
+            .field("fingerprint", &self.fingerprint)
+            .field("negotiated", &self.negotiated)
+            .field("input", &"<domain message>")
+            .finish()
     }
 }
 
 impl<D: Domain> std::fmt::Debug for PendingWork<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("PendingWork")
+        formatter
+            .debug_struct("PendingWork")
+            .field("executions", &self.executions.len())
+            .field("submissions", &self.submissions.len())
+            .finish()
     }
 }

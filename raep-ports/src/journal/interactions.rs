@@ -176,12 +176,26 @@ impl<D: Domain> Clone for InteractionLedger<D> {
 
 impl<D: Domain> std::fmt::Debug for Challenge<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Challenge")
+        let phase = match &self.phase {
+            Phase::Open => "open",
+            Phase::Claimed(_) => "claimed",
+            Phase::Consumed => "consumed",
+        };
+        formatter
+            .debug_struct("Challenge")
+            .field("execution", &self.execution)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("request", &"<domain request>")
+            .field("phase", &phase)
+            .finish()
     }
 }
 
 impl<D: Domain> std::fmt::Debug for InteractionLedger<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("InteractionLedger")
+        formatter
+            .debug_struct("InteractionLedger")
+            .field("unresolved", &self.0.len())
+            .finish()
     }
 }

@@ -9,7 +9,7 @@
 
 use crate::{
     CapabilitySet, ContractVersion, ExtensionName, IdentifierError, OperationContractId,
-    PresentationError, PresentationLimits, ResourceRef,
+    PresentationBudget, PresentationError, PresentationLimits, ResourceRef,
 };
 use schemars::JsonSchema;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -17,16 +17,6 @@ use std::hash::Hash;
 
 mod schema;
 pub use schema::DomainSchema;
-
-pub(crate) fn debug_serialized<T: Serialize + ?Sized>(
-    value: &T,
-    formatter: &mut std::fmt::Formatter<'_>,
-) -> std::fmt::Result {
-    match serde_json::to_string(value) {
-        Ok(text) => formatter.write_str(&text),
-        Err(_) => formatter.write_str("<unprintable>"),
-    }
-}
 
 /// A domain value carried on the wire.
 ///
@@ -90,13 +80,23 @@ pub trait InteractionChallenge: DomainValue {
 /// Exact operation reference carried by a presentation, including its target
 /// resource. RAEP validates the contract and authorizes `resource`, never only
 /// the view's own resource.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OperationReference<R> {
     /// Exact operation contract name and version.
     pub contract: OperationContractId,
     /// Resource the represented action targets.
     pub resource: ResourceRef<R>,
+}
+
+impl<R> std::fmt::Debug for OperationReference<R> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OperationReference")
+            .field("contract", &self.contract)
+            .field("resource", &self.resource)
+            .finish()
+    }
 }
 
 /// A domain-defined presentation vocabulary.
@@ -112,12 +112,17 @@ pub trait PresentationVocabulary: DomainValue {
     /// Validates the domain vocabulary against the caller's limits.
     ///
     /// The implementation owns all component-specific depth, node, string,
-    /// item and semantic checks. Returning `Ok(())` asserts that this value
-    /// satisfies its vocabulary limits.
+    /// item and semantic checks. It charges its nodes to `budget`, which is
+    /// shared by root and fallback for the complete view. Returning `Ok(())`
+    /// asserts that this value satisfies its vocabulary limits.
     ///
     /// # Errors
     /// Returns the first domain or structural bound violated.
-    fn validate(&self, limits: &PresentationLimits) -> Result<(), PresentationError>;
+    fn validate(
+        &self,
+        limits: &PresentationLimits,
+        budget: &mut PresentationBudget,
+    ) -> Result<(), PresentationError>;
 
     /// Exact operation references that must be checked against the registry,
     /// negotiated capabilities and caller authorization. References without a
@@ -157,11 +162,15 @@ pub trait Domain: Sized + 'static {
 
     /// Whether this domain accepts a peer's declared domain identity.
     ///
-    /// This is an explicit semantic compatibility decision, independent of
-    /// the RAEP wire version and of JSON Schema shape. Returning true does
-    /// not authorize any operation; returning false rejects negotiation
-    /// before a connection can admit domain-dependent requests.
-    fn compatible_with(peer: &DomainIdentity) -> bool;
+    /// The default requires exact equality of `name` and `version`. A domain
+    /// that intentionally accepts another version must override this with an
+    /// explicit bidirectional compatibility contract covering every payload
+    /// it may exchange; returning true does not authorize any operation.
+    /// Returning false rejects negotiation before a connection can admit
+    /// domain-dependent requests.
+    fn compatible_with(peer: &DomainIdentity) -> bool {
+        Self::identity().is_ok_and(|local| peer == &local)
+    }
 
     /// Public agent representation returned by discovery.
     type Agent: DomainValue;

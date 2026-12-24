@@ -151,6 +151,59 @@ impl<D: Domain> PartialEq for Request<D> {
 
 impl<D: Domain> std::fmt::Debug for Request<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
+        match self {
+            Self::Discover(value) => formatter
+                .debug_tuple("Request::Discover")
+                .field(value)
+                .finish(),
+            Self::Attach(value) => formatter
+                .debug_tuple("Request::Attach")
+                .field(value)
+                .finish(),
+            Self::Detach(value) => formatter
+                .debug_tuple("Request::Detach")
+                .field(value)
+                .finish(),
+            Self::Close(value) => formatter
+                .debug_tuple("Request::Close")
+                .field(value)
+                .finish(),
+            Self::Resource(value) => formatter
+                .debug_tuple("Request::Resource")
+                .field(value)
+                .finish(),
+            Self::Presentation(value) => formatter
+                .debug_tuple("Request::Presentation")
+                .field(value)
+                .finish(),
+            Self::Submit(value) => formatter
+                .debug_tuple("Request::Submit")
+                .field(value)
+                .finish(),
+            Self::Cancel(value) => formatter
+                .debug_tuple("Request::Cancel")
+                .field(value)
+                .finish(),
+            Self::Invoke(value) => formatter
+                .debug_tuple("Request::Invoke")
+                .field(value)
+                .finish(),
+            Self::RespondInteraction(value) => formatter
+                .debug_tuple("Request::RespondInteraction")
+                .field(value)
+                .finish(),
+            Self::Steer(value) => formatter
+                .debug_tuple("Request::Steer")
+                .field(value)
+                .finish(),
+            Self::StreamInput(value) => formatter
+                .debug_tuple("Request::StreamInput")
+                .field(value)
+                .finish(),
+            Self::Transfer(value) => formatter
+                .debug_tuple("Request::Transfer")
+                .field(value)
+                .finish(),
+        }
     }
 }

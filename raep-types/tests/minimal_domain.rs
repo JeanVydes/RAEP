@@ -19,18 +19,31 @@ impl InteractionChallenge for MinimalInteraction {
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct MinimalPresentation;
+struct MinimalPresentation {
+    operations: usize,
+}
 
 impl PresentationVocabulary for MinimalPresentation {
     type Resource = ();
-    fn validate(&self, _limits: &PresentationLimits) -> Result<(), PresentationError> {
-        Ok(())
+    fn validate(
+        &self,
+        _limits: &PresentationLimits,
+        budget: &mut PresentationBudget,
+    ) -> Result<(), PresentationError> {
+        budget.charge(1)
     }
     fn operations(
         &self,
-        _default_resource: &ResourceRef<Self::Resource>,
+        default_resource: &ResourceRef<Self::Resource>,
     ) -> Vec<OperationReference<Self::Resource>> {
-        Vec::new()
+        let reference = OperationReference {
+            contract: OperationContractId {
+                name: ExtensionName::new("raep.test.action").unwrap(),
+                version: ContractVersion::new("1").unwrap(),
+            },
+            resource: default_resource.clone(),
+        };
+        vec![reference; self.operations]
     }
 }
 
@@ -118,7 +131,7 @@ fn a_minimal_domain_uses_no_ai_vocabulary_and_no_presentation_components() {
         revision: 1,
         title: None,
         accessible_label: None,
-        root: MinimalPresentation,
+        root: MinimalPresentation { operations: 0 },
         metadata: Default::default(),
         fallback: None,
     };
@@ -145,4 +158,26 @@ fn a_minimal_domain_uses_no_ai_vocabulary_and_no_presentation_components() {
     assert_eq!(encoded["type"], "event.usage");
     let decoded: Event<MinimalDomain> = serde_json::from_value(encoded).unwrap();
     assert_eq!(decoded, event);
+}
+
+#[test]
+fn operation_reference_cardinality_is_bounded_by_max_nodes() {
+    let view = View::<MinimalDomain> {
+        id: ViewId::generate(),
+        resource: ResourceRef::Session(SessionId::generate()),
+        revision: 1,
+        title: None,
+        accessible_label: None,
+        root: MinimalPresentation { operations: 3 },
+        metadata: Default::default(),
+        fallback: None,
+    };
+    let limits = PresentationLimits {
+        max_nodes: 2,
+        ..PresentationLimits::default()
+    };
+    assert!(matches!(
+        ValidatedView::<MinimalDomain>::new(view, &limits),
+        Err(PresentationError::TooManyNodes)
+    ));
 }

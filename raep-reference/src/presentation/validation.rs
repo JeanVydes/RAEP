@@ -1,20 +1,18 @@
 //! Validation and operation-reference discovery for the reference vocabulary.
 use super::Component;
 use crate::{ReferenceResource, ResourceRef};
-use raep_types::{OperationReference, PresentationError, PresentationLimits};
+use raep_types::{OperationReference, PresentationBudget, PresentationError, PresentationLimits};
 
 pub(super) fn validate_component(
     component: &Component,
     limits: &PresentationLimits,
     depth: usize,
-    budget: &mut usize,
+    budget: &mut PresentationBudget,
 ) -> Result<(), PresentationError> {
     if depth > limits.max_depth {
         return Err(PresentationError::TooDeep);
     }
-    *budget = budget
-        .checked_sub(1)
-        .ok_or(PresentationError::TooManyNodes)?;
+    budget.charge(1)?;
     let child_depth = depth.checked_add(1).ok_or(PresentationError::TooDeep)?;
     match component {
         Component::Text { text } | Component::Markdown { text } => validate_str(text, limits)?,

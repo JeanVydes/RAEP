@@ -3,7 +3,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Session event tied to a particular execution.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Observed<T> {
     /// Execution identity, independent of request correlation.
@@ -13,7 +13,7 @@ pub struct Observed<T> {
 }
 
 /// Final output, validated against this exact contract before publication.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OperationOutput {
     /// Exact discovered operation and contract version.
@@ -23,7 +23,7 @@ pub struct OperationOutput {
 }
 
 /// Opaque named event, bounded by the frame limit.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionEvent<R> {
     /// Case-sensitive public name.
@@ -35,7 +35,7 @@ pub struct ExtensionEvent<R> {
 }
 
 /// One pending request with a hard expiry.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InteractionOpened<Q> {
     /// Stable identifier within its typed domain.
@@ -47,7 +47,7 @@ pub struct InteractionOpened<Q> {
 }
 
 /// Extension-owned challenge or response.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionInteraction {
     /// Case-sensitive public name.
@@ -57,7 +57,7 @@ pub struct ExtensionInteraction {
 }
 
 /// An immediate result or an observable execution with eventual output.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum InvocationOutcome<T> {
     /// Returned variant.
@@ -71,7 +71,7 @@ pub enum InvocationOutcome<T> {
 /// `I` is the domain tool-call identity, `C` the call, `P` the progress detail
 /// and `R` the result. RAEP owns the observable lifecycle and delivery; the
 /// domain owns every field.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToolObservation<I, C, P, R> {
     /// A tool call was requested.
@@ -103,7 +103,7 @@ pub type DomainToolObservation<D> = ToolObservation<
 >;
 
 /// Interaction changes on the parent execution.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum InteractionEvent<Q> {
     /// Opened variant.
@@ -134,5 +134,104 @@ impl SteeringState {
     /// Whether a final steering disposition was reported.
     pub fn is_terminal(&self) -> bool {
         matches!(self, Self::Applied | Self::Rejected)
+    }
+}
+
+impl<T> std::fmt::Debug for Observed<T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Observed")
+            .field("execution", &self.execution)
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for OperationOutput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OperationOutput")
+            .field("contract", &self.contract)
+            .field("output", &"<redacted>")
+            .finish()
+    }
+}
+
+impl<R> std::fmt::Debug for ExtensionEvent<R> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ExtensionEvent")
+            .field("name", &self.name)
+            .field("resource", &self.resource)
+            .field("payload", &"<redacted>")
+            .finish()
+    }
+}
+
+impl<Q> std::fmt::Debug for InteractionOpened<Q> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InteractionOpened")
+            .field("id", &self.id)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("request", &"<domain request>")
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ExtensionInteraction {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ExtensionInteraction")
+            .field("name", &self.name)
+            .field("payload", &"<redacted>")
+            .finish()
+    }
+}
+
+impl<T> std::fmt::Debug for InvocationOutcome<T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Returned(_) => formatter.write_str("InvocationOutcome::Returned(<redacted>)"),
+            Self::Started(execution) => formatter
+                .debug_tuple("InvocationOutcome::Started")
+                .field(execution)
+                .finish(),
+        }
+    }
+}
+
+impl<I, C, P, R> std::fmt::Debug for ToolObservation<I, C, P, R> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Self::Requested(_) => "ToolObservation::Requested(<redacted>)",
+            Self::Started(_) => "ToolObservation::Started(<redacted>)",
+            Self::Progress { .. } => "ToolObservation::Progress(<redacted>)",
+            Self::Settled { .. } => "ToolObservation::Settled(<redacted>)",
+        };
+        formatter.write_str(name)
+    }
+}
+
+impl<Q> std::fmt::Debug for InteractionEvent<Q> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Opened(opened) => formatter
+                .debug_tuple("InteractionEvent::Opened")
+                .field(opened)
+                .finish(),
+            Self::Resolved(id) => formatter
+                .debug_tuple("InteractionEvent::Resolved")
+                .field(id)
+                .finish(),
+            Self::Expired(id) => formatter
+                .debug_tuple("InteractionEvent::Expired")
+                .field(id)
+                .finish(),
+            Self::Cancelled(id) => formatter
+                .debug_tuple("InteractionEvent::Cancelled")
+                .field(id)
+                .finish(),
+        }
     }
 }

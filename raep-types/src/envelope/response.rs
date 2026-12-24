@@ -121,6 +121,62 @@ impl<D: Domain> PartialEq for Response<D> {
 
 impl<D: Domain> std::fmt::Debug for Response<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
+        match self {
+            Self::Discovery(value) => formatter
+                .debug_tuple("Response::Discovery")
+                .field(value)
+                .finish(),
+            Self::Attached(value) => formatter
+                .debug_tuple("Response::Attached")
+                .field(value)
+                .finish(),
+            Self::Detached(value) => formatter
+                .debug_tuple("Response::Detached")
+                .field(value)
+                .finish(),
+            Self::Closed(value) => formatter
+                .debug_tuple("Response::Closed")
+                .field(value)
+                .finish(),
+            Self::Resource(value) => formatter
+                .debug_tuple("Response::Resource")
+                .field(value)
+                .finish(),
+            Self::Presentation(value) => formatter
+                .debug_tuple("Response::Presentation")
+                .field(value)
+                .finish(),
+            Self::Accepted(value) => formatter
+                .debug_tuple("Response::Accepted")
+                .field(value)
+                .finish(),
+            Self::CancellationRequested(value) => formatter
+                .debug_tuple("Response::CancellationRequested")
+                .field(value)
+                .finish(),
+            Self::Invoked(value) => formatter
+                .debug_tuple("Response::Invoked")
+                .field(value)
+                .finish(),
+            Self::InteractionReceived(value) => formatter
+                .debug_tuple("Response::InteractionReceived")
+                .field(value)
+                .finish(),
+            Self::Steered(value) => formatter
+                .debug_tuple("Response::Steered")
+                .field(value)
+                .finish(),
+            Self::InputReceived(_) => {
+                formatter.write_str("Response::InputReceived(<domain message id>)")
+            }
+            Self::Transferred(value) => formatter
+                .debug_tuple("Response::Transferred")
+                .field(value)
+                .finish(),
+            Self::Rejected(value) => formatter
+                .debug_tuple("Response::Rejected")
+                .field(value)
+                .finish(),
+        }
     }
 }

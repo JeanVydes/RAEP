@@ -20,6 +20,9 @@ peers is **2.0**, not the Cargo version. See the [release procedure](docs/releas
 
 ### Added
 
+- Explicit domain identity/version negotiation and exact persisted domain
+  identity, plus opt-in schema generation separate from protocol participation.
+- Redacted structural diagnostics that never serialize opaque domain values.
 - Generic domain architecture: protocol wire types are parameterized over
   `Domain`; presentation, messages, tools, reasoning, usage, activities,
   interactions, resources and session targets are domain-defined. The

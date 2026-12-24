@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 /// This is the protocol-owned extension-content carrier: the host that offers
 /// the matching extension mechanism interprets the payload through its typed
 /// DTO.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionContent {
     /// Case-sensitive public name.
@@ -39,7 +39,7 @@ impl ExtensionContent {
 /// Input is admitted only on explicit finish.
 ///
 /// `P` is the domain-defined content fragment.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum InputChunk<P> {
     /// Part variant.
@@ -51,7 +51,7 @@ pub enum InputChunk<P> {
 }
 
 /// Upload one fragment or end the transfer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum TransferChunk {
     /// Data variant.
@@ -73,7 +73,7 @@ pub enum PayloadError {
 macro_rules! bounded {
     ($name:ident,$item:ty,$source:literal,$limit:literal,$doc:literal) => {
         #[doc=$doc]
-        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+        #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
         #[serde(try_from=$source)]
         #[schemars(!try_from)]
         pub struct $name(#[schemars(length(min=1,max=$limit))] Vec<$item>);
@@ -112,3 +112,45 @@ bounded!(
     65536,
     "A nonempty transfer fragment of at most 64 KiB."
 );
+
+impl std::fmt::Debug for ExtensionContent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ExtensionContent")
+            .field("name", &self.name)
+            .field("payload", &"<redacted>")
+            .finish()
+    }
+}
+
+impl<P> std::fmt::Debug for InputChunk<P> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Part(_) => formatter.write_str("InputChunk::Part(<redacted>)"),
+            Self::Finish => formatter.write_str("InputChunk::Finish"),
+            Self::Abort => formatter.write_str("InputChunk::Abort"),
+        }
+    }
+}
+
+impl std::fmt::Debug for TransferChunk {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Data(bytes) => {
+                write!(
+                    formatter,
+                    "TransferChunk::Data({} bytes)",
+                    bytes.as_slice().len()
+                )
+            }
+            Self::Finish => formatter.write_str("TransferChunk::Finish"),
+            Self::Abort => formatter.write_str("TransferChunk::Abort"),
+        }
+    }
+}
+
+impl std::fmt::Debug for BoundedBytes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "BoundedBytes({} bytes)", self.0.len())
+    }
+}

@@ -132,8 +132,8 @@ impl<D: Domain> ProtocolServer<D> {
                 connection,
                 &ScopeCheck {
                     scope: descriptor.scope.clone(),
-                    resource: reference.resource,
-                    operation: Some(reference.contract),
+                    resource: reference.resource.clone(),
+                    operation: Some(reference.contract.clone()),
                 },
             )
             .await?;

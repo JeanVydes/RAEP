@@ -132,6 +132,47 @@ impl<D: Domain> PartialEq for Event<D> {
 
 impl<D: Domain> std::fmt::Debug for Event<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
+        match self {
+            Self::Withheld(value) => formatter
+                .debug_tuple("Event::Withheld")
+                .field(value)
+                .finish(),
+            Self::Execution(value) => formatter
+                .debug_tuple("Event::Execution")
+                .field(value)
+                .finish(),
+            Self::Message(value) => formatter
+                .debug_tuple("Event::Message")
+                .field(value)
+                .finish(),
+            Self::Tool(value) => formatter.debug_tuple("Event::Tool").field(value).finish(),
+            Self::Reasoning(value) => formatter
+                .debug_tuple("Event::Reasoning")
+                .field(value)
+                .finish(),
+            Self::Interaction(value) => formatter
+                .debug_tuple("Event::Interaction")
+                .field(value)
+                .finish(),
+            Self::Usage(value) => formatter.debug_tuple("Event::Usage").field(value).finish(),
+            Self::OperationResult(observed) => formatter
+                .debug_struct("Event::OperationResult")
+                .field("execution", &observed.execution)
+                .field("contract", &observed.value.contract)
+                .field("output", &"<redacted>")
+                .finish(),
+            Self::Steering(value) => formatter
+                .debug_tuple("Event::Steering")
+                .field(value)
+                .finish(),
+            Self::Presentation(value) => formatter
+                .debug_tuple("Event::Presentation")
+                .field(value)
+                .finish(),
+            Self::Extension(value) => formatter
+                .debug_tuple("Event::Extension")
+                .field(value)
+                .finish(),
+        }
     }
 }

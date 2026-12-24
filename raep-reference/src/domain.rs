@@ -80,13 +80,6 @@ impl Domain for ReferenceDomain {
         ))
     }
 
-    fn compatible_with(peer: &DomainIdentity) -> bool {
-        let Ok(local) = Self::identity() else {
-            return false;
-        };
-        peer == &local
-    }
-
     type Agent = Agent;
     type AgentId = AgentId;
     type Resource = ReferenceResource;

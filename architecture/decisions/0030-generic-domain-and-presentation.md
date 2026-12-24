@@ -158,14 +158,14 @@ additionally requires `Eq + Hash + Ord` because it is part of the stable
 operation key. No domain associated type requires `Default`, `Debug` or
 `JsonSchema` merely to communicate. `DomainSchema` is an opt-in capability used
 only by `StandardFrameKind::payload_schema<D>()` and the reference generator;
-wire `Debug` is implemented diagnostically without imposing `D: Debug`.
+wire `Debug` is implemented structurally and redacted without imposing `D: Debug` or serializing domain values.
 
 ### Bounds matrix (GD-R01)
 
 | Bound | Real consumer / evidence | Removal consequence |
 | --- | --- | --- |
 | `Clone` | D-generic `Request<D>`, `Response<D>`, `Event<D>`, `Frame<D>`, `JournalEntry<D>`, pending/submission records, delivery replay and idempotent admission | Protocol cannot retain, replay or reproject an observation or request |
-| `Debug` | Not a `DomainValue` bound. Wire types implement `Debug` through `raep-types/src/domain.rs::debug_serialized`; a domain can omit `Debug` and still communicate. |
+| `Debug` | Not a `DomainValue` bound. Wire types implement structural, redacted, bounded `Debug` diagnostics showing discriminants and safe protocol metadata only; opaque domain values are never serialized or formatted. A domain can omit `Debug` and still communicate. |
 | `PartialEq` | `raep-client` duplicate conflict detection (`StreamTracker::accept` compares retained `Envelope<Event<D>>`), journal/pending equality and tests | Cannot distinguish a duplicate from a conflicting redelivery |
 | `Serialize` / `DeserializeOwned` | Wire encoding/decoding for `Envelope<Event<D>>` and request/response enums; durable journal snapshots | No wire or recovery representation |
 | `JsonSchema` | Not a `DomainValue` bound. The opt-in `raep_types::DomainSchema` is required only by `StandardFrameKind::payload_schema<D>` and schema generation; a communicating domain need not implement it. |

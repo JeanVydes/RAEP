@@ -4,6 +4,7 @@ use crate::ObservationCursor;
 use raep_core::OperationKey;
 use raep_types::{
     Domain, DomainIdentity, Envelope, Event, InvocationOutcome, Response, SessionId, StreamId,
+    WireMessage,
 };
 
 /// One retained event. Index the position from the envelope, never from an independent counter.
@@ -106,6 +107,14 @@ impl<D: Domain> Clone for JournalEntry<D> {
 
 impl<D: Domain> std::fmt::Debug for JournalEntry<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("JournalEntry")
+        formatter
+            .debug_struct("JournalEntry")
+            .field("domain", &self.domain)
+            .field("event", &self.envelope.message.frame_kind().as_str())
+            .field("session", &self.envelope.header.metadata.session)
+            .field("sequence", &self.envelope.header.metadata.position.sequence)
+            .field("operation", &self.operation.is_some())
+            .field("cursor", &self.cursor.is_some())
+            .finish()
     }
 }

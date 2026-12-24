@@ -15,8 +15,9 @@
 //! nothing, and never trusts a decoded [`View`] before wrapping it in
 //! [`ValidatedView`].
 
+mod traits;
 mod validation;
-pub use validation::{PresentationError, PresentationLimits};
+pub use validation::{PresentationBudget, PresentationError, PresentationLimits};
 
 use crate::{
     Domain, DomainSchema, OperationReference, PresentationVocabulary, ResourceRef, ViewId,
@@ -58,34 +59,39 @@ pub struct View<D: Domain> {
 /// negotiated policy. Decode with [`ValidatedView::from_json`] or
 /// [`ValidatedView::from_bytes`]; the inner [`View`] is then safe to render.
 ///
-/// The type deliberately has no `Deserialize`: decoding without the limits a
-/// deployment negotiated would silently substitute the default profile.
-/// Construction always calls the domain's mandatory validation.
-#[derive(Serialize)]
-#[serde(transparent)]
-#[serde(bound(serialize = ""))]
-pub struct ValidatedView<D: Domain>(View<D>);
+/// The domain's operation references are extracted once during construction
+/// and reused for applicability and authorization checks. The type deliberately
+/// has no `Deserialize`; construction always calls the domain's mandatory
+/// validation.
+pub struct ValidatedView<D: Domain> {
+    view: View<D>,
+    operations: Vec<OperationReference<D::Resource>>,
+}
 
 impl<D: Domain> ValidatedView<D> {
-    /// Exact operation references to check against the authorized catalog.
-    /// Includes every operation reported by the domain root and fallback, with
-    /// the exact resource each reference targets.
-    pub fn operations(&self) -> Vec<OperationReference<D::Resource>> {
-        let mut operations = self.0.root.operations(&self.0.resource);
-        if let Some(fallback) = &self.0.fallback {
-            operations.extend(fallback.operations(&self.0.resource));
-        }
-        operations
+    /// Exact operation references extracted once from the domain root and
+    /// fallback, with the exact resource each reference targets.
+    pub fn operations(&self) -> &[OperationReference<D::Resource>] {
+        &self.operations
     }
 
     /// Validates an already-constructed view under explicit limits.
     ///
+    /// The domain and protocol limits are applied once; operation references
+    /// are extracted once, bounded by `limits.max_nodes`, and retained for
+    /// every later applicability and authorization check.
+    ///
     /// # Errors
     ///
-    /// Returns [`PresentationError`] describing the first violated bound.
+    /// Returns [`PresentationError`] describing the first violated bound,
+    /// including an unbounded operation-reference list.
     pub fn new(view: View<D>, limits: &PresentationLimits) -> Result<Self, PresentationError> {
         view.validate(limits)?;
-        Ok(Self(view))
+        let operations = view.operation_references();
+        if operations.len() > limits.max_nodes {
+            return Err(PresentationError::TooManyNodes);
+        }
+        Ok(Self { view, operations })
     }
 
     /// Decodes and validates a JSON view under explicit limits.
@@ -128,12 +134,22 @@ impl<D: Domain> ValidatedView<D> {
 
     /// Returns the validated view.
     pub fn as_view(&self) -> &View<D> {
-        &self.0
+        &self.view
     }
 
     /// Consumes the wrapper and returns the validated view.
     pub fn into_view(self) -> View<D> {
-        self.0
+        self.view
+    }
+}
+
+impl<D: Domain> View<D> {
+    fn operation_references(&self) -> Vec<OperationReference<D::Resource>> {
+        let mut operations = self.root.operations(&self.resource);
+        if let Some(fallback) = &self.fallback {
+            operations.extend(fallback.operations(&self.resource));
+        }
+        operations
     }
 }
 
@@ -180,104 +196,5 @@ impl<D: Domain> ViewOutcome<D> {
             self,
             Self::NotModified { .. } | Self::NotFound | Self::StaleRevision { .. }
         )
-    }
-}
-
-impl<D: Domain> Clone for View<D> {
-    fn clone(&self) -> Self {
-        Self {
-            id: self.id.clone(),
-            resource: self.resource.clone(),
-            revision: self.revision,
-            title: self.title.clone(),
-            accessible_label: self.accessible_label.clone(),
-            root: self.root.clone(),
-            metadata: self.metadata.clone(),
-            fallback: self.fallback.clone(),
-        }
-    }
-}
-
-impl<D: Domain> Clone for ValidatedView<D> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-
-impl<D: Domain> Clone for ViewOutcome<D> {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Current { view } => Self::Current { view: view.clone() },
-            Self::NotModified { revision } => Self::NotModified {
-                revision: *revision,
-            },
-            Self::NotFound => Self::NotFound,
-            Self::StaleRevision { oldest, current } => Self::StaleRevision {
-                oldest: *oldest,
-                current: *current,
-            },
-            Self::Unavailable { retryable } => Self::Unavailable {
-                retryable: *retryable,
-            },
-        }
-    }
-}
-
-impl<D: Domain> PartialEq for View<D> {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-            && self.resource == other.resource
-            && self.revision == other.revision
-            && self.title == other.title
-            && self.accessible_label == other.accessible_label
-            && self.root == other.root
-            && self.metadata == other.metadata
-            && self.fallback == other.fallback
-    }
-}
-
-impl<D: Domain> PartialEq for ValidatedView<D> {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-
-impl<D: Domain> PartialEq for ViewOutcome<D> {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Current { view: a }, Self::Current { view: b }) => a == b,
-            (Self::NotModified { revision: a }, Self::NotModified { revision: b }) => a == b,
-            (Self::NotFound, Self::NotFound) => true,
-            (
-                Self::StaleRevision {
-                    oldest: ao,
-                    current: ac,
-                },
-                Self::StaleRevision {
-                    oldest: bo,
-                    current: bc,
-                },
-            ) => ao == bo && ac == bc,
-            (Self::Unavailable { retryable: a }, Self::Unavailable { retryable: b }) => a == b,
-            _ => false,
-        }
-    }
-}
-
-impl<D: Domain> std::fmt::Debug for View<D> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
-    }
-}
-
-impl<D: Domain> std::fmt::Debug for ValidatedView<D> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
-    }
-}
-
-impl<D: Domain> std::fmt::Debug for ViewOutcome<D> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
     }
 }

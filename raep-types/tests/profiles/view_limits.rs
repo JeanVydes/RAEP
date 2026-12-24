@@ -201,3 +201,39 @@ fn a_view_over_the_total_byte_bound_is_rejected() {
         Err(PresentationError::TooDeep)
     ));
 }
+
+#[test]
+fn root_and_fallback_share_one_aggregate_node_budget() {
+    let limits = PresentationLimits {
+        max_nodes: 2,
+        ..PresentationLimits::default()
+    };
+    let base = View {
+        id: ViewId::generate(),
+        resource: ResourceRef::Session(SessionId::generate()),
+        revision: 1,
+        title: None,
+        accessible_label: None,
+        root: Component::Text {
+            text: "root".into(),
+        },
+        metadata: Default::default(),
+        fallback: Some(Box::new(Component::Text {
+            text: "fallback".into(),
+        })),
+    };
+    assert!(base.validate(&limits).is_ok());
+    let too_many = View {
+        root: Component::Group {
+            title: None,
+            children: vec![Component::Text {
+                text: "child".into(),
+            }],
+        },
+        ..base
+    };
+    assert_eq!(
+        too_many.validate(&limits),
+        Err(PresentationError::TooManyNodes)
+    );
+}

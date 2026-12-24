@@ -575,10 +575,14 @@ defines the inventory. In addition to durability:
   domain-defined presentation value. RAEP owns view identity, revision,
   resource correlation, authorization, delivery, replay, overall limits and
   the check that every operation reference in the view names an authorized,
-  applicable, negotiated contract for its exact target resource. The domain
+  applicable, negotiated contract for its exact target resource. Root and
+  fallback share one aggregate node budget; complete serialized size and
+  operation-reference cardinality are bounded incrementally by RAEP. The domain
   MUST validate its own structure and report every operation reference and
   target resource through a mandatory typed boundary; decoding alone is never
-  validation. Authorizing a view never authorizes a later invocation. Its negotiated query returns a
+  validation. Authorizing a view never authorizes a later invocation.
+  Diagnostic representations MUST NOT serialize or expose opaque domain
+  values. Its negotiated query returns a
   correlated response rather than inventing a stream position. Published view
   updates are sequenced events. Discard stale revisions and validate before
   rendering. Check actions like ordinary invocations. Ignoring a view must not

@@ -126,18 +126,52 @@ impl<D: Domain> Clone for JournalRecovery<D> {
 
 impl<D: Domain> std::fmt::Debug for OperationReservation<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("OperationReservation")
+        formatter
+            .debug_struct("OperationReservation")
+            .field("allow_effect", &self.allow_effect)
+            .field("session", &self.session)
+            .field("key", &self.key)
+            .field("fingerprint", &self.fingerprint)
+            .field("now_millis", &self.now_millis)
+            .field("retention_millis", &self.retention_millis)
+            .field("intent", &self.intent)
+            .field("retry_with_stable_key", &self.retry_with_stable_key)
+            .finish()
     }
 }
 
 impl<D: Domain> std::fmt::Debug for OperationIntent<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("OperationIntent")
+        match self {
+            Self::RespondInteraction { interaction, .. } => formatter
+                .debug_struct("OperationIntent::RespondInteraction")
+                .field("interaction", interaction)
+                .field("answer", &"<domain answer>")
+                .finish(),
+            Self::Invocation { contract } => formatter
+                .debug_struct("OperationIntent::Invocation")
+                .field("contract", contract)
+                .finish(),
+            Self::Command => formatter.write_str("OperationIntent::Command"),
+            Self::Close => formatter.write_str("OperationIntent::Close"),
+            Self::Submission { negotiated, .. } => formatter
+                .debug_struct("OperationIntent::Submission")
+                .field("negotiated", negotiated)
+                .field("input", &"<domain message>")
+                .finish(),
+        }
     }
 }
 
 impl<D: Domain> std::fmt::Debug for JournalRecovery<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("JournalRecovery")
+        formatter
+            .debug_struct("JournalRecovery")
+            .field("stream", &self.stream)
+            .field("high_water", &self.high_water)
+            .field("entries", &self.entries.len())
+            .field("pending_executions", &self.pending_executions.len())
+            .field("pending_submissions", &self.pending_submissions.len())
+            .finish()
     }
 }

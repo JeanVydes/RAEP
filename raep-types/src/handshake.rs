@@ -2,6 +2,7 @@ use crate::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod debug;
 mod requests;
 pub use requests::*;
 
@@ -110,7 +111,7 @@ pub type DomainAgentDescriptor<D> =
     AgentDescriptor<<D as Domain>::Agent, ResourceRef<<D as Domain>::Resource>>;
 
 /// Public domain-defined agent representation, not host configuration.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentDescriptor<A, R> {
     /// Domain-defined public agent projection.
@@ -257,29 +258,5 @@ impl<D: Domain> PartialEq for ResourceRequest<D> {
 impl<D: Domain> PartialEq for ResourceResult<D> {
     fn eq(&self, other: &Self) -> bool {
         self.resource == other.resource && self.content == other.content
-    }
-}
-
-impl<D: Domain> std::fmt::Debug for DiscoveryResult<D> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
-    }
-}
-
-impl<D: Domain> std::fmt::Debug for AttachRequest<D> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
-    }
-}
-
-impl<D: Domain> std::fmt::Debug for ResourceRequest<D> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
-    }
-}
-
-impl<D: Domain> std::fmt::Debug for ResourceResult<D> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::domain::debug_serialized(self, formatter)
     }
 }

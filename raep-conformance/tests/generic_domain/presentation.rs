@@ -120,7 +120,7 @@ fn presentation_vocabulary_validation_is_mandatory_and_operations_check_registry
         )
     };
     let validated = ValidatedView::<ServiceDomain>::new(targeted, &limits).unwrap();
-    let reference = validated.operations().remove(0);
+    let reference = validated.operations().first().unwrap();
     assert_eq!(reference.contract, inspect_contract());
     assert_eq!(reference.resource, explicit_target);
     assert!(matches!(

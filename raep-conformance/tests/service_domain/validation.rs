@@ -1,15 +1,19 @@
 //! Domain-owned presentation validation for the service widget vocabulary.
 use super::domain::{ServiceResource, ServiceWidget};
 use raep_types::{
-    OperationReference, PresentationError, PresentationLimits, PresentationVocabulary, ResourceRef,
+    OperationReference, PresentationBudget, PresentationError, PresentationLimits,
+    PresentationVocabulary, ResourceRef,
 };
 
 impl PresentationVocabulary for ServiceWidget {
     type Resource = ServiceResource;
 
-    fn validate(&self, limits: &PresentationLimits) -> Result<(), PresentationError> {
-        let mut budget = limits.max_nodes;
-        validate_widget(self, limits, 1, &mut budget)
+    fn validate(
+        &self,
+        limits: &PresentationLimits,
+        budget: &mut PresentationBudget,
+    ) -> Result<(), PresentationError> {
+        validate_widget(self, limits, 1, budget)
     }
 
     fn operations(
@@ -42,14 +46,12 @@ fn validate_widget(
     widget: &ServiceWidget,
     limits: &PresentationLimits,
     depth: usize,
-    budget: &mut usize,
+    budget: &mut PresentationBudget,
 ) -> Result<(), PresentationError> {
     if depth > limits.max_depth {
         return Err(PresentationError::TooDeep);
     }
-    *budget = budget
-        .checked_sub(1)
-        .ok_or(PresentationError::TooManyNodes)?;
+    budget.charge(1)?;
     let child_depth = depth.checked_add(1).ok_or(PresentationError::TooDeep)?;
     match widget {
         ServiceWidget::Gauge { label, percent } => {

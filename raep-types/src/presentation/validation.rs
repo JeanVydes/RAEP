@@ -7,10 +7,12 @@ use std::io::{self, Write};
 
 /// Bounds applied at the protocol presentation boundary.
 ///
-/// `max_depth`, `max_nodes`, `max_string_chars` and `max_items` are generic
-/// structural limits a domain may apply to its vocabulary. `max_bytes`
-/// bounds the complete serialized view, including metadata and fallback, and
-/// is always enforced by RAEP.
+/// `max_nodes` is an aggregate budget for the complete view: root and fallback
+/// share one [`PresentationBudget`]. `max_depth` applies to each presentation
+/// tree (root and fallback each start at depth 1), `max_string_chars` applies
+/// to each string and `max_items` to each collection. `max_bytes` bounds the
+/// complete serialized view, including metadata and fallback, and is always
+/// enforced incrementally by RAEP.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PresentationLimits {
     /// Maximum domain-defined nesting depth.
@@ -35,6 +37,42 @@ impl Default for PresentationLimits {
             max_items: 1024,
             max_bytes: 256 * 1024,
         }
+    }
+}
+
+/// Shared node budget for one complete view, covering root and fallback.
+///
+/// `PresentationLimits::max_nodes` is a per-view aggregate. Domains charge one
+/// unit per vocabulary node through this budget; root and fallback receive the
+/// same mutable budget.
+pub struct PresentationBudget {
+    remaining: usize,
+}
+
+impl PresentationBudget {
+    /// Creates a budget with `limits.max_nodes` available nodes.
+    pub fn new(limits: &PresentationLimits) -> Self {
+        Self {
+            remaining: limits.max_nodes,
+        }
+    }
+
+    /// Nodes still available in this view.
+    pub fn remaining(&self) -> usize {
+        self.remaining
+    }
+
+    /// Charges nodes for the complete view.
+    ///
+    /// # Errors
+    /// Returns [`PresentationError::TooManyNodes`] when the aggregate budget
+    /// would be exceeded.
+    pub fn charge(&mut self, nodes: usize) -> Result<(), PresentationError> {
+        self.remaining = self
+            .remaining
+            .checked_sub(nodes)
+            .ok_or(PresentationError::TooManyNodes)?;
+        Ok(())
     }
 }
 
@@ -82,9 +120,9 @@ impl<D: Domain> View<D> {
     /// Validates the view against the protocol shell and the domain vocabulary.
     ///
     /// RAEP bounds the view identity, title and accessible label, metadata,
-    /// fallback presence and total serialized size, and always calls the
+    /// total serialized size and aggregate node budget, and always calls the
     /// domain's mandatory [`PresentationVocabulary::validate`](crate::PresentationVocabulary::validate)
-    /// for both root and fallback.
+    /// for both root and fallback with the same [`PresentationBudget`].
     ///
     /// # Errors
     ///
@@ -97,9 +135,10 @@ impl<D: Domain> View<D> {
         {
             validate_str(text, limits)?;
         }
-        self.root.validate(limits)?;
+        let mut budget = PresentationBudget::new(limits);
+        self.root.validate(limits, &mut budget)?;
         if let Some(fallback) = &self.fallback {
-            fallback.validate(limits)?;
+            fallback.validate(limits, &mut budget)?;
         }
         validate_metadata(&self.metadata, limits)?;
         let mut writer = LimitWriter::new(Some(limits.max_bytes), None);

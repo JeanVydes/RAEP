@@ -35,7 +35,12 @@ pub struct Panel {
 
 impl PresentationVocabulary for Panel {
     type Resource = ServiceResource;
-    fn validate(&self, limits: &PresentationLimits) -> Result<(), PresentationError> {
+    fn validate(
+        &self,
+        limits: &PresentationLimits,
+        budget: &mut PresentationBudget,
+    ) -> Result<(), PresentationError> {
+        budget.charge(1)?;
         if self.title.chars().count() > limits.max_string_chars {
             return Err(PresentationError::StringTooLong);
         }
@@ -55,13 +60,6 @@ impl Domain for ServiceDomain {
             ExtensionName::new("external.service")?,
             ContractVersion::new("1")?,
         ))
-    }
-
-    fn compatible_with(peer: &DomainIdentity) -> bool {
-        let Ok(local) = Self::identity() else {
-            return false;
-        };
-        peer == &local
     }
 
     type Agent = String;
