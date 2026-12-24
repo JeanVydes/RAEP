@@ -7,8 +7,8 @@ use raep_ports::{
     InvocationContext, ObservationCursor, ResourceAccess, RuntimeError, RuntimeFuture,
     SessionAccess,
 };
+use raep_reference::*;
 use raep_server::{operations::OperationRegistry, runtime::RuntimeBinding};
-use raep_types::*;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard},
@@ -49,18 +49,18 @@ struct Session {
 #[derive(Debug)]
 struct Receipt {
     owner: Principal,
-    key: OperationKey,
+    key: OperationKey<ReferenceResource>,
     fingerprint: Fingerprint,
 }
 impl Receipt {
-    fn new(ctx: &InvocationContext) -> Self {
+    fn new(ctx: &InvocationContext<ReferenceResource>) -> Self {
         Self {
             owner: ctx.principal().clone(),
             key: ctx.key().clone(),
             fingerprint: ctx.fingerprint().clone(),
         }
     }
-    fn matches(&self, ctx: &InvocationContext) -> Result<bool, RuntimeError> {
+    fn matches(&self, ctx: &InvocationContext<ReferenceResource>) -> Result<bool, RuntimeError> {
         if self.owner != *ctx.principal() || self.key != *ctx.key() {
             return Ok(false);
         }
@@ -119,11 +119,18 @@ impl ReferenceRuntime {
         }
     }
     /// Installs the core ports and exactly the optional ports of this profile.
-    pub fn binding(&self) -> RuntimeBinding {
-        self.bind_operations(OperationRegistry::new(8, 16 * 1024, 64 * 1024))
+    pub fn binding(&self) -> RuntimeBinding<ReferenceDomain> {
+        self.bind_operations(OperationRegistry::<ReferenceDomain>::new(
+            8,
+            16 * 1024,
+            64 * 1024,
+        ))
     }
     /// Uses caller-supplied registrations instead of an empty registry.
-    pub fn bind_operations(&self, operations: OperationRegistry) -> RuntimeBinding {
+    pub fn bind_operations(
+        &self,
+        operations: OperationRegistry<ReferenceDomain>,
+    ) -> RuntimeBinding<ReferenceDomain> {
         let host = Arc::new(self.clone());
         let binding = RuntimeBinding::new(
             host.clone(),
@@ -174,22 +181,24 @@ impl ReferenceRuntime {
 fn agent() -> Result<AgentId, RuntimeError> {
     AgentId::new("demo").map_err(|_| RuntimeError::InvalidIdentifier)
 }
-impl AgentDiscovery for ReferenceRuntime {
+impl AgentDiscovery<ReferenceDomain> for ReferenceRuntime {
     fn discover<'a>(&'a self, _: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
         Box::pin(async {
             Ok(vec![AgentDescriptor {
-                id: agent()?,
-                name: "Demo".into(),
-                description: None,
+                agent: Agent {
+                    id: agent()?,
+                    name: "Demo".into(),
+                    description: None,
+                },
                 resources: vec![],
             }])
         })
     }
 }
-impl SessionAccess for ReferenceRuntime {
+impl SessionAccess<ReferenceDomain> for ReferenceRuntime {
     fn create<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         target: &'a AgentId,
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async move {
@@ -229,7 +238,11 @@ impl SessionAccess for ReferenceRuntime {
                 .is_some_and(|s| s.create.owner == *principal && s.closed.is_none()))
         })
     }
-    fn close<'a>(&'a self, ctx: &'a InvocationContext, id: &'a SessionId) -> RuntimeFuture<'a, ()> {
+    fn close<'a>(
+        &'a self,
+        ctx: &'a InvocationContext<ReferenceResource>,
+        id: &'a SessionId,
+    ) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
             let mut state = self.state();
             if state.runs.values().any(|r| {

@@ -92,7 +92,7 @@ later reconnect is a separate replay demonstration, not needed for input.
   Rust application code.
 - [Live conversation](src/bin/client/conversation.rs): receipts and events
   may arrive in either order. Acknowledge only applied observations.
-  `MessageAssembler` handles the initial part and UTF-8 delta. Automatic
+  `raep_reference::MessageAssembler` handles the initial part and UTF-8 delta. Automatic
   approval here applies only to the known harmless transformation. The
   second draft receives cancellation instead. The example intentionally
   leaves its terminal observation unconfirmed, reconnects as an observer

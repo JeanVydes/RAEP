@@ -1,7 +1,7 @@
 //! A retained-range report must apply to this exact reader.
 use crate::*;
 use raep_types::*;
-impl<C: Carrier> Client<C> {
+impl<D: Domain, C: Carrier<D>> Client<D, C> {
     pub(super) fn validate_gap(
         error: &ProtocolError,
         stream: Option<&StreamId>,

@@ -49,9 +49,11 @@ pub enum Idempotency {
 
 /// Public metadata of one runtime operation.
 /// Validate at registration with the effective limits, before schema compilation.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+///
+/// `K` is the domain-defined resource applicability class.
+#[derive(Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct OperationDescriptor {
+pub struct OperationDescriptor<K> {
     /// Stable identity, namespaced for extensions.
     pub id: OperationContractId,
     /// Scope required in addition to operation and resource checks.
@@ -65,7 +67,7 @@ pub struct OperationDescriptor {
     /// JSON Schema of the output.
     pub output_schema: Value,
     /// Resource kinds the operation applies to.
-    pub resources: Vec<ResourceKind>,
+    pub resources: Vec<ResourceKind<K>>,
     /// Capabilities required to invoke it.
     pub requires: CapabilitySet,
     /// What it does to the world.
@@ -86,7 +88,7 @@ pub const MAX_SCHEMA_BYTES: usize = 64 * 1024;
 /// exhaust the stack while it is walked.
 pub const MAX_SCHEMA_DEPTH: usize = 128;
 
-impl OperationDescriptor {
+impl<K> OperationDescriptor<K> {
     /// Validate local resource bounds and reference policy. The registry must
     /// additionally compile both schemas with a Draft 2020-12 validator.
     pub fn validate(&self, max_schema_bytes: usize) -> Result<(), DescriptorError> {
@@ -270,4 +272,23 @@ fn validate_schema_references(
         _ => {}
     }
     Ok(())
+}
+
+impl<K> std::fmt::Debug for OperationDescriptor<K> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OperationDescriptor")
+            .field("id", &self.id)
+            .field("scope", &self.scope)
+            .field("title", &self.title)
+            .field("description", &self.description)
+            .field("input_schema", &"<schema>")
+            .field("output_schema", &"<schema>")
+            .field("resources", &self.resources)
+            .field("requires", &self.requires)
+            .field("side_effect", &self.side_effect)
+            .field("mode", &self.mode)
+            .field("idempotency", &self.idempotency)
+            .finish()
+    }
 }

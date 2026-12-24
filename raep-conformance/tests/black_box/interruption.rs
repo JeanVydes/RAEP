@@ -7,7 +7,7 @@ async fn one_live_gap_interrupts_exactly_one_reader_without_answering_attach_twi
     let host = ReferenceRuntime::new();
     let mut config = ServerConfig::default();
     config.replay.events = std::num::NonZeroUsize::MIN;
-    let server = ProtocolServer::with_runtime(config, host.binding()).unwrap();
+    let server = ProtocolServer::<ReferenceDomain>::with_runtime(config, host.binding()).unwrap();
     let state = raep_http::shared_state(server, gate.clone(), Policy::default(), 1).unwrap();
     let (addr, _tasks) = serve(raep_http::router(state.clone())).await;
     let mut socket = upgrade(addr, "alice").await.unwrap();

@@ -15,7 +15,7 @@ struct PausedHost {
 }
 
 impl PausedHost {
-    fn binding(self: &Arc<Self>) -> RuntimeBinding {
+    fn binding(self: &Arc<Self>) -> RuntimeBinding<ReferenceDomain> {
         let runtime = self.runtime.clone();
         RuntimeBinding::new(
             runtime.clone(),
@@ -24,7 +24,7 @@ impl PausedHost {
             runtime.clone(),
             runtime.clone(),
             runtime,
-            OperationRegistry::new(1, 4096, 4096),
+            OperationRegistry::<ReferenceDomain>::new(1, 4096, 4096),
         )
     }
     async fn pause(&self) {
@@ -32,10 +32,10 @@ impl PausedHost {
         self.release.notified().await;
     }
 }
-impl SessionAccess for PausedHost {
+impl SessionAccess<ReferenceDomain> for PausedHost {
     fn create<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         agent: &'a AgentId,
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async move {
@@ -52,15 +52,19 @@ impl SessionAccess for PausedHost {
     fn exists<'a>(&'a self, p: &'a Principal, id: &'a SessionId) -> RuntimeFuture<'a, bool> {
         self.runtime.exists(p, id)
     }
-    fn close<'a>(&'a self, ctx: &'a InvocationContext, id: &'a SessionId) -> RuntimeFuture<'a, ()> {
+    fn close<'a>(
+        &'a self,
+        ctx: &'a InvocationContext<ReferenceResource>,
+        id: &'a SessionId,
+    ) -> RuntimeFuture<'a, ()> {
         self.closes.fetch_add(1, Ordering::SeqCst);
         self.runtime.close(ctx, id)
     }
 }
-impl ExecutionControl for PausedHost {
+impl ExecutionControl<ReferenceDomain> for PausedHost {
     fn submit<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
         input: Message,
     ) -> RuntimeFuture<'a, ExecutionId> {
@@ -72,7 +76,7 @@ impl ExecutionControl for PausedHost {
     }
     fn cancel<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         id: &'a ExecutionId,
     ) -> RuntimeFuture<'a, ()> {
         self.runtime.cancel(ctx, id)
@@ -112,7 +116,7 @@ async fn concurrent_creates_reserve_the_last_session_before_entering_the_host() 
     let host = Arc::new(PausedHost::default());
     let mut config = ServerConfig::default();
     config.admission.sessions = std::num::NonZeroUsize::MIN;
-    let server = ProtocolServer::with_runtime(config, host.binding()).unwrap();
+    let server = ProtocolServer::<ReferenceDomain>::with_runtime(config, host.binding()).unwrap();
     let mut peer = Peer::connected(server, CapabilitySet::new());
     let initial = create();
     let binding = {
@@ -155,11 +159,12 @@ async fn close_before_receipt(durable: bool) {
     if durable {
         config.admission.receipt_retention = Duration::from_secs(1);
     }
-    let mut server = ProtocolServer::with_runtime(config, host.binding()).unwrap();
+    let mut server =
+        ProtocolServer::<ReferenceDomain>::with_runtime(config, host.binding()).unwrap();
     if durable {
-        server = server.with_durable_journal(Arc::new(MemoryJournal::with_capacity(
-            32.try_into().unwrap(),
-        )));
+        server = server.with_durable_journal(Arc::new(
+            MemoryJournal::<ReferenceDomain>::with_capacity(32.try_into().unwrap()),
+        ));
     }
     host.release.notify_one();
     let (mut peer, binding) = Peer::connected(server, CapabilitySet::new()).create().await;
@@ -237,11 +242,13 @@ async fn close_preserves_old_receipts_and_drains_prior_admissions_before_eof() {
 #[tokio::test]
 async fn transfer_of_ownership_invalidates_an_already_pulled_delivery_before_handoff() {
     let host = ReferenceRuntime::new();
-    let journal = Arc::new(MemoryJournal::with_capacity(32.try_into().unwrap()));
+    let journal = Arc::new(MemoryJournal::<ReferenceDomain>::with_capacity(
+        32.try_into().unwrap(),
+    ));
     let mut config = ServerConfig::default();
     let ttl = Duration::from_millis(250);
     config.admission.ownership_lease = ttl;
-    let server = ProtocolServer::with_runtime(config, host.binding())
+    let server = ProtocolServer::<ReferenceDomain>::with_runtime(config, host.binding())
         .unwrap()
         .with_durable_journal(journal.clone());
     let (mut peer, binding) = Peer::connected(server, CapabilitySet::new()).create().await;

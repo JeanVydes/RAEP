@@ -1,12 +1,12 @@
 use super::*;
-impl State {
+impl<D: Domain> State<D> {
     pub(super) fn recover(
         &mut self,
         session: &str,
         max_entries: usize,
         max_bytes: usize,
         max_operations: usize,
-    ) -> Result<JournalRecovery, DurableStorageError> {
+    ) -> Result<JournalRecovery<D>, DurableStorageError> {
         let operation_count = self
             .operations
             .values()
@@ -75,7 +75,7 @@ impl State {
         &self,
         session: &str,
         max_operations: usize,
-    ) -> Result<raep_ports::PendingWork, DurableStorageError> {
+    ) -> Result<raep_ports::PendingWork<D>, DurableStorageError> {
         let executions = self.pending_executions.get(session);
         if executions.is_some_and(|items| items.len() > max_operations) {
             return Err(DurableStorageError::RecoveryLimit {

@@ -1201,9 +1201,9 @@ dependencies = [
  "raep-http",
  "raep-memory",
  "raep-ports",
+ "raep-reference",
  "raep-server",
  "raep-transport",
- "raep-types",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
@@ -1213,6 +1213,7 @@ dependencies = [
 name = "raep-client"
 version = "0.2.0"
 dependencies = [
+ "raep-reference",
  "raep-types",
  "serde_json",
  "thiserror",
@@ -1230,7 +1231,9 @@ dependencies = [
  "raep-core",
  "raep-http",
  "raep-memory",
+ "raep-net",
  "raep-ports",
+ "raep-reference",
  "raep-server",
  "raep-transport",
  "raep-types",
@@ -1248,6 +1251,7 @@ dependencies = [
 name = "raep-core"
 version = "0.2.0"
 dependencies = [
+ "raep-reference",
  "raep-types",
  "serde",
  "thiserror",
@@ -1262,6 +1266,7 @@ dependencies = [
  "raep-http",
  "raep-net",
  "raep-ports",
+ "raep-reference",
  "raep-server",
  "raep-types",
  "serde_json",
@@ -1276,6 +1281,7 @@ dependencies = [
  "futures-lite",
  "futures-util",
  "raep-ports",
+ "raep-reference",
  "raep-server",
  "raep-transport",
  "raep-types",
@@ -1292,6 +1298,7 @@ dependencies = [
  "futures-lite",
  "raep-core",
  "raep-ports",
+ "raep-reference",
  "raep-types",
  "serde_json",
  "thiserror",
@@ -1308,6 +1315,7 @@ dependencies = [
  "raep-conformance",
  "raep-http",
  "raep-ports",
+ "raep-reference",
  "raep-server",
  "raep-transport",
  "raep-types",
@@ -1324,10 +1332,24 @@ version = "0.2.0"
 dependencies = [
  "futures-lite",
  "raep-core",
+ "raep-reference",
  "raep-types",
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "raep-reference"
+version = "0.2.0"
+dependencies = [
+ "raep-client",
+ "raep-types",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -1338,6 +1360,7 @@ dependencies = [
  "raep-core",
  "raep-memory",
  "raep-ports",
+ "raep-reference",
  "raep-types",
  "schemars",
  "serde",
@@ -1353,6 +1376,7 @@ dependencies = [
 name = "raep-transport"
 version = "0.2.0"
 dependencies = [
+ "raep-reference",
  "raep-types",
  "serde_json",
  "thiserror",
@@ -1362,6 +1386,7 @@ dependencies = [
 name = "raep-types"
 version = "0.2.0"
 dependencies = [
+ "raep-reference",
  "schemars",
  "serde",
  "serde_json",

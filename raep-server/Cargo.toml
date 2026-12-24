@@ -26,6 +26,7 @@ sha2.workspace = true
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
+raep-reference.workspace = true
 raep-memory.workspace = true
 
 [lints]

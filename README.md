@@ -6,7 +6,7 @@ result. A second client can observe the same work without acquiring control.
 Neither client needs the host's prompt format, tool registry or database
 schema.
 
-**Status:** wire protocol **2.0** (draft); Rust packages **0.2.0**
+**Status:** wire protocol **3.0** (draft); Rust packages **0.2.0**
 (release candidate, not a publication announcement). These versions are
 independent. Match the protocol in negotiation, not by comparing Cargo
 versions.
@@ -65,7 +65,7 @@ sends this frame (illustrative ID and timestamp):
 
 ```json
 {
-  "header": {"id": "f1", "version": "2.0", "timestamp": 1700000000000, "metadata": null},
+  "header": {"id": "f1", "version": "3.0", "timestamp": 1700000000000, "metadata": null},
   "message": {"type": "request.discover", "payload": {}}
 }
 ```
@@ -86,15 +86,15 @@ for the vocabulary and the actual connection for support.
 
 ## Bindings and Rust components
 
-- **WebSocket:** upgrade at `/raep/v2/ws` with subprotocol `raep.v2`.
+- **WebSocket:** upgrade at `/raep/v3/ws` with subprotocol `raep.v3`.
   One text message carries one JSON frame. Correlated replies and unsolicited
   observations share the socket. Event metadata identifies the session and
   stream, not the attachment. Use separate sockets for simultaneous
   attachments to the same stream; do not guess which one to acknowledge.
-- **HTTP/SSE:** read hello from `/raep/v2/info`, POST negotiation and commands
-  to `/raep/v2/commands`, and read observations from an attachment-scoped
+- **HTTP/SSE:** read hello from `/raep/v3/info`, POST negotiation and commands
+  to `/raep/v3/commands`, and read observations from an attachment-scoped
   event stream. Authenticate every request. `Last-Event-ID` requests replay,
-  not acknowledgement. Explicitly DELETE `/raep/v2/connection` on shutdown.
+  not acknowledgement. Explicitly DELETE `/raep/v3/connection` on shutdown.
 
 Both bindings serve the same semantics. Choose the smallest boundary you need:
 
@@ -108,6 +108,14 @@ Both bindings serve the same semantics. Choose the smallest boundary you need:
 See the [network client](https://github.com/JeanVydes/RAEP/blob/main/raep-net/README.md),
 [host integration guide](https://github.com/JeanVydes/RAEP/blob/main/docs/implementation-guide.md)
 and [architecture](https://github.com/JeanVydes/RAEP/blob/main/ARCHITECTURE.md).
+The protocol types are generic over `raep_types::Domain`: an application defines
+its own agents, resources, session targets, messages, tools, reasoning, usage,
+activities, interactions and presentation vocabulary. `raep-reference` supplies
+the example vocabulary used by the tests and walkthrough; RAEP contains no
+default domain vocabulary. Presentation keeps the negotiated `presentation`
+mechanism and RAEP-owned view identity, revisions, bounds, authorization and
+operation-reference checks.
+
 The example and benchmark packages are workspace tools, not additional
 runtime dependencies.
 
@@ -130,8 +138,10 @@ An identifier, a resource reference or a visible event is not authority.
 ## Implement or verify another peer
 
 Read the [normative RFC](https://github.com/JeanVydes/RAEP/blob/main/rfc.md),
-[JSON Schema](https://github.com/JeanVydes/RAEP/blob/main/schemas.json)
-and positive and negative vectors **at the same revision**. The links here
+[JSON Schema for the reference domain](https://github.com/JeanVydes/RAEP/blob/main/schemas.json)
+and positive and negative vectors **at the same revision**. The checked-in schema
+and vectors instantiate `raep_reference::ReferenceDomain`; a deployment with its
+own `Domain` generates its own schema from `raep_types::Frame<YourDomain>`. The links here
 track `main`. The schema describes shape, not authorization, ordering or
 recovery. Exercise those separately. From the workspace, with Python 3:
 

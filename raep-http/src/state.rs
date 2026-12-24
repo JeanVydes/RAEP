@@ -4,7 +4,7 @@ use raep_ports::{Authentication, Authenticator};
 use raep_server::{ConnectionContext, ProtocolServer};
 use raep_transport::{SseCodec, WebSocketCodec};
 use raep_types::{
-    ConnectionId, Control, Correlation, Envelope, ErrorCode, Frame, FrameId, ProtocolError,
+    ConnectionId, Control, Correlation, Domain, Envelope, ErrorCode, Frame, FrameId, ProtocolError,
     Response, StandardErrorCode as Code,
 };
 use std::{
@@ -13,11 +13,11 @@ use std::{
 };
 
 /// A clonable deployment handle without a global dispatcher lock.
-pub type Shared<A, U> = Arc<SharedState<A, U>>;
+pub type Shared<D, A, U> = Arc<SharedState<D, A, U>>;
 
 /// Composition of authenticated transport adapters and one shared server.
-pub struct SharedState<A, U> {
-    pub(crate) server: ProtocolServer,
+pub struct SharedState<D: Domain, A, U> {
+    pub(crate) server: ProtocolServer<D>,
     readers: std::sync::Mutex<std::collections::BTreeSet<raep_types::AttachmentId>>,
     pub(crate) authorizer: A,
     authenticator: U,
@@ -27,10 +27,10 @@ pub struct SharedState<A, U> {
     pub(crate) event_batch_limit: usize,
 }
 
-impl<A, U> SharedState<A, U> {
+impl<D: Domain, A, U> SharedState<D, A, U> {
     /// Binds carrier limits to the exact configuration behind the Hello.
     pub fn with_server(
-        server: ProtocolServer,
+        server: ProtocolServer<D>,
         authorizer: A,
         authenticator: U,
         event_batch_limit: usize,
@@ -53,7 +53,7 @@ impl<A, U> SharedState<A, U> {
         })
     }
     /// Shared protocol server, including the canonical authority registry.
-    pub fn server(&self) -> &ProtocolServer {
+    pub fn server(&self) -> &ProtocolServer<D> {
         &self.server
     }
 
@@ -61,7 +61,7 @@ impl<A, U> SharedState<A, U> {
         &self,
         identity: Authentication,
         control: Envelope<Control>,
-    ) -> Result<(ConnectionContext, Frame), ProtocolError> {
+    ) -> Result<(ConnectionContext, Frame<D>), ProtocolError> {
         let Control::Negotiate(offer) = control.message else {
             return Err(failure(Code::ProtocolViolation, "expected negotiation"));
         };
@@ -88,7 +88,7 @@ impl<A, U> SharedState<A, U> {
     }
 }
 
-impl<A, U: Authenticator> SharedState<A, U> {
+impl<D: Domain, A, U: Authenticator> SharedState<D, A, U> {
     pub(crate) async fn authenticate(
         &self,
         headers: &HeaderMap,
@@ -141,7 +141,7 @@ pub(crate) fn header<'a>(
 pub(crate) fn failure(code: Code, message: &str) -> ProtocolError {
     ProtocolError::new(ErrorCode::Standard(code), message)
 }
-pub(crate) fn reject(id: FrameId, error: ProtocolError) -> Frame {
+pub(crate) fn reject<D: Domain>(id: FrameId, error: ProtocolError) -> Frame<D> {
     Frame::Response(Envelope::new(
         FrameId::generate(),
         now(),
@@ -155,6 +155,10 @@ pub(crate) fn connection_error(err: &raep_server::ConnectionError) -> ProtocolEr
     match err {
         Capacity | OfferTooLarge => failure(Code::ResourceExhausted, "connection limit exceeded"),
         IdentityConflict => failure(Code::Conflict, "connection identity conflict"),
+        DomainMismatch => failure(
+            Code::CapabilityRequired,
+            "domain vocabulary is not compatible",
+        ),
         Expired | PrincipalMismatch | Revoked | Unknown => {
             failure(Code::Unauthorized, "invalid or expired connection")
         }
@@ -183,13 +187,13 @@ pub(crate) fn status(error: &ProtocolError) -> StatusCode {
 
 /// Exclusive physical consumer, never an authority record. Removing a stream
 /// does not detach the logical attachment, acknowledge events or cancel work.
-pub(crate) struct Reader<A, U> {
-    owner: Shared<A, U>,
+pub(crate) struct Reader<D: Domain, A, U> {
+    owner: Shared<D, A, U>,
     pub(crate) id: raep_types::AttachmentId,
 }
-impl<A, U> Reader<A, U> {
+impl<D: Domain, A, U> Reader<D, A, U> {
     pub(crate) fn claim(
-        owner: &Shared<A, U>,
+        owner: &Shared<D, A, U>,
         id: raep_types::AttachmentId,
     ) -> Result<Self, ProtocolError> {
         if !owner
@@ -206,7 +210,7 @@ impl<A, U> Reader<A, U> {
         })
     }
 }
-impl<A, U> Drop for Reader<A, U> {
+impl<D: Domain, A, U> Drop for Reader<D, A, U> {
     fn drop(&mut self) {
         self.owner
             .readers

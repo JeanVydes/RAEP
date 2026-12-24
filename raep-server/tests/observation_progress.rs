@@ -3,8 +3,8 @@
 //! checkpoint was available before the next ownership renewal.
 use raep_memory::MemoryJournal;
 use raep_ports::*;
+use raep_reference::*;
 use raep_server::{OperationRegistry, ProtocolServer, RuntimeBinding, ServerConfig};
-use raep_types::*;
 use std::{
     num::NonZeroUsize,
     sync::{
@@ -19,10 +19,14 @@ use tokio::sync::Notify;
 mod host;
 use host::Host;
 
+#[path = "observation_progress/gate.rs"]
+mod gate;
+use gate::Gate;
+
 #[derive(Default)]
 struct SlowRead(AtomicUsize);
 
-impl ExecutionObservationPort for SlowRead {
+impl ExecutionObservationPort<ReferenceDomain> for SlowRead {
     fn next<'a>(
         &'a self,
         id: &'a ExecutionId,
@@ -61,7 +65,7 @@ impl ExecutionObservationPort for SlowRead {
     }
 }
 
-fn exercise(journal: Option<Arc<MemoryJournal>>) {
+fn exercise(journal: Option<Arc<MemoryJournal<ReferenceDomain>>>) {
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -73,7 +77,10 @@ fn exercise(journal: Option<Arc<MemoryJournal>>) {
         });
 }
 
-fn server(host: &Arc<Host>, read: &Arc<impl ExecutionObservationPort + 'static>) -> ProtocolServer {
+fn server(
+    host: &Arc<Host>,
+    read: &Arc<impl ExecutionObservationPort<ReferenceDomain> + 'static>,
+) -> ProtocolServer<ReferenceDomain> {
     let binding = RuntimeBinding::new(
         host.clone(),
         host.clone(),
@@ -81,7 +88,7 @@ fn server(host: &Arc<Host>, read: &Arc<impl ExecutionObservationPort + 'static>)
         read.clone(),
         host.clone(),
         host.clone(),
-        OperationRegistry::new(1, 4096, 4096),
+        OperationRegistry::<ReferenceDomain>::new(1, 4096, 4096),
     );
     let mut config = ServerConfig::default();
     config.admission.observation_tasks = NonZeroUsize::MIN;
@@ -89,7 +96,7 @@ fn server(host: &Arc<Host>, read: &Arc<impl ExecutionObservationPort + 'static>)
     ProtocolServer::with_runtime(config, binding).unwrap()
 }
 
-async fn deliver(journal: Option<Arc<MemoryJournal>>) {
+async fn deliver(journal: Option<Arc<MemoryJournal<ReferenceDomain>>>) {
     let host = Arc::new(Host::default());
     let read = Arc::new(SlowRead::default());
     let mut server = server(&host, &read);
@@ -105,6 +112,7 @@ async fn deliver(journal: Option<Arc<MemoryJournal>>) {
     };
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![],
     };
     let (connection, _) = server.negotiate(auth, offer, 0).unwrap();
@@ -165,34 +173,9 @@ fn volatile_observation_is_not_timed_out_by_a_storage_setting() {
 
 #[test]
 fn slow_observation_survives_fence_renewals_without_restarting() {
-    exercise(Some(Arc::new(MemoryJournal::with_capacity(
-        NonZeroUsize::new(8).unwrap(),
-    ))));
-}
-
-#[derive(Default)]
-struct Gate(Notify);
-
-impl ExecutionObservationPort for Gate {
-    fn next<'a>(
-        &'a self,
-        id: &'a ExecutionId,
-        after: Option<&'a ObservationCursor>,
-    ) -> RuntimeFuture<'a, Option<(ObservationCursor, Event)>> {
-        Box::pin(async move {
-            assert!(after.is_none());
-            self.0.notified().await;
-            Ok(Some((
-                ObservationCursor::new("done".into())?,
-                Event::Execution(ExecutionObservationPayload {
-                    execution_id: id.clone(),
-                    observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {
-                        outcome: ExecutionOutcome::Completed { stop_reason: None },
-                    }),
-                }),
-            )))
-        })
-    }
+    exercise(Some(Arc::new(
+        MemoryJournal::<ReferenceDomain>::with_capacity(NonZeroUsize::new(8).unwrap()),
+    )));
 }
 
 #[test]
@@ -215,9 +198,9 @@ async fn check_capacity(durable: bool) {
     let gate = Arc::new(Gate::default());
     let mut server = server(&host, &gate);
     if durable {
-        server = server.with_durable_journal(Arc::new(MemoryJournal::with_capacity(
-            NonZeroUsize::new(8).unwrap(),
-        )));
+        server = server.with_durable_journal(Arc::new(
+            MemoryJournal::<ReferenceDomain>::with_capacity(NonZeroUsize::new(8).unwrap()),
+        ));
     }
     let auth = Authentication {
         principal: Principal {
@@ -228,6 +211,7 @@ async fn check_capacity(durable: bool) {
     };
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![],
     };
     let (connection, _) = server.negotiate(auth, offer, 0).unwrap();

@@ -3,6 +3,7 @@
 //! pending work, not inferred from replayed event text.
 
 use raep_ports::{JournalRecovery, OwnershipLease};
+use raep_types::Domain;
 
 use crate::{
     delivery::SessionDelivery,
@@ -11,8 +12,8 @@ use crate::{
     ServerError,
 };
 
-impl ProtocolServer {
-    pub(crate) async fn prepare_session(&self, session: &Session) -> Result<(), ServerError> {
+impl<D: Domain> ProtocolServer<D> {
+    pub(crate) async fn prepare_session(&self, session: &Session<D>) -> Result<(), ServerError> {
         let Some(journal) = &self.journal else {
             return Ok(());
         };
@@ -70,10 +71,16 @@ impl ProtocolServer {
 
     fn restore_session(
         &self,
-        session: &Session,
+        session: &Session<D>,
         lease: OwnershipLease,
-        snapshot: JournalRecovery,
+        snapshot: JournalRecovery<D>,
     ) -> Result<(), ServerError> {
+        for pending in &snapshot.pending_executions {
+            pending.validate_domain()?;
+        }
+        for submission in &snapshot.pending_submissions {
+            submission.validate_domain()?;
+        }
         let mut delivery = SessionDelivery::new(
             session.id().clone(),
             snapshot.stream,
@@ -126,7 +133,7 @@ impl ProtocolServer {
     }
 
     /// Returns the exact current fence under which the request is to commit.
-    pub(crate) fn fence(session: &Session) -> Result<Option<u64>, ServerError> {
+    pub(crate) fn fence(session: &Session<D>) -> Result<Option<u64>, ServerError> {
         match &session.state().persistence {
             PersistenceBinding::Volatile => Ok(None),
             PersistenceBinding::Owned(lease) => Ok(Some(lease.fencing_token)),

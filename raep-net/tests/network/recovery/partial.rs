@@ -56,7 +56,7 @@ async fn selected_http_resume_preserves_opening_get_and_partial_sse() {
             .layer(from_fn(move |req, next| fragment(req, next, copy.clone())));
         let (origin, _tasks) = serve(app).await;
         let endpoint = Endpoint::new(&origin, "alice").unwrap();
-        let mut client = connect(endpoint.http_sse().await.unwrap()).await;
+        let mut client = connect(endpoint.http_sse::<ReferenceDomain>().await.unwrap()).await;
         tokio::select! {
             _=gate.headers_ready.notified()=>{},
             result=client.receive_selectable()=>panic!("unexpected GET before headers: {result:?}"),
@@ -112,7 +112,7 @@ async fn interrupted_ws_read_flushes_ping_and_preserves_abnormal_close() {
             let close = close.clone();
             move |upgrade: WebSocketUpgrade| async move {
                 upgrade
-                    .protocols(["raep.v2"])
+                    .protocols(["raep.v3"])
                     .on_upgrade(move |mut socket| async move {
                         let body = bytes::Bytes::from_static(b"probe");
                         socket.send(Ws::Ping(body.clone())).await.unwrap();
@@ -132,11 +132,11 @@ async fn interrupted_ws_read_flushes_ping_and_preserves_abnormal_close() {
                     })
             }
         };
-        let app = axum::Router::new().route("/raep/v2/ws", axum::routing::get(handler));
+        let app = axum::Router::new().route("/raep/v3/ws", axum::routing::get(handler));
         let (origin, _tasks) = serve(app).await;
         let mut raw = Endpoint::new(&origin, "alice")
             .unwrap()
-            .websocket()
+            .websocket::<ReferenceDomain>()
             .await
             .unwrap();
         tokio::select! {
@@ -156,7 +156,7 @@ async fn cancelling_pending_http_write_still_poisons_the_generation() {
     let (origin, _, _tasks) = host().await;
     let mut raw = Endpoint::new(&origin, "alice")
         .unwrap()
-        .http_sse()
+        .http_sse::<ReferenceDomain>()
         .await
         .unwrap();
     raw.recv().await.unwrap().unwrap();

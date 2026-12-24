@@ -6,20 +6,20 @@ use raep_ports::{
     ControllerCheck, ControllerLease, ExecutionControl, InteractionAccess, InvocationContext,
     RuntimeError,
 };
-use raep_types::{AttachMode, AttachmentId, ExecutionId, InteractionAnswer, InteractionId};
+use raep_types::{AttachMode, AttachmentId, Domain, ExecutionId, InteractionId};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Weak,
 };
 
 /// Owned by the dispatcher, never by the runtime future or its lease clones.
-pub(crate) struct ControllerWindow {
+pub(crate) struct ControllerWindow<D: Domain> {
     lease: ControllerLease,
-    session: Weak<Session>,
+    session: Weak<Session<D>>,
     open: Arc<AtomicBool>,
 }
 
-impl Drop for ControllerWindow {
+impl<D: Domain> Drop for ControllerWindow<D> {
     fn drop(&mut self) {
         if let Some(session) = self.session.upgrade() {
             let _state = session.state();
@@ -28,14 +28,14 @@ impl Drop for ControllerWindow {
     }
 }
 
-impl AdmittedOperation {
+impl<D: Domain> AdmittedOperation<D> {
     pub(crate) fn controller(
         &self,
         connection: ConnectionContext,
         attachment: AttachmentId,
         generation: u64,
         clock: RequestClock,
-    ) -> ControllerWindow {
+    ) -> ControllerWindow<D> {
         // Reload can reset the attachment generation counter. Never substitute
         // the epoch at callback time for the one captured at admission.
         ControllerWindow::new(
@@ -53,15 +53,15 @@ impl AdmittedOperation {
     }
 }
 
-impl ControllerWindow {
+impl<D: Domain> ControllerWindow<D> {
     // The dispatcher owns this guard until the callback resolves or is
     // cancelled. Its Drop closes the window before receipt settlement.
     pub(crate) async fn deliver(
         self,
-        host: &dyn InteractionAccess,
-        context: &InvocationContext,
+        host: &dyn InteractionAccess<D>,
+        context: &InvocationContext<D::Resource>,
         interaction: &InteractionId,
-        answer: InteractionAnswer,
+        answer: D::InteractionAnswer,
     ) -> Result<(), RuntimeError> {
         let session = self.lease.session().clone();
         let mut callback = host.respond_with_controller(
@@ -95,8 +95,8 @@ impl ControllerWindow {
     // host owns its lifecycle mutation and confirmation.
     pub(crate) async fn request_cancel(
         self,
-        host: &dyn ExecutionControl,
-        context: &InvocationContext,
+        host: &dyn ExecutionControl<D>,
+        context: &InvocationContext<D::Resource>,
         execution: &ExecutionId,
     ) -> Result<(), RuntimeError> {
         self.admit_handoff()?;
@@ -104,7 +104,7 @@ impl ControllerWindow {
     }
 
     fn new(
-        session: &Arc<Session>,
+        session: &Arc<Session<D>>,
         epoch: u64,
         fence: Option<u64>,
         connection: ConnectionContext,

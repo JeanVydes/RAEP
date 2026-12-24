@@ -25,6 +25,16 @@ validation. `raep-types` defines identities, messages and wire metadata.
 replay. The [ownership map](architecture/ownership.md) identifies the
 mutation authority at each boundary.
 
+`raep-types` owns the protocol mechanisms and the `Domain` contract, not any
+application vocabulary. The selected domain defines agents, resources,
+messages, tools, reasoning, usage, activities, interactions and presentation.
+`raep-reference` is a consumer/example domain used by the walkthrough,
+benchmarks and conformance fixtures; production crates never depend on it.
+Presentation is generic through `Domain::Presentation`: RAEP validates the
+shell and authorized operation references while the domain validates its own
+components.
+
+
 ## Composition and trust
 
 A host binds its discovery, session access, execution control, observation,

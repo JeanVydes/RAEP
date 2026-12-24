@@ -4,8 +4,8 @@
 use crate::{operations::OperationError, runtime::RuntimeBinding};
 use raep_ports::{InvocationContext, RuntimeError};
 use raep_types::{
-    CapabilitySet, ContentPart, ErrorCode, ExecutionAccepted, InputChunk, InteractionAnswer,
-    ProtocolError, Request, Response, SessionId, StandardCapability, StandardErrorCode,
+    CapabilitySet, Domain, ErrorCode, ExecutionAccepted, InteractionRoute, ProtocolError, Request,
+    ResourceRef, Response, SessionId, StandardCapability, StandardErrorCode,
 };
 
 /// Distinguishes a definitive rejection from an effect that may have happened.
@@ -34,19 +34,25 @@ impl EffectFailure {
         ))
     }
 
-    pub(crate) fn into_response(self) -> Response {
+    pub(crate) fn into_response<D: Domain>(self) -> Response<D> {
         match self {
             Self::Rejected(error) | Self::Indeterminate(error) => Response::Rejected(error),
+        }
+    }
+
+    pub(crate) fn into_protocol_error(self) -> ProtocolError {
+        match self {
+            Self::Rejected(error) | Self::Indeterminate(error) => error,
         }
     }
 }
 
 /// A lookup failure cannot settle or erase a previously uncertain effect.
-pub(crate) async fn reconcile_submission(
-    runtime: &RuntimeBinding,
-    context: &InvocationContext,
+pub(crate) async fn reconcile_submission<D: Domain>(
+    runtime: &RuntimeBinding<D>,
+    context: &InvocationContext<D::Resource>,
     session: &SessionId,
-) -> Result<Response, EffectFailure> {
+) -> Result<Response<D>, EffectFailure> {
     runtime
         .execution()
         .reconcile_submission(context, session)
@@ -101,24 +107,19 @@ impl From<OperationError> for EffectFailure {
     }
 }
 
-/// Content-bearing request shapes, shared with the session ownership check.
-/// Each part may contain a further reference requiring authorization.
-pub(crate) fn content_parts(request: &Request) -> &[ContentPart] {
+/// Domain resource references carried by content-bearing request types.
+/// The domain walks its own vocabulary; RAEP authorizes every returned target.
+pub(crate) fn request_resources<D: Domain>(request: &Request<D>) -> Vec<ResourceRef<D::Resource>> {
     match request {
-        Request::Submit(input) => input.message.content.as_slice(),
-        Request::Steer(input) => input.content.as_slice(),
+        Request::Submit(input) => D::message_resource_references(&input.message),
+        Request::Steer(input) => D::content_resource_references(&input.content),
         Request::StreamInput(input) => match &input.chunk {
-            InputChunk::Part(part) => std::slice::from_ref(part),
-            InputChunk::Abort | InputChunk::Finish => &[],
+            raep_types::InputChunk::Part(part) => D::content_part_resource_references(part),
+            raep_types::InputChunk::Abort | raep_types::InputChunk::Finish => Vec::new(),
         },
-        Request::RespondInteraction(response) => match &response.answer {
-            InteractionAnswer::ClientTool(settlement) => match &settlement.result {
-                raep_types::ToolResult::Success(content) => content.as_slice(),
-                raep_types::ToolResult::Failed(_) => &[],
-            },
-            InteractionAnswer::Input(content) => content.as_slice(),
-            InteractionAnswer::Extension(_) | InteractionAnswer::Approval(_) => &[],
-        },
+        Request::RespondInteraction(response) => {
+            D::interaction_answer_resource_references(&response.answer)
+        }
         Request::Close(_)
         | Request::Discover(_)
         | Request::Attach(_)
@@ -127,7 +128,34 @@ pub(crate) fn content_parts(request: &Request) -> &[ContentPart] {
         | Request::Resource(_)
         | Request::Invoke(_)
         | Request::Cancel(_)
-        | Request::Transfer(_) => &[],
+        | Request::Transfer(_) => Vec::new(),
+    }
+}
+
+/// Whether all domain content in this request uses negotiated capabilities.
+fn request_supported<D: Domain>(request: &Request<D>, negotiated: &CapabilitySet) -> bool {
+    match request {
+        Request::Submit(input) => D::message_supported(&input.message, negotiated),
+        Request::Steer(input) => D::content_supported(&input.content, negotiated),
+        Request::StreamInput(input) => match &input.chunk {
+            raep_types::InputChunk::Part(part) => D::content_part_supported(part, negotiated),
+            raep_types::InputChunk::Abort | raep_types::InputChunk::Finish => true,
+        },
+        Request::RespondInteraction(response) => {
+            let route = D::interaction_answer_route(&response.answer);
+            D::interaction_answer_supported(&response.answer, negotiated)
+                && (route != InteractionRoute::ClientTools
+                    || negotiated.contains(StandardCapability::ClientTools))
+        }
+        Request::Close(_)
+        | Request::Discover(_)
+        | Request::Attach(_)
+        | Request::Detach(_)
+        | Request::Presentation(_)
+        | Request::Resource(_)
+        | Request::Invoke(_)
+        | Request::Cancel(_)
+        | Request::Transfer(_) => true,
     }
 }
 
@@ -135,8 +163,8 @@ pub(crate) fn content_parts(request: &Request) -> &[ContentPart] {
 /// requirements come from the wire registry. Nested extensions and client
 /// tool answers are optional even inside an otherwise core request.
 /// This does not authorize resource references or verify interaction ownership.
-pub(crate) fn check_negotiated(
-    request: &Request,
+pub(crate) fn check_negotiated<D: Domain>(
+    request: &Request<D>,
     negotiated: &CapabilitySet,
 ) -> Result<(), EffectFailure> {
     if request
@@ -145,26 +173,8 @@ pub(crate) fn check_negotiated(
     {
         return Err(EffectFailure::capability());
     }
-    if let Request::RespondInteraction(response) = request {
-        let available = match &response.answer {
-            InteractionAnswer::ClientTool(_) => {
-                negotiated.contains(StandardCapability::ClientTools)
-            }
-            InteractionAnswer::Extension(extension) => {
-                negotiated.contains_extension(&extension.name)
-            }
-            InteractionAnswer::Input(_) | InteractionAnswer::Approval(_) => true,
-        };
-        if !available {
-            return Err(EffectFailure::capability());
-        }
-    }
-    for part in content_parts(request) {
-        if let ContentPart::Extension(extension) = part {
-            if !negotiated.contains_extension(&extension.name) {
-                return Err(EffectFailure::capability());
-            }
-        }
+    if !request_supported(request, negotiated) {
+        return Err(EffectFailure::capability());
     }
     Ok(())
 }
@@ -173,13 +183,13 @@ pub(crate) fn check_negotiated(
 /// The caller owns settlement, including recording indeterminate outcomes.
 /// Client tools and ordinary interaction answers share the same authority and
 /// consumption checks; a tool answer is never also delivered as a generic one.
-pub(crate) async fn execute_admitted(
-    runtime: &RuntimeBinding,
-    context: &InvocationContext,
+pub(crate) async fn execute_admitted<D: Domain>(
+    runtime: &RuntimeBinding<D>,
+    context: &InvocationContext<D::Resource>,
     session: &SessionId,
-    request: Request,
-    controller: impl FnOnce() -> crate::reservation::ControllerWindow,
-) -> Result<Response, EffectFailure> {
+    request: Request<D>,
+    controller: impl FnOnce() -> crate::reservation::ControllerWindow<D>,
+) -> Result<Response<D>, EffectFailure> {
     let response = match request {
         Request::Close(_) => {
             runtime.sessions().close(context, session).await?;
@@ -205,21 +215,21 @@ pub(crate) async fn execute_admitted(
                 .await?,
         ),
         Request::RespondInteraction(request) => {
-            match request.answer {
-                InteractionAnswer::ClientTool(result) => {
+            match D::interaction_answer_route(&request.answer) {
+                InteractionRoute::ClientTools => {
                     runtime
                         .client_tools()
                         .ok_or_else(EffectFailure::capability)?
-                        .settle(context, session, &request.interaction, result)
+                        .settle(context, session, &request.interaction, request.answer)
                         .await?;
                 }
-                answer => {
+                InteractionRoute::Application => {
                     controller()
                         .deliver(
                             runtime.interactions(),
                             context,
                             &request.interaction,
-                            answer,
+                            request.answer,
                         )
                         .await?;
                 }

@@ -2,9 +2,9 @@
 use super::ProtocolServer;
 use crate::connection::{ConnectionContext, ConnectionError};
 use raep_ports::Authentication;
-use raep_types::{ConnectionId, Negotiate, Welcome};
+use raep_types::{ConnectionId, Domain, Negotiate, Welcome};
 
-impl ProtocolServer {
+impl<D: Domain> ProtocolServer<D> {
     /// Authenticate the context supplied by the carrier and negotiate supported
     /// mechanisms. This does not bind an attachment to a session.
     ///
@@ -49,6 +49,9 @@ impl ProtocolServer {
         now_millis: i64,
         claim_before: Option<i64>,
     ) -> Result<(ConnectionContext, Welcome), ConnectionError> {
+        if offer.domain != self.domain {
+            return Err(ConnectionError::DomainMismatch);
+        }
         let installed = self.installed();
         let allowed = self
             .config
@@ -58,6 +61,7 @@ impl ProtocolServer {
         let (context, welcome) = ConnectionContext::establish(
             authentication,
             offer,
+            self.domain.clone(),
             &installed,
             allowed,
             self.config.connection.offer_items.get(),

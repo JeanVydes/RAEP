@@ -5,7 +5,7 @@ use axum::{
     body::Body,
     http::{Request as HttpRequest, StatusCode},
 };
-use raep_types::*;
+use raep_reference::*;
 use std::sync::atomic::Ordering;
 use support::*;
 use tower::ServiceExt;
@@ -42,7 +42,7 @@ async fn event_route_requires_exact_session_and_rejects_unemitted_offsets() {
     let conn = negotiate(&app).await;
     let observer = attach(&app, &conn, AttachAccess::Observe).await;
     for (session, cursor) in [("s2", "1"), ("s1", "1"), ("s1", "0"), ("s1", "abc")] {
-        let request = HttpRequest::get(format!("/raep/v2/sessions/{session}/events"))
+        let request = HttpRequest::get(format!("/raep/v3/sessions/{session}/events"))
             .header("authorization", "Bearer alice")
             .header("x-raep-connection-id", conn.as_str())
             .header("x-raep-attachment-id", observer.attachment.as_str())
@@ -63,7 +63,7 @@ async fn duplicate_headers_bad_json_and_oversized_bodies_never_reach_runtime() {
         (b"{}".to_vec(), true),
     ] {
         let mut req =
-            HttpRequest::post("/raep/v2/commands").header("authorization", "Bearer alice");
+            HttpRequest::post("/raep/v3/commands").header("authorization", "Bearer alice");
         if duplicate {
             req = req.header("authorization", "Bearer bob")
         }
@@ -87,7 +87,7 @@ async fn http_release_is_authenticated_scoped_and_revokes_the_old_attachment() {
         ("bob", StatusCode::UNAUTHORIZED),
         ("alice", StatusCode::NO_CONTENT),
     ] {
-        let close = HttpRequest::delete("/raep/v2/connection")
+        let close = HttpRequest::delete("/raep/v3/connection")
             .header("authorization", format!("Bearer {token}"))
             .header("x-raep-connection-id", conn.as_str())
             .body(Body::empty())
@@ -107,13 +107,13 @@ async fn http_release_is_authenticated_scoped_and_revokes_the_old_attachment() {
 }
 
 struct SlowInteraction;
-impl raep_ports::Authorizer for SlowInteraction {
+impl raep_ports::Authorizer<ReferenceResource> for SlowInteraction {
     type Error = std::convert::Infallible;
 
     fn authorize<'a>(
         &'a self,
         _: &'a Principal,
-        check: &'a raep_ports::ScopeCheck,
+        check: &'a raep_ports::ScopeCheck<ReferenceResource>,
     ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authorization, Self::Error>> {
         Box::pin(async move {
             if check.scope == Scope::Standard(StandardScope::Interact) {
@@ -200,6 +200,7 @@ async fn lost_http_welcome_without_credential_expiry_is_reclaimed_on_negotiation
     let app = router(state.clone());
     let offer = || Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![],
     };
     let negotiation = Frame::Control(Envelope::new(
@@ -208,7 +209,7 @@ async fn lost_http_welcome_without_credential_expiry_is_reclaimed_on_negotiation
         (),
         Control::Negotiate(offer()),
     ));
-    let request = HttpRequest::post("/raep/v2/commands")
+    let request = HttpRequest::post("/raep/v3/commands")
         .header("authorization", "Bearer alice")
         .header("content-type", "application/json")
         .body(Body::from(serde_json::to_vec(&negotiation).unwrap()))

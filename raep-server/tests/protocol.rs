@@ -1,13 +1,13 @@
 #![cfg(test)]
 //! Transport-independent regression checks on the production admission and delivery owners.
 use raep_core::{DeliveryError, OperationKey};
+use raep_reference::*;
 use raep_server::{
     admission::{AdmissionPipeline, Decision, OperationReceipt},
     attachments::AttachmentSet,
     delivery::SessionDelivery,
     ServerConfig, ServerError,
 };
-use raep_types::*;
 use serde_json::json;
 
 fn principal() -> Principal {
@@ -16,7 +16,7 @@ fn principal() -> Principal {
         tenant: None,
     }
 }
-fn stream(capacity: usize, start: u64) -> SessionDelivery {
+fn stream(capacity: usize, start: u64) -> SessionDelivery<ReferenceDomain> {
     let mut limits = ServerConfig::default();
     limits.replay.events = capacity.try_into().unwrap();
     SessionDelivery::new(SessionId::generate(), StreamId::generate(), &limits, start).unwrap()
@@ -27,7 +27,7 @@ fn event() -> Event {
         observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Active),
     })
 }
-fn emit(s: &mut SessionDelivery) -> StreamPosition {
+fn emit(s: &mut SessionDelivery<ReferenceDomain>) -> StreamPosition {
     let frame = s.prepare(event(), None, 0).unwrap();
     let position = frame.header.metadata.position.clone();
     s.publish(frame).unwrap();

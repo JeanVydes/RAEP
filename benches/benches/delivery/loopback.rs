@@ -6,16 +6,16 @@ use criterion::Criterion;
 use futures_util::future::join_all;
 use raep_client::{Client, Delivery, Processed};
 use raep_conformance::reference_runtime::ReferenceRuntime;
+use raep_reference::*;
 use raep_server::{ProtocolServer, ServerConfig};
-use raep_types::*;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-type Peer = Client<WebSocketCarrier>;
+type Peer = Client<ReferenceDomain, WebSocketCarrier>;
 
-async fn receive(peer: &mut Peer) -> Processed {
+async fn receive(peer: &mut Peer) -> Processed<ReferenceDomain> {
     measured(measured(peer.receive().await).ok_or("connection closed"))
 }
 
@@ -33,10 +33,10 @@ async fn request(peer: &mut Peer, request: Request) -> Response {
 }
 
 async fn connect(address: SocketAddr) -> Peer {
-    let mut upgrade = measured(format!("ws://{address}/raep/v2/ws").into_client_request());
+    let mut upgrade = measured(format!("ws://{address}/raep/v3/ws").into_client_request());
     upgrade
         .headers_mut()
-        .insert("Sec-WebSocket-Protocol", measured("raep.v2".parse()));
+        .insert("Sec-WebSocket-Protocol", measured("raep.v3".parse()));
     upgrade.headers_mut().insert(
         "Authorization",
         measured(format!("Bearer {}", auth::TOKEN).parse()),
@@ -47,10 +47,11 @@ async fn connect(address: SocketAddr) -> Peer {
             .headers()
             .get("Sec-WebSocket-Protocol")
             .and_then(|v| v.to_str().ok()),
-        Some("raep.v2")
+        Some("raep.v3")
     );
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: measured(ReferenceDomain::identity()),
         capabilities: vec![],
     };
     measured(Client::connect(WebSocketCarrier(socket), offer, 32).await)

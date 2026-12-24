@@ -77,12 +77,7 @@ impl ServerError {
         let (code, message) = match self {
             Self::Wire(error) => return error,
             Self::Runtime(error) => {
-                let raep_types::Response::Rejected(error) =
-                    crate::effects::EffectFailure::from(error).into_response()
-                else {
-                    return protocol_error(Code::BackendFailure, "runtime operation failed");
-                };
-                return error;
+                return crate::effects::EffectFailure::from(error).into_protocol_error();
             }
             Self::Connection(ConnectionError::OfferTooLarge) | Self::InvalidFrame(_) => (
                 Code::MalformedRequest,
@@ -97,6 +92,10 @@ impl ServerError {
             | Self::ExecutionUnavailable => (
                 Code::BackendFailure,
                 "the server could not complete the request",
+            ),
+            Self::Connection(ConnectionError::DomainMismatch) => (
+                Code::CapabilityRequired,
+                "domain vocabulary is not compatible",
             ),
             Self::Connection(_) => (Code::Unauthorized, "no valid negotiated connection"),
             Self::Forbidden | Self::NotAuthorizedAttachment => {

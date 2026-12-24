@@ -25,12 +25,12 @@ async fn serve(router: Router) -> (SocketAddr, JoinSet<()>) {
     (address, tasks)
 }
 async fn upgrade(addr: SocketAddr, token: &str) -> Result<Socket, Error> {
-    let mut request = format!("ws://{addr}/raep/v2/ws")
+    let mut request = format!("ws://{addr}/raep/v3/ws")
         .into_client_request()
         .unwrap();
     request
         .headers_mut()
-        .insert("sec-websocket-protocol", "raep.v2".parse().unwrap());
+        .insert("sec-websocket-protocol", "raep.v3".parse().unwrap());
     request
         .headers_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
@@ -103,7 +103,7 @@ async fn invalid_credentials_are_rejected_before_upgrade_and_http_errors_are_typ
             matches!(upgrade(addr,token).await,Err(Error::Http(r)) if r.status()==StatusCode::UNAUTHORIZED)
         );
         let response = reqwest::Client::new()
-            .get(format!("http://{addr}/raep/v2/info"))
+            .get(format!("http://{addr}/raep/v3/info"))
             .bearer_auth(token)
             .send()
             .await
@@ -178,12 +178,12 @@ impl Gate {
             .forget();
     }
 }
-impl Authorizer for Gate {
+impl Authorizer<ReferenceResource> for Gate {
     type Error = std::convert::Infallible;
     fn authorize<'a>(
         &'a self,
         p: &'a Principal,
-        check: &'a ScopeCheck,
+        check: &'a ScopeCheck<ReferenceResource>,
     ) -> BoxFuture<'a, Result<Authorization, Self::Error>> {
         Box::pin(async move {
             if check.scope == Scope::Standard(self.scope.clone())

@@ -1,6 +1,6 @@
 //! Registry transitions under exclusive admission ownership.
 use super::*;
-impl<V> IdempotencyRegistry<V> {
+impl<V, R: Clone + Eq + Hash> IdempotencyRegistry<V, R> {
     /// Creates a registry with a positive retention capacity.
     ///
     /// # Errors
@@ -37,9 +37,9 @@ impl<V> IdempotencyRegistry<V> {
     /// counter is exhausted. Neither case inserts an entry.
     pub fn admit(
         &mut self,
-        key: &OperationKey,
+        key: &OperationKey<R>,
         fingerprint: &Fingerprint,
-    ) -> Result<Admission<'_, V>, DeliveryError> {
+    ) -> Result<Admission<'_, V, R>, DeliveryError> {
         if self.entries.contains_key(key) {
             return self.lookup(key, fingerprint);
         }
@@ -82,9 +82,9 @@ impl<V> IdempotencyRegistry<V> {
     /// generation can be allocated.
     pub fn retry_indeterminate(
         &mut self,
-        key: &OperationKey,
+        key: &OperationKey<R>,
         fingerprint: &Fingerprint,
-    ) -> Result<Admission<'_, V>, DeliveryError> {
+    ) -> Result<Admission<'_, V, R>, DeliveryError> {
         let Some(entry) = self.entries.get(key) else {
             return self.admit(key, fingerprint);
         };
@@ -125,9 +125,9 @@ impl<V> IdempotencyRegistry<V> {
     /// Inspect a retained identity without reserving a new effect.
     pub fn inspect(
         &self,
-        key: &OperationKey,
+        key: &OperationKey<R>,
         fingerprint: &Fingerprint,
-    ) -> Result<Option<Admission<'_, V>>, DeliveryError> {
+    ) -> Result<Option<Admission<'_, V, R>>, DeliveryError> {
         self.entries
             .contains_key(key)
             .then(|| self.lookup(key, fingerprint))
@@ -136,7 +136,7 @@ impl<V> IdempotencyRegistry<V> {
 
     /// Drop an exact reservation which never crossed the effect boundary.
     /// An abandoned or superseded reservation cannot remove a receipt.
-    pub fn discard_unstarted(&mut self, reservation: Reservation) {
+    pub fn discard_unstarted(&mut self, reservation: Reservation<R>) {
         if self.entries.get(&reservation.key).is_some_and(|entry| {
             entry.generation == reservation.generation
                 && matches!(entry.state, EntryState::Reserved)
@@ -149,9 +149,9 @@ impl<V> IdempotencyRegistry<V> {
     /// Classifies an admission for an already retained operation.
     fn lookup(
         &self,
-        key: &OperationKey,
+        key: &OperationKey<R>,
         fingerprint: &Fingerprint,
-    ) -> Result<Admission<'_, V>, DeliveryError> {
+    ) -> Result<Admission<'_, V, R>, DeliveryError> {
         let entry = self.entries.get(key).ok_or(DeliveryError::NonMonotonic {
             sequence: self.generation,
             last: self.generation,
@@ -195,7 +195,7 @@ impl<V> IdempotencyRegistry<V> {
 
     /// Only count-based retention may discard a terminal receipt here.
     /// An uncertain external outcome is never a terminal receipt.
-    fn next_evictable(&mut self) -> Option<OperationKey> {
+    fn next_evictable(&mut self) -> Option<OperationKey<R>> {
         let queue = self.evictable.as_mut()?;
         while let Some((key, generation)) = queue.pop_front() {
             if self.entries.get(&key).is_some_and(|e| {
@@ -221,7 +221,7 @@ impl<V> IdempotencyRegistry<V> {
     /// admission.
     pub fn settle(
         &mut self,
-        reservation: &Reservation,
+        reservation: &Reservation<R>,
         outcome: V,
         accepted: bool,
         recorded_at: i64,
@@ -256,7 +256,7 @@ impl<V> IdempotencyRegistry<V> {
 
     /// Marks an unresolved effect indeterminate. Neither age nor pressure can
     /// silently grant permission to execute it again.
-    pub fn abandon(&mut self, reservation: Reservation) {
+    pub fn abandon(&mut self, reservation: Reservation<R>) {
         if !reservation.state.abandon() {
             return;
         }

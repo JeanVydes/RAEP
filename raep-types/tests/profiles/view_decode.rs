@@ -1,4 +1,4 @@
-use raep_types::*;
+use raep_reference::*;
 use serde_json::json;
 #[test]
 fn an_unknown_component_kind_does_not_destroy_the_view() {

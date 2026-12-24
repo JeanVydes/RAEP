@@ -11,37 +11,44 @@ use axum::{
     Router,
 };
 use raep_server::ProtocolServer;
+use raep_types::Domain;
 use std::sync::Arc;
 
 /// WebSocket subprotocol required by this wire version.
-pub const WEBSOCKET_PROTOCOL: &str = "raep.v2";
+pub const WEBSOCKET_PROTOCOL: &str = "raep.v3";
 
 /// All operations, resource reads and controls share the same command endpoint.
-pub fn router<A, U>(state: Shared<A, U>) -> Router
+pub fn router<D, A, U>(state: Shared<D, A, U>) -> Router
 where
-    A: raep_ports::Authorizer + Send + Sync + 'static,
+    D: Domain,
+    A: raep_ports::Authorizer<D::Resource> + Send + Sync + 'static,
     U: raep_ports::Authenticator + Send + Sync + 'static,
 {
     Router::new()
-        .route("/raep/v2/ws", get(websocket::upgrade::<A, U>))
-        .route("/raep/v2/connection", delete(commands::release::<A, U>))
-        .route("/raep/v2/info", get(commands::info::<A, U>))
-        .route("/raep/v2/commands", post(commands::commands::<A, U>))
+        .route("/raep/v3/ws", get(websocket::upgrade::<D, A, U>))
+        .route("/raep/v3/connection", delete(commands::release::<D, A, U>))
+        .route("/raep/v3/info", get(commands::info::<D, A, U>))
+        .route("/raep/v3/commands", post(commands::commands::<D, A, U>))
         .route(
-            "/raep/v2/sessions/{session_id}/events",
-            get(sse::events::<A, U>),
+            "/raep/v3/sessions/{session_id}/events",
+            get(sse::events::<D, A, U>),
         )
         .layer(DefaultBodyLimit::max(state.frame_bytes))
         .with_state(state)
 }
 
 /// Installs explicitly supplied authentication and authorization adapters.
-pub fn shared_state<A: raep_ports::Authorizer, U: raep_ports::Authenticator>(
-    server: ProtocolServer,
+pub fn shared_state<D, A, U>(
+    server: ProtocolServer<D>,
     authorizer: A,
     authenticator: U,
     event_batch_limit: usize,
-) -> Result<Shared<A, U>, &'static str> {
+) -> Result<Shared<D, A, U>, &'static str>
+where
+    D: Domain,
+    A: raep_ports::Authorizer<D::Resource>,
+    U: raep_ports::Authenticator,
+{
     Ok(Arc::new(SharedState::with_server(
         server,
         authorizer,
@@ -51,10 +58,14 @@ pub fn shared_state<A: raep_ports::Authorizer, U: raep_ports::Authenticator>(
 }
 
 /// Explicit local test deployment. Never used as an authorization fallback.
-pub fn reference_state<U: raep_ports::Authenticator>(
-    server: ProtocolServer,
+pub fn reference_state<D, U>(
+    server: ProtocolServer<D>,
     authenticator: U,
     event_batch_limit: usize,
-) -> Result<Shared<AllowAll, U>, &'static str> {
+) -> Result<Shared<D, AllowAll, U>, &'static str>
+where
+    D: Domain,
+    U: raep_ports::Authenticator,
+{
     shared_state(server, AllowAll, authenticator, event_batch_limit)
 }

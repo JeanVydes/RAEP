@@ -9,8 +9,8 @@ use raep_core::{
     Admission, AdmissionState, DeliveryError, Fingerprint, IdempotencyRegistry, OperationKey,
 };
 
-use raep_types::{InvocationId, Principal, ResourceRef, SessionId, SubjectId};
-fn scoped(subject: &str, session: &str, operation: &str) -> OperationKey {
+use raep_reference::*;
+fn scoped(subject: &str, session: &str, operation: &str) -> OperationKey<ReferenceResource> {
     let subject = SubjectId::new(subject);
     let session = SessionId::new(session);
     let operation = InvocationId::new(operation);
@@ -28,7 +28,7 @@ fn scoped(subject: &str, session: &str, operation: &str) -> OperationKey {
     )
 }
 
-fn key(operation: &str) -> OperationKey {
+fn key(operation: &str) -> OperationKey<ReferenceResource> {
     scoped("principal-a", "s1", operation)
 }
 
@@ -44,7 +44,7 @@ fn fingerprint(value: &str) -> Fingerprint {
 mod retention;
 #[test]
 fn an_abandoned_operation_is_indeterminate_not_in_flight() {
-    let mut registry = IdempotencyRegistry::<u32>::new(4).unwrap();
+    let mut registry = IdempotencyRegistry::<u32, ReferenceResource>::new(4).unwrap();
     let request = fingerprint("content");
     let Admission::Reserved(reservation) = registry.admit(&key("op"), &request).unwrap() else {
         panic!("reserves");
@@ -66,7 +66,7 @@ fn an_abandoned_operation_is_indeterminate_not_in_flight() {
 
 #[test]
 fn only_an_explicit_stable_key_retry_reopens_an_indeterminate_operation() {
-    let mut registry = IdempotencyRegistry::<u32>::new(4).unwrap();
+    let mut registry = IdempotencyRegistry::<u32, ReferenceResource>::new(4).unwrap();
     let request = fingerprint("content");
     let operation = key("op");
     let Admission::Reserved(first) = registry.admit(&operation, &request).unwrap() else {
@@ -94,7 +94,7 @@ fn only_an_explicit_stable_key_retry_reopens_an_indeterminate_operation() {
 
 #[test]
 fn a_dropped_reservation_is_indeterminate_even_under_capacity_pressure() {
-    let mut registry = IdempotencyRegistry::<u32>::new(1).unwrap();
+    let mut registry = IdempotencyRegistry::<u32, ReferenceResource>::new(1).unwrap();
     let request = fingerprint("content");
     let Admission::Reserved(reservation) = registry.admit(&key("first"), &request).unwrap() else {
         panic!("reserves");
@@ -116,7 +116,7 @@ fn a_dropped_reservation_is_indeterminate_even_under_capacity_pressure() {
 
 #[test]
 fn a_reservation_cannot_settle_twice() {
-    let mut registry = IdempotencyRegistry::<u32>::new(4).unwrap();
+    let mut registry = IdempotencyRegistry::<u32, ReferenceResource>::new(4).unwrap();
     let request = fingerprint("content");
     let Admission::Reserved(reservation) = registry.admit(&key("op"), &request).unwrap() else {
         panic!("reserves");
@@ -135,7 +135,7 @@ fn a_reservation_cannot_settle_twice() {
 
 #[test]
 fn a_second_token_abandons_only_after_the_last_is_dropped() {
-    let mut registry = IdempotencyRegistry::<u32>::new(4).unwrap();
+    let mut registry = IdempotencyRegistry::<u32, ReferenceResource>::new(4).unwrap();
     let request = fingerprint("content");
     let Admission::Reserved(reservation) = registry.admit(&key("op"), &request).unwrap() else {
         panic!("reserves");
@@ -155,7 +155,7 @@ fn a_second_token_abandons_only_after_the_last_is_dropped() {
 
 #[test]
 fn an_abandoned_reservation_cannot_settle() {
-    let mut registry = IdempotencyRegistry::<u32>::new(4).unwrap();
+    let mut registry = IdempotencyRegistry::<u32, ReferenceResource>::new(4).unwrap();
     let request = fingerprint("content");
     let Admission::Reserved(reservation) = registry.admit(&key("op"), &request).unwrap() else {
         panic!("reserves");
@@ -171,7 +171,7 @@ fn an_abandoned_reservation_cannot_settle() {
 
 #[test]
 fn duplicate_settled_outcome_is_not_replaced() {
-    let mut registry = IdempotencyRegistry::<&str>::new(4).unwrap();
+    let mut registry = IdempotencyRegistry::<&str, ReferenceResource>::new(4).unwrap();
     let request = fingerprint("content");
     let Admission::Reserved(reservation) = registry.admit(&key("op-1"), &request).unwrap() else {
         panic!("first admission reserves");
@@ -189,7 +189,7 @@ fn duplicate_settled_outcome_is_not_replaced() {
 
 #[test]
 fn concurrent_duplicates_are_admitted_once() {
-    let mut registry = IdempotencyRegistry::<&str>::new(4).unwrap();
+    let mut registry = IdempotencyRegistry::<&str, ReferenceResource>::new(4).unwrap();
     let request = fingerprint("same-content");
     let Admission::Reserved(first) = registry.admit(&key("op-1"), &request).unwrap() else {
         panic!("first admission reserves");
@@ -216,7 +216,7 @@ fn concurrent_duplicates_are_admitted_once() {
 
 #[test]
 fn the_same_identifier_with_different_content_is_a_conflict() {
-    let mut registry = IdempotencyRegistry::<&str>::new(4).unwrap();
+    let mut registry = IdempotencyRegistry::<&str, ReferenceResource>::new(4).unwrap();
     let _ = registry.admit(&key("op-1"), &fingerprint("first")).unwrap();
     assert_eq!(
         registry
@@ -228,7 +228,7 @@ fn the_same_identifier_with_different_content_is_a_conflict() {
 
 #[test]
 fn principals_and_resources_are_part_of_the_operation_identity() {
-    let mut registry = IdempotencyRegistry::<&str>::new(4).unwrap();
+    let mut registry = IdempotencyRegistry::<&str, ReferenceResource>::new(4).unwrap();
     let request = fingerprint("content");
     let _ = registry
         .admit(&scoped("principal-a", "s1", "op-1"), &request)
@@ -245,7 +245,7 @@ fn principals_and_resources_are_part_of_the_operation_identity() {
 
 #[test]
 fn a_rejected_outcome_is_distinguishable_from_a_completed_one() {
-    let mut registry = IdempotencyRegistry::<u32>::new(4).unwrap();
+    let mut registry = IdempotencyRegistry::<u32, ReferenceResource>::new(4).unwrap();
     let request = fingerprint("content");
     let Admission::Reserved(reservation) = registry.admit(&key("op"), &request).unwrap() else {
         panic!("reserves");

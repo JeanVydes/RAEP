@@ -1,7 +1,7 @@
 //! Text-only loopback fixture shared by interoperability tests and benchmarks.
 use futures_util::{SinkExt, StreamExt};
 use raep_client::Carrier;
-use raep_types::Frame;
+use raep_reference::*;
 use std::io;
 use tokio_tungstenite::{tungstenite::Message, MaybeTlsStream, WebSocketStream};
 
@@ -9,7 +9,7 @@ pub(crate) struct WebSocketCarrier(
     pub(crate) WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
 );
 
-impl Carrier for WebSocketCarrier {
+impl Carrier<ReferenceDomain> for WebSocketCarrier {
     type Error = io::Error;
 
     async fn send(&mut self, frame: Frame) -> io::Result<()> {

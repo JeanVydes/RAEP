@@ -5,9 +5,9 @@ use crate::{
 };
 use raep_core::{Fingerprint, OperationKey};
 use raep_ports::{Authentication, OwnershipLease, RuntimeFuture};
-use raep_types::{
-    ApprovalDecision, AttachAccess, CapabilitySet, ClientId, InvocationId, Negotiate, Principal,
-    ResourceRef, SessionId, SubjectId,
+use raep_reference::{
+    ApprovalDecision, AttachAccess, CapabilitySet, ClientId, InteractionAnswer, InvocationId,
+    Negotiate, Principal, ReferenceDomain, ReferenceResource, ResourceRef, SessionId, SubjectId,
 };
 use std::{
     num::NonZeroUsize,
@@ -16,7 +16,7 @@ use std::{
 use tokio::sync::Notify;
 
 struct Fixture {
-    session: Arc<Session>,
+    session: Arc<Session<ReferenceDomain>>,
     connection: ConnectionContext,
     id: AttachmentId,
     generation: u64,
@@ -37,8 +37,10 @@ impl Fixture {
             },
             Negotiate {
                 client: ClientId::generate(),
+                domain: ReferenceDomain::identity().unwrap(),
                 capabilities: vec![],
             },
+            ReferenceDomain::identity().unwrap(),
             &CapabilitySet::new(),
             &CapabilitySet::new(),
             1,
@@ -62,7 +64,7 @@ impl Fixture {
         }
     }
 
-    fn window(&self) -> ControllerWindow {
+    fn window(&self) -> ControllerWindow<ReferenceDomain> {
         ControllerWindow::new(
             &self.session,
             0,
@@ -90,7 +92,7 @@ impl Fixture {
             .unwrap();
     }
 
-    fn context(&self) -> InvocationContext {
+    fn context(&self) -> InvocationContext<ReferenceResource> {
         let key = OperationKey::new(
             self.connection.principal().clone(),
             ResourceRef::Session(self.session.id().clone()),
@@ -117,10 +119,10 @@ impl Drop for OnCancel<'_> {
     }
 }
 
-impl InteractionAccess for Paused {
+impl InteractionAccess<ReferenceDomain> for Paused {
     fn respond<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a SessionId,
         _: &'a InteractionId,
         _: InteractionAnswer,
@@ -129,7 +131,7 @@ impl InteractionAccess for Paused {
     }
     fn respond_with_controller<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a SessionId,
         _: &'a InteractionId,
         _: InteractionAnswer,

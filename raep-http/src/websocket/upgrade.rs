@@ -3,13 +3,13 @@ use super::*;
 use futures_util::SinkExt;
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 /// Validates the subprotocol and authenticates before accepting a physical socket.
-pub async fn upgrade<A, U>(
-    State(state): State<Shared<A, U>>,
+pub async fn upgrade<D: Domain, A, U>(
+    State(state): State<Shared<D, A, U>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response
 where
-    A: Authorizer + Send + Sync + 'static,
+    A: Authorizer<D::Resource> + Send + Sync + 'static,
     U: Authenticator + Send + Sync + 'static,
 {
     if !upgrade
@@ -30,9 +30,12 @@ where
         .into_response()
 }
 
-async fn connection<A, U>(state: Shared<A, U>, mut socket: WebSocket, identity: Authentication)
-where
-    A: Authorizer + Send + Sync + 'static,
+async fn connection<D: Domain, A, U>(
+    state: Shared<D, A, U>,
+    mut socket: WebSocket,
+    identity: Authentication,
+) where
+    A: Authorizer<D::Resource> + Send + Sync + 'static,
     U: Authenticator + Send + Sync + 'static,
 {
     if send(

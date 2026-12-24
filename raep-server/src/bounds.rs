@@ -1,6 +1,6 @@
 //! Count the effective encoded size without building a second frame buffer.
 
-use raep_types::{Correlation, Envelope, FrameId, Response};
+use raep_types::{Correlation, Domain, Envelope, FrameId, Response};
 use serde::Serialize;
 use std::io::{self, Write};
 
@@ -33,13 +33,22 @@ pub(crate) fn encoded_size(value: &impl Serialize, limit: usize) -> Option<usize
 
 /// Envelope budget used before an effect receipt is persisted. The longest
 /// possible timestamp leaves room for the actual carrier send time.
-pub(crate) struct ReplyLimit {
+pub(crate) struct ReplyLimit<D: Domain> {
     pub(crate) request: FrameId,
     pub(crate) bytes: usize,
+    pub(crate) _domain: std::marker::PhantomData<fn() -> D>,
 }
 
-impl ReplyLimit {
-    pub(crate) fn check(&self, outcome: Response) -> Option<Response> {
+impl<D: Domain> ReplyLimit<D> {
+    pub(crate) fn new(request: FrameId, bytes: usize) -> Self {
+        Self {
+            request,
+            bytes,
+            _domain: std::marker::PhantomData::<fn() -> D>,
+        }
+    }
+
+    pub(crate) fn check(&self, outcome: Response<D>) -> Option<Response<D>> {
         let frame = Envelope::new(
             FrameId::generate(),
             i64::MIN,

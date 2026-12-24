@@ -23,6 +23,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+raep-reference.workspace = true
 raep-server.workspace = true
 raep-conformance.workspace = true
 raep-http.workspace = true

@@ -1,11 +1,11 @@
 //! A takeover between two writes must not advance the observer's watermark.
 use super::current_projection;
+use raep_reference::*;
 use raep_server::{attachments::AttachmentSet, delivery::SessionDelivery, ServerConfig};
-use raep_types::*;
 
 #[test]
 fn controller_batch_suffix_is_discarded_and_repulled_as_observer() {
-    let mut delivery = SessionDelivery::new(
+    let mut delivery: SessionDelivery<ReferenceDomain> = SessionDelivery::new(
         SessionId::generate(),
         StreamId::generate(),
         &ServerConfig::default(),

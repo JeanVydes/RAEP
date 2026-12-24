@@ -2,16 +2,16 @@
 use super::{AdmittedOperation, ReservationOwner};
 use crate::{bounds::ReplyLimit, effects::EffectFailure, session::PersistenceBinding, ServerError};
 use raep_ports::PendingExecution;
-use raep_types::{InvocationOutcome, OperationContractId, Response};
+use raep_types::{Domain, DomainIdentity, InvocationOutcome, OperationContractId, Response};
 
-impl AdmittedOperation {
+impl<D: Domain> AdmittedOperation<D> {
     pub(crate) async fn settle(
         mut self,
         contract: Option<OperationContractId>,
-        result: Result<Response, EffectFailure>,
+        result: Result<Response<D>, EffectFailure>,
         now: i64,
-        reply: &ReplyLimit,
-    ) -> Result<Response, ServerError> {
+        reply: &ReplyLimit<D>,
+    ) -> Result<Response<D>, ServerError> {
         let (outcome, mut indeterminate) = match result {
             Ok(response) => (response, false),
             Err(EffectFailure::Rejected(error)) => (Response::Rejected(error), false),
@@ -29,7 +29,8 @@ impl AdmittedOperation {
         if self.session.state().epoch != self.epoch {
             return Err(ServerError::LostOwnership);
         }
-        let mut pending = self.pending(contract, &outcome);
+        let domain = D::identity().map_err(|_| ServerError::Indeterminate)?;
+        let mut pending = self.pending(domain, contract, &outcome);
         if pending.as_ref().is_some_and(|next| {
             self.observer.is_none()
                 || self
@@ -148,15 +149,17 @@ impl AdmittedOperation {
 
     fn pending(
         &self,
+        domain: DomainIdentity,
         contract: Option<OperationContractId>,
-        outcome: &Response,
-    ) -> Option<PendingExecution> {
+        outcome: &Response<D>,
+    ) -> Option<PendingExecution<D>> {
         let execution = match outcome {
             Response::Accepted(accepted) => &accepted.execution,
             Response::Invoked(InvocationOutcome::Started(execution)) => execution,
             _ => return None,
         };
         Some(PendingExecution {
+            domain,
             contract,
             execution_id: execution.clone(),
             key: self.receipt.key.clone(),
@@ -167,7 +170,7 @@ impl AdmittedOperation {
     }
 }
 
-impl Drop for AdmittedOperation {
+impl<D: Domain> Drop for AdmittedOperation<D> {
     fn drop(&mut self) {
         if self.starts_execution {
             let mut state = self.session.state();

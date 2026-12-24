@@ -20,5 +20,8 @@ uuid.workspace = true
 schemars.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+raep-reference.workspace = true
+
 [lints]
 workspace = true

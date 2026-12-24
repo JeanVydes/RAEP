@@ -1,16 +1,22 @@
 use super::*;
-use raep_types::{
-    AttachmentId, Content, ExtensionContent, ExtensionName, InteractionId, InteractionResponse,
-    InvocationId, MessageId, StreamInputRequest, ToolCallId, ToolResult, ToolSettlement,
+mod defective;
+use raep_reference::{
+    AdmissionEvidence, AgentId, AttachAccess, AttachRequest, AttachmentId, CapabilitySet, Content,
+    ContentPart, ExtensionContent, ExtensionName, InputChunk, InteractionAnswer, InteractionId,
+    InteractionResponse, InvocationId, MessageId, Request, ResourceRef, SessionId, SessionTarget,
+    StandardCapability, StreamInputRequest, ToolCallId, ToolResult, ToolSettlement,
 };
 
 #[test]
 fn nested_tool_answers_require_both_negotiations() {
     let name = ExtensionName::new("example.result").unwrap();
-    let content = Content::new(vec![ContentPart::Extension(ExtensionContent {
-        name: name.clone(),
-        payload: serde_json::json!({}),
-    })])
+    let content = Content::new(vec![
+        ContentPart::Extension(ExtensionContent {
+            name: name.clone(),
+            payload: serde_json::json!({}),
+        }),
+        ContentPart::File(ResourceRef::Session(SessionId::generate())),
+    ])
     .unwrap();
     let request = Request::RespondInteraction(InteractionResponse {
         attachment: AttachmentId::generate(),
@@ -30,7 +36,7 @@ fn nested_tool_answers_require_both_negotiations() {
     assert!(check_negotiated(&request, &negotiated).is_err());
     negotiated.insert_extension(name);
     check_negotiated(&request, &negotiated).unwrap();
-    assert_eq!(content_parts(&request).len(), 1);
+    assert_eq!(request_resources(&request).len(), 1);
 }
 
 #[test]
@@ -62,17 +68,17 @@ fn invalid_results_after_dispatch_are_indeterminate_not_rejections() {
 
 #[test]
 fn scoped_target_requires_selection_within_core_attach() {
-    let attach = raep_types::AttachRequest {
-        target: raep_types::SessionTarget::ScopedCreate {
-            agent: raep_types::AgentId::new("demo").unwrap(),
-            evidence: raep_types::AdmissionEvidence::new(vec![1]).unwrap(),
+    let attach = AttachRequest {
+        target: SessionTarget::ScopedCreate {
+            target: AgentId::new("demo").unwrap(),
+            evidence: AdmissionEvidence::new(vec![1]).unwrap(),
         },
-        access: raep_types::AttachAccess::AcquireController,
+        access: AttachAccess::AcquireController,
         invocation: InvocationId::generate(),
         after: None,
     };
-    let core = Request::Attach(raep_types::AttachRequest {
-        target: raep_types::SessionTarget::Create(raep_types::AgentId::new("demo").unwrap()),
+    let core = Request::Attach(AttachRequest {
+        target: SessionTarget::Create(AgentId::new("demo").unwrap()),
         ..attach.clone()
     });
     let negotiated = CapabilitySet::new();

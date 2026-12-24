@@ -1,6 +1,6 @@
 //! Session-scoped public resource resolution for the host fixture.
 use super::*;
-impl ResourceAccess for ReferenceRuntime {
+impl ResourceAccess<ReferenceDomain> for ReferenceRuntime {
     fn belongs_to<'a>(
         &'a self,
         principal: &'a Principal,
@@ -18,10 +18,10 @@ impl ResourceAccess for ReferenceRuntime {
             }
             let owns = |run: &Run| run.session == *session && run.submit.owner == *principal;
             Ok(match resource {
-                ResourceRef::Agent(id)=>*id==agent()?,
+                ResourceRef::Domain(ReferenceResource::Agent(id))=>*id==agent()?,
                 ResourceRef::Session(id)=>id==session,
                 ResourceRef::Execution(id)=>state.runs.get(id).is_some_and(owns),
-                ResourceRef::Message(id)=>state.runs.values().any(|run| owns(run) && (run.input.id==*id || run.events.iter().any(|event| matches!(event,Event::Message(Observed{value:MessageEvent::Opened(message),..}) if message==id)))),
+                ResourceRef::Domain(ReferenceResource::Message(id))=>state.runs.values().any(|run| owns(run) && (run.input.id==*id || run.events.iter().any(|event| matches!(event,Event::Message(Observed{value:MessageEvent::Opened(message),..}) if message==id)))),
                 ResourceRef::Server|ResourceRef::Extension(_)=>false,
             })
         })

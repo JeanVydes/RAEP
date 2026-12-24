@@ -1,10 +1,10 @@
 #![cfg(test)]
 //! A fresh negotiation can reclaim lost handshakes, never live owners.
 use raep_ports::*;
+use raep_reference::*;
 use raep_server::{
     ConnectionError, OperationRegistry, ProtocolServer, RuntimeBinding, ServerConfig,
 };
-use raep_types::*;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 #[path = "acceptance/host.rs"]
 mod host;
 
-fn server() -> ProtocolServer {
+fn server() -> ProtocolServer<ReferenceDomain> {
     let host = Arc::new(host::Host::default());
     let binding = RuntimeBinding::new(
         host.clone(),
@@ -23,7 +23,7 @@ fn server() -> ProtocolServer {
         host.clone(),
         host.clone(),
         host,
-        OperationRegistry::new(1, 4096, 4096),
+        OperationRegistry::<ReferenceDomain>::new(1, 4096, 4096),
     );
     let mut config = ServerConfig::default();
     config.connection.connections = std::num::NonZeroUsize::MIN;
@@ -43,6 +43,7 @@ fn auth(subject: &str, expires_at_millis: Option<i64>) -> Authentication {
 fn offer() -> Negotiate {
     Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![],
     }
 }

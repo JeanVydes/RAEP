@@ -9,20 +9,20 @@ use raep_ports::{
     DurableAdmission, DurableSessionJournal, ExecutionControl, InvocationContext, OperationIntent,
     OperationReservation,
 };
+use raep_reference::*;
 use raep_server::{admission::OperationReceipt, ProtocolServer, ServerConfig};
-use raep_types::*;
 use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 struct Prepared {
     request: SubmitRequest,
-    receipt: OperationReceipt,
+    receipt: OperationReceipt<ReferenceDomain>,
     execution: ExecutionId,
 }
 
 async fn submit(
     host: &ReferenceRuntime,
-    journal: &MemoryJournal,
+    journal: &MemoryJournal<ReferenceDomain>,
     token: u64,
     principal: &Principal,
     binding: &Attachment,
@@ -36,13 +36,13 @@ async fn submit(
             content: Content::new(vec![ContentPart::Text(text.into())]).unwrap(),
         },
     };
-    let key = OperationKey::new(
+    let key = OperationKey::<ReferenceResource>::new(
         principal.clone(),
         ResourceRef::Session(binding.session.clone()),
         request.invocation.clone(),
     );
     let receipt = OperationReceipt::new(&Request::Submit(request.clone()), key).unwrap();
-    let reservation = OperationReservation {
+    let reservation = OperationReservation::<ReferenceDomain> {
         allow_effect: true,
         session: binding.session.clone(),
         key: receipt.key.clone(),
@@ -62,7 +62,7 @@ async fn submit(
             .unwrap(),
         DurableAdmission::Fresh
     ));
-    let ctx = InvocationContext::new(
+    let ctx = InvocationContext::<ReferenceResource>::new(
         reservation.key,
         reservation.fingerprint,
         CapabilitySet::new(),
@@ -80,7 +80,7 @@ async fn submit(
 
 async fn prepare(
     host: &ReferenceRuntime,
-    journal: &MemoryJournal,
+    journal: &MemoryJournal<ReferenceDomain>,
 ) -> (SessionId, Prepared, ExecutionId) {
     // Use public ports to cut the pre-restart journal at an exact boundary
     // without sleeping for a lease timeout or racing a background observer.
@@ -170,11 +170,13 @@ async fn cancel_and_drain(peer: &Peer, attachment: &AttachmentId, execution: &Ex
 async fn reattach_under_pressure_allows_control_before_reconciling_lost_receipt() {
     let host = ReferenceRuntime::interactive();
     host.advance_to(peer::now());
-    let journal = Arc::new(MemoryJournal::with_capacity(NonZeroUsize::new(64).unwrap()));
+    let journal = Arc::new(MemoryJournal::<ReferenceDomain>::with_capacity(
+        NonZeroUsize::new(64).unwrap(),
+    ));
     let (session, mut lost, active) = prepare(&host, &journal).await;
     let mut config = ServerConfig::default();
     config.admission.executions_per_session = NonZeroUsize::MIN;
-    let server = ProtocolServer::with_runtime(config, host.binding())
+    let server = ProtocolServer::<ReferenceDomain>::with_runtime(config, host.binding())
         .unwrap()
         .with_durable_journal(journal);
     let mut next = Peer::connected(server, CapabilitySet::new());

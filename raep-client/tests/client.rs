@@ -1,7 +1,7 @@
 //! Public client boundaries against typed independent carrier scripts.
 #![cfg(test)]
 use raep_client::*;
-use raep_types::*;
+use raep_reference::*;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -48,6 +48,7 @@ impl Script {
         let s = Self::default();
         s.push(control(Control::Hello(Hello {
             server_version: "peer".into(),
+            domain: ReferenceDomain::identity().unwrap(),
             capabilities: vec![],
             limits: HelloLimits {
                 max_frame_bytes: 65536,
@@ -56,6 +57,7 @@ impl Script {
         })));
         s.push(control(Control::Welcome(Welcome {
             connection: ConnectionId::generate(),
+            domain: ReferenceDomain::identity().unwrap(),
             capabilities: CapabilitySet::new(),
         })));
         s
@@ -67,8 +69,8 @@ impl Script {
         self.outbound.lock().unwrap().last().unwrap().clone()
     }
 }
-impl CancelSafeRead for Script {}
-impl Carrier for Script {
+impl CancelSafeRead<ReferenceDomain> for Script {}
+impl Carrier<ReferenceDomain> for Script {
     type Error = std::io::Error;
     async fn send(&mut self, frame: Frame) -> Result<(), Self::Error> {
         self.outbound.lock().unwrap().push(frame);
@@ -102,6 +104,7 @@ fn control(body: Control) -> Frame {
 fn offer() -> Negotiate {
     Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![],
     }
 }
@@ -134,7 +137,7 @@ fn binding() -> Attachment {
         high_water: Sequence::new(8),
     }
 }
-fn connected(capacity: usize) -> (Client<Script>, Script) {
+fn connected(capacity: usize) -> (Client<ReferenceDomain, Script>, Script) {
     let script = Script::ready();
     let mut client = run(Client::connect(script.clone(), offer(), capacity)).unwrap();
     let id = run(client.send(request(Request::Attach(attach())))).unwrap();
@@ -171,6 +174,7 @@ fn negotiation_requires_hello_and_valid_intersection() {
     script.inbound.lock().unwrap().pop_back();
     script.push(control(Control::Welcome(Welcome {
         connection: ConnectionId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: [StandardCapability::Presentation].into_iter().collect(),
     })));
     assert!(matches!(
@@ -274,7 +278,7 @@ fn unselected_scoped_create_writes_no_frame() {
     let before = scripted.outbound.lock().unwrap().len();
     let scope = AttachRequest {
         target: SessionTarget::ScopedCreate {
-            agent: AgentId::new("agent").unwrap(),
+            target: AgentId::new("agent").unwrap(),
             evidence: AdmissionEvidence::new(vec![11, 37]).unwrap(),
         },
         ..attach()

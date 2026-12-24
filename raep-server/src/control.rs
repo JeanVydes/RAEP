@@ -4,20 +4,20 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use raep_ports::{Authorizer, ScopeCheck};
 use raep_types::{
-    AttachmentId, Control, Envelope, Event, ProtocolError, ResourceRef, Scope, StandardScope,
-    StreamPosition,
+    AttachmentId, Control, Domain, Envelope, Event, ProtocolError, ResourceRef, Scope,
+    StandardScope, StreamPosition,
 };
 
 use crate::{connection::ConnectionContext, server::ProtocolServer, ServerError};
 
-impl ProtocolServer {
+impl<D: Domain> ProtocolServer<D> {
     /// Apply a control frame from a negotiated caller. The carrier correlates
     /// an error to the control frame; successful ACKs need no response.
     ///
     /// # Errors
     ///
     /// Rejects controls for a different, stale or unauthorized attachment.
-    pub async fn control<A: Authorizer + Sync>(
+    pub async fn control<A: Authorizer<D::Resource> + Sync>(
         &self,
         connection: &ConnectionContext,
         frame: Envelope<Control>,
@@ -29,7 +29,7 @@ impl ProtocolServer {
             .map_err(ServerError::protocol_error)
     }
 
-    async fn control_inner<A: Authorizer + Sync>(
+    async fn control_inner<A: Authorizer<D::Resource> + Sync>(
         &self,
         connection: &ConnectionContext,
         control: Control,
@@ -109,25 +109,25 @@ impl ProtocolServer {
     /// # Errors
     ///
     /// Rejects stale authority, a replay gap or an ineffective page bound.
-    pub async fn next_events<A: Authorizer + Sync>(
+    pub async fn next_events<A: Authorizer<D::Resource> + Sync>(
         &self,
         connection: &ConnectionContext,
         attachment: &AttachmentId,
         authorizer: &A,
         max_items: usize,
-    ) -> Result<Vec<Envelope<Event>>, ProtocolError> {
+    ) -> Result<Vec<Envelope<Event<D>>>, ProtocolError> {
         self.events_inner(connection, attachment, authorizer, max_items)
             .await
             .map_err(ServerError::protocol_error)
     }
 
-    async fn events_inner<A: Authorizer + Sync>(
+    async fn events_inner<A: Authorizer<D::Resource> + Sync>(
         &self,
         connection: &ConnectionContext,
         attachment: &AttachmentId,
         authorizer: &A,
         max_items: usize,
-    ) -> Result<Vec<Envelope<Event>>, ServerError> {
+    ) -> Result<Vec<Envelope<Event<D>>>, ServerError> {
         if max_items == 0 || max_items > self.config().replay.events.get() {
             return Err(ServerError::InvalidFrame("invalid event limit".into()));
         }
@@ -230,7 +230,7 @@ impl ProtocolServer {
         result.map_err(ServerError::protocol_error)
     }
 
-    async fn authorize_observation<A: Authorizer + Sync>(
+    async fn authorize_observation<A: Authorizer<D::Resource> + Sync>(
         &self,
         authorizer: &A,
         connection: &ConnectionContext,

@@ -1,4 +1,8 @@
-//! Declarative components and input fields for semantic views.
+//! Reference semantic presentation vocabulary (a deliberately rich UI-like
+//! vocabulary used only by this example domain, never interpreted by RAEP).
+mod validation;
+use raep_types::OperationContractId;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -9,7 +13,7 @@ use serde_json::Value;
 /// whole view, so the view's `fallback` stays reachable exactly when it is
 /// needed. An unknown component renders nothing on its own and never carries
 /// authority.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Component {
     /// Plain text.
@@ -83,7 +87,7 @@ pub enum Component {
     /// A user-gesture button bound to a discoverable operation.
     Action {
         /// Operation identity the action invokes.
-        operation: crate::OperationContractId,
+        operation: OperationContractId,
         /// Button label.
         label: String,
         /// Whether the client may invoke it.
@@ -92,7 +96,7 @@ pub enum Component {
     /// A form bound to one discoverable operation.
     Form {
         /// Operation identity the form submits.
-        operation: crate::OperationContractId,
+        operation: OperationContractId,
         /// Submit label.
         submit_label: String,
         /// Fields, typed by a small schema.
@@ -101,7 +105,7 @@ pub enum Component {
     /// A reference to an artifact.
     Artifact {
         /// Opaque artifact reference.
-        artifact_id: crate::ResourceId,
+        artifact_id: raep_types::ResourceId,
         /// MIME type when known.
         mime_type: Option<String>,
         /// Display name.
@@ -119,7 +123,7 @@ pub enum Component {
 }
 
 /// Status severity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StatusLevel {
     /// Ordinary information.
@@ -133,7 +137,7 @@ pub enum StatusLevel {
 }
 
 /// A typed form field.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FormField {
     /// Field name, passed to the operation.
     pub name: String,
@@ -148,7 +152,7 @@ pub struct FormField {
 }
 
 /// The value types a form field accepts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FieldKind {
     /// A string.
@@ -161,4 +165,23 @@ pub enum FieldKind {
     Number,
     /// One of a fixed set of strings.
     Choice,
+}
+
+impl raep_types::PresentationVocabulary for Component {
+    type Resource = crate::ReferenceResource;
+
+    fn validate(
+        &self,
+        limits: &raep_types::PresentationLimits,
+        budget: &mut raep_types::PresentationBudget,
+    ) -> Result<(), raep_types::PresentationError> {
+        validation::validate_component(self, limits, 1, budget)
+    }
+
+    fn operations(
+        &self,
+        default_resource: &crate::ResourceRef,
+    ) -> Vec<raep_types::OperationReference<crate::ReferenceResource>> {
+        validation::operations(self, default_resource)
+    }
 }

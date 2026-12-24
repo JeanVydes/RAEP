@@ -7,18 +7,18 @@ use crate::{
     ServerError,
 };
 use raep_ports::{ObservationCursor, RuntimeError};
-use raep_types::{Event, ExecutionId};
+use raep_types::{Domain, Event, ExecutionId};
 use std::time::Duration;
 
-impl ObservationWorker {
+impl<D: Domain> ObservationWorker<D> {
     // Hold one read across all lease renewals. Even backoff on an empty
     // read stays inside this future, so it cannot suppress a short lease.
     pub(super) async fn observe(
         &self,
-        session: &Session,
+        session: &Session<D>,
         id: &ExecutionId,
         after: Option<&ObservationCursor>,
-    ) -> Result<(ObservationCursor, Event), ServerError> {
+    ) -> Result<(ObservationCursor, Event<D>), ServerError> {
         let read = async {
             loop {
                 // Only the host can declare this cursor read safe to repeat.
@@ -48,7 +48,7 @@ impl ObservationWorker {
 
     // Another execution may have already renewed this session. Use its
     // actual deadline, not a full interval starting at the current poll.
-    async fn renewal_delay(&self, session: &Session) -> Result<Duration, ServerError> {
+    async fn renewal_delay(&self, session: &Session<D>) -> Result<Duration, ServerError> {
         let _permit = session
             .delivery_permit()
             .await
@@ -72,7 +72,7 @@ impl ObservationWorker {
         ))
     }
 
-    pub(super) async fn fence(&self, session: &Session) -> Result<Option<u64>, ServerError> {
+    pub(super) async fn fence(&self, session: &Session<D>) -> Result<Option<u64>, ServerError> {
         if session.state().epoch != self.epoch {
             return Err(ServerError::LostOwnership);
         }
@@ -80,7 +80,7 @@ impl ObservationWorker {
             return Ok(None);
         };
         let expected = self.fence_at_start.ok_or(ServerError::LostOwnership)?;
-        if ProtocolServer::fence(session)? != Some(expected) {
+        if ProtocolServer::<D>::fence(session)? != Some(expected) {
             return Err(ServerError::LostOwnership);
         }
         let now = wall_millis()?;

@@ -7,7 +7,7 @@ mod view_decode;
 #[path = "profiles/view_limits.rs"]
 mod view_limits;
 
-use raep_types::*;
+use raep_reference::*;
 use serde_json::json;
 #[test]
 fn a_settled_execution_rejects_late_events() {
@@ -22,15 +22,15 @@ fn a_settled_execution_rejects_late_events() {
 
 #[test]
 fn activity_is_independent_of_lifecycle() {
-    let mut activities = raep_types::ActivitySet::default();
-    let tool = raep_types::Activity {
-        kind: raep_types::ActivityKind::ToolExecution,
+    let mut activities = ActivitySet::default();
+    let tool = Activity {
+        kind: ActivityKind::ToolExecution,
         detail: Some("call-1".to_owned()),
     };
     activities.start(tool.clone());
     activities.start(tool.clone());
     assert_eq!(activities.active.len(), 1);
-    assert!(activities.contains(&raep_types::ActivityKind::ToolExecution));
+    assert!(activities.contains(&tool));
     // No lifecycle transition is needed or implied.
     activities.finish(&tool);
     assert!(activities.active.is_empty());
@@ -51,7 +51,7 @@ fn usage_never_represents_missing_values_as_zero() {
     assert_eq!(encoded, json!({}));
 
     let observed = UsageObservation {
-        input_tokens: Some(raep_types::Measured {
+        input_tokens: Some(Measured {
             value: 0,
             source: UsageSource::Provider,
         }),

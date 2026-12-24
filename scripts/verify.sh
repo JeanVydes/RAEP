@@ -51,6 +51,10 @@ cargo machete
 echo "== dependency graph"
 python3 scripts/check_dependencies.py --self-test
 
+echo "== external Cargo consumer"
+CARGO_TARGET_DIR="$PWD/target/external-consumer" cargo test --locked --manifest-path raep-conformance/tests/external_consumer/Cargo.toml
+python3 scripts/check_external_consumer.py
+
 echo "== spec: generated wire schema and reference"
 cargo run --locked -p raep-types --example reference -- --check
 

@@ -1,12 +1,19 @@
 use crate::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+mod debug;
+mod requests;
+pub use requests::*;
+
 /// Server-first offer, not an authorization.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Hello {
     /// Implementation version, not a wire version.
     pub server_version: String,
+    /// Domain vocabulary identity and exact version, independent of the wire version.
+    pub domain: DomainIdentity,
     /// Offered mechanisms, not authority grants.
     pub capabilities: Vec<AdvertisedCapability>,
     /// Effective server resource bounds.
@@ -29,6 +36,8 @@ pub struct HelloLimits {
 pub struct Negotiate {
     /// Client-supplied correlation identity, not proof of access.
     pub client: ClientId,
+    /// Domain vocabulary identity and exact version declared by the client.
+    pub domain: DomainIdentity,
     /// Offered mechanisms, not authority grants.
     pub capabilities: Vec<AdvertisedCapability>,
 }
@@ -39,6 +48,8 @@ pub struct Negotiate {
 pub struct Welcome {
     /// Server-issued negotiated context, shared across requests on HTTP.
     pub connection: ConnectionId,
+    /// Effective domain vocabulary identity agreed for this connection.
+    pub domain: DomainIdentity,
     /// Final support intersection for this connection.
     pub capabilities: CapabilitySet,
 }
@@ -84,38 +95,42 @@ pub struct DeliveryInterrupted {
 pub struct DiscoverRequest {}
 
 /// Authorized discovery projection.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(bound(serialize = "", deserialize = ""))]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(deny_unknown_fields)]
-pub struct DiscoveryResult {
-    /// Public agent descriptors visible to this principal.
-    pub agents: Vec<AgentDescriptor>,
+pub struct DiscoveryResult<D: Domain> {
+    /// Public domain agent descriptors visible to this principal.
+    pub agents: Vec<DomainAgentDescriptor<D>>,
     /// Callable contracts, each identified by exact name and version.
-    pub operations: Vec<OperationDescriptor>,
+    pub operations: Vec<OperationDescriptor<D::ResourceKind>>,
 }
 
-/// Public identity, not host configuration.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// Agent descriptor specialized to one domain.
+pub type DomainAgentDescriptor<D> =
+    AgentDescriptor<<D as Domain>::Agent, ResourceRef<<D as Domain>::Resource>>;
+
+/// Public domain-defined agent representation, not host configuration.
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct AgentDescriptor {
-    /// Stable identifier within its typed domain.
-    pub id: AgentId,
-    /// Case-sensitive public name.
-    pub name: String,
-    /// Optional public summary.
-    pub description: Option<String>,
+pub struct AgentDescriptor<A, R> {
+    /// Domain-defined public agent projection.
+    pub agent: A,
     /// Public references, each subject to its own access check.
-    pub resources: Vec<ResourceRef>,
+    pub resources: Vec<R>,
 }
 
 /// Create or open a session with a new attachment.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(bound(serialize = "", deserialize = ""))]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(deny_unknown_fields)]
-pub struct AttachRequest {
+pub struct AttachRequest<D: Domain> {
     /// Replay strictly after this position, or from origin if absent.
     /// An unavailable retained prefix is a gap, not a successful empty replay.
     pub after: Option<StreamPosition>,
-    /// Create a new session for an agent or access an existing session.
-    pub target: SessionTarget,
+    /// Create a new session for a domain target or access an existing session.
+    pub target: SessionTarget<D::SessionTarget>,
     /// Explicit attachment intent. Only replacement may displace a live controller.
     pub access: AttachAccess,
     /// Stable request identity across retransmissions.
@@ -158,141 +173,90 @@ pub struct CloseRequest {
 }
 
 /// Resolve a public reference.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(bound(serialize = "", deserialize = ""))]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(deny_unknown_fields)]
-pub struct ResourceRequest {
+pub struct ResourceRequest<D: Domain> {
     /// Logical binding, rechecked for authority on each use.
     pub attachment: AttachmentId,
     /// Target to authorize independently of the calling session.
-    pub resource: ResourceRef,
+    pub resource: ResourceRef<D::Resource>,
 }
 
 /// Authorized public resource projection.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(bound(serialize = "", deserialize = ""))]
+#[schemars(bound = "D: DomainSchema")]
 #[serde(deny_unknown_fields)]
-pub struct ResourceResult {
+pub struct ResourceResult<D: Domain> {
     /// Target to authorize independently of the calling session.
-    pub resource: ResourceRef,
-    /// Ordered nonempty visible content.
-    pub content: Content,
+    pub resource: ResourceRef<D::Resource>,
+    /// Domain-defined visible content.
+    pub content: D::Content,
 }
 
-/// Submit a complete message for execution.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SubmitRequest {
-    /// Logical binding, rechecked for authority on each use.
-    pub attachment: AttachmentId,
-    /// Stable request identity across retransmissions.
-    pub invocation: InvocationId,
-    /// Complete input with its own message identity.
-    pub message: Message,
+impl<D: Domain> Clone for DiscoveryResult<D> {
+    fn clone(&self) -> Self {
+        Self {
+            agents: self.agents.clone(),
+            operations: self.operations.clone(),
+        }
+    }
 }
 
-/// Admission receipt, not a terminal event.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ExecutionAccepted {
-    /// Execution identity, independent of request correlation.
-    pub execution: ExecutionId,
+impl<D: Domain> Clone for AttachRequest<D> {
+    fn clone(&self) -> Self {
+        Self {
+            after: self.after.clone(),
+            target: self.target.clone(),
+            access: self.access.clone(),
+            invocation: self.invocation.clone(),
+        }
+    }
 }
 
-/// Request cancellation; observe lifecycle for actual outcome.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CancelRequest {
-    /// Logical binding, rechecked for authority on each use.
-    pub attachment: AttachmentId,
-    /// Stable request identity across retransmissions.
-    pub invocation: InvocationId,
-    /// Execution identity, independent of request correlation.
-    pub execution: ExecutionId,
+impl<D: Domain> Clone for ResourceRequest<D> {
+    fn clone(&self) -> Self {
+        Self {
+            attachment: self.attachment.clone(),
+            resource: self.resource.clone(),
+        }
+    }
 }
 
-/// Input is validated by the exact registered contract.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct InvokeRequest {
-    /// Logical binding, rechecked for authority on each use.
-    pub attachment: AttachmentId,
-    /// Stable request identity across retransmissions.
-    pub invocation: InvocationId,
-    /// Exact discovered operation and contract version.
-    pub contract: OperationContractId,
-    /// Target to authorize independently of the calling session.
-    pub resource: ResourceRef,
-    /// Dynamic value to validate before invocation.
-    pub input: serde_json::Value,
+impl<D: Domain> Clone for ResourceResult<D> {
+    fn clone(&self) -> Self {
+        Self {
+            resource: self.resource.clone(),
+            content: self.content.clone(),
+        }
+    }
 }
 
-/// Correlated reply to an open interaction.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct InteractionResponse {
-    /// Logical binding, rechecked for authority on each use.
-    pub attachment: AttachmentId,
-    /// Stable request identity across retransmissions.
-    pub invocation: InvocationId,
-    /// Pending challenge to resolve at most once.
-    pub interaction: InteractionId,
-    /// Response matching the original challenge type.
-    pub answer: InteractionAnswer,
+impl<D: Domain> PartialEq for DiscoveryResult<D> {
+    fn eq(&self, other: &Self) -> bool {
+        self.agents == other.agents && self.operations == other.operations
+    }
 }
 
-/// Input addressed to an active execution.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SteerRequest {
-    /// Logical binding, rechecked for authority on each use.
-    pub attachment: AttachmentId,
-    /// Stable request identity across retransmissions.
-    pub invocation: InvocationId,
-    /// Execution identity, independent of request correlation.
-    pub execution: ExecutionId,
-    /// Ordered nonempty visible content.
-    pub content: Content,
+impl<D: Domain> PartialEq for AttachRequest<D> {
+    fn eq(&self, other: &Self) -> bool {
+        self.after == other.after
+            && self.target == other.target
+            && self.access == other.access
+            && self.invocation == other.invocation
+    }
 }
 
-/// Reports only the runtime-confirmed steering milestone.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SteeringUpdate {
-    /// Execution identity, independent of request correlation.
-    pub execution: ExecutionId,
-    /// Stable request identity across retransmissions.
-    pub invocation: InvocationId,
-    /// Latest confirmed disposition, not an inferred result.
-    pub state: SteeringState,
+impl<D: Domain> PartialEq for ResourceRequest<D> {
+    fn eq(&self, other: &Self) -> bool {
+        self.attachment == other.attachment && self.resource == other.resource
+    }
 }
 
-/// Ordered input fragment.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct StreamInputRequest {
-    /// Logical binding, rechecked for authority on each use.
-    pub attachment: AttachmentId,
-    /// Stable request identity across retransmissions.
-    pub invocation: InvocationId,
-    /// Identity of the message being updated.
-    pub message: MessageId,
-    /// Zero-based contiguous fragment or part index.
-    pub index: u32,
-    /// Next fragment or explicit stream termination.
-    pub chunk: InputChunk,
-}
-
-/// Transfer one bounded fragment.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TransferRequest {
-    /// Logical binding, rechecked for authority on each use.
-    pub attachment: AttachmentId,
-    /// Stable request identity across retransmissions.
-    pub invocation: InvocationId,
-    /// Target to authorize independently of the calling session.
-    pub resource: ResourceRef,
-    /// Zero-based byte offset of the next fragment.
-    pub offset: u64,
-    /// Next fragment or explicit stream termination.
-    pub chunk: TransferChunk,
+impl<D: Domain> PartialEq for ResourceResult<D> {
+    fn eq(&self, other: &Self) -> bool {
+        self.resource == other.resource && self.content == other.content
+    }
 }

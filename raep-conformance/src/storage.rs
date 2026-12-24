@@ -7,7 +7,7 @@ use raep_ports::{
     OperationIntent, OperationReservation,
 };
 use raep_ports::{JournalRecovery, ObservationCursor, OwnershipLease};
-use raep_types::*;
+use raep_reference::*;
 mod admission;
 
 /// A failed observable guarantee in the reusable storage suite.
@@ -54,7 +54,7 @@ impl From<DurableStorageError> for StorageConformanceError {
 }
 
 struct Suite<'a> {
-    journal: &'a dyn DurableSessionJournal,
+    journal: &'a dyn DurableSessionJournal<ReferenceDomain>,
     session: SessionId,
     stream: StreamId,
     lease: OwnershipLease,
@@ -64,7 +64,7 @@ impl Suite<'_> {
     fn token(&self) -> u64 {
         self.lease.fencing_token
     }
-    fn entry(&self, sequence: u64, message: Event) -> Check<JournalEntry> {
+    fn entry(&self, sequence: u64, message: Event) -> Check<JournalEntry<ReferenceDomain>> {
         let position = StreamPosition {
             stream: self.stream.clone(),
             sequence: Sequence::new(sequence).ok_or_else(|| failure("event sequence", "zero"))?,
@@ -75,12 +75,18 @@ impl Suite<'_> {
             request: Some(FrameId::generate()),
         };
         Ok(JournalEntry {
+            domain: ReferenceDomain::identity()
+                .map_err(|_| failure("domain identity", "invalid reference domain identity"))?,
             envelope: Envelope::new(FrameId::generate(), 1, metadata, message),
             operation: None,
             cursor: None,
         })
     }
-    fn phase(&self, sequence: u64, lifecycle: ExecutionLifecycle) -> Check<JournalEntry> {
+    fn phase(
+        &self,
+        sequence: u64,
+        lifecycle: ExecutionLifecycle,
+    ) -> Check<JournalEntry<ReferenceDomain>> {
         let event = Event::Execution(ExecutionObservationPayload {
             execution_id: self.execution.clone(),
             observation: ExecutionObservation::Lifecycle(lifecycle),
@@ -92,7 +98,7 @@ impl Suite<'_> {
         );
         Ok(entry)
     }
-    async fn recover(&self, max_entries: usize) -> Check<JournalRecovery> {
+    async fn recover(&self, max_entries: usize) -> Check<JournalRecovery<ReferenceDomain>> {
         let recovery = self
             .journal
             .recover(
@@ -248,7 +254,7 @@ impl Suite<'_> {
 /// Returns the violated obligation or adapter error. Failure or cancellation
 /// can leave a test session for inspection; run only on disposable data.
 pub fn run_storage_conformance<'a>(
-    journal: &'a dyn DurableSessionJournal,
+    journal: &'a dyn DurableSessionJournal<ReferenceDomain>,
     namespace: &'a str,
 ) -> BoxFuture<'a, Result<(), StorageConformanceError>> {
     Box::pin(async move {

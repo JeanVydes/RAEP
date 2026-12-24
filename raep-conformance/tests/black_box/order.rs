@@ -55,7 +55,7 @@ struct Slow {
     release: Arc<Semaphore>,
     contract: OperationContractId,
 }
-impl OperationSpec for Slow {
+impl OperationSpec<ReferenceDomain> for Slow {
     type Input = String;
     type Output = String;
     fn descriptor(&self) -> OperationDescriptor {
@@ -74,10 +74,10 @@ impl OperationSpec for Slow {
         }
     }
 }
-impl OperationHandler for Slow {
+impl OperationHandler<ReferenceDomain> for Slow {
     fn invoke<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a ResourceRef,
         input: String,
     ) -> RuntimeFuture<'a, InvocationOutcome<String>> {
@@ -105,7 +105,7 @@ async fn cancellation_and_disconnect_do_not_wait_for_a_slow_runtime_operation() 
             version: ContractVersion::new("1").unwrap(),
         },
     };
-    let mut registry = OperationRegistry::new(1, 16384, 65536);
+    let mut registry = OperationRegistry::<ReferenceDomain>::new(1, 16384, 65536);
     registry.register(slow.clone()).unwrap();
     let (addr, _tasks) = serve(app(
         host.bind_operations(registry),

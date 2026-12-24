@@ -2,10 +2,10 @@
 //! A host can park a replayable read instead of repeatedly consulting storage.
 //! Each synthetic execution has a single immutable terminal record.
 use raep_ports::*;
+use raep_reference::*;
 use raep_server::{
     ConnectionContext, OperationRegistry, ProtocolServer, RuntimeBinding, ServerConfig,
 };
-use raep_types::*;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -70,7 +70,7 @@ impl Source {
     }
 }
 
-impl ExecutionObservationPort for Source {
+impl ExecutionObservationPort<ReferenceDomain> for Source {
     fn next<'a>(
         &'a self,
         id: &'a ExecutionId,
@@ -85,10 +85,10 @@ impl ExecutionObservationPort for Source {
     }
 }
 
-impl ExecutionControl for Source {
+impl ExecutionControl<ReferenceDomain> for Source {
     fn submit<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
         _: Message,
     ) -> RuntimeFuture<'a, ExecutionId> {
@@ -112,7 +112,7 @@ impl ExecutionControl for Source {
 
     fn cancel<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         execution: &'a ExecutionId,
     ) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
@@ -124,7 +124,7 @@ impl ExecutionControl for Source {
     }
 }
 
-impl ResourceAccess for Source {
+impl ResourceAccess<ReferenceDomain> for Source {
     fn belongs_to<'a>(
         &'a self,
         principal: &'a Principal,
@@ -150,7 +150,7 @@ impl ResourceAccess for Source {
 }
 
 struct Fixture {
-    server: ProtocolServer,
+    server: ProtocolServer<ReferenceDomain>,
     connection: ConnectionContext,
     source: Arc<Source>,
     host: Arc<Host>,
@@ -167,7 +167,7 @@ impl Fixture {
             source.clone(),
             host.clone(),
             source.clone(),
-            OperationRegistry::new(1, 4096, 4096),
+            OperationRegistry::<ReferenceDomain>::new(1, 4096, 4096),
         );
         let server = ProtocolServer::with_runtime(ServerConfig::default(), binding).unwrap();
         let auth = Authentication {
@@ -179,6 +179,7 @@ impl Fixture {
         };
         let offer = Negotiate {
             client: ClientId::generate(),
+            domain: ReferenceDomain::identity().unwrap(),
             capabilities: vec![],
         };
         let (connection, _) = server.negotiate(auth, offer, 0).unwrap();

@@ -1,5 +1,5 @@
 use super::*;
-fn invocation(input: serde_json::Value, version: &str) -> OperationReceipt {
+fn invocation(input: serde_json::Value, version: &str) -> OperationReceipt<ReferenceDomain> {
     let resource = ResourceRef::Session(SessionId::new("demo").unwrap());
     let invocation = InvocationId::new("key").unwrap();
     let contract = OperationContractId {

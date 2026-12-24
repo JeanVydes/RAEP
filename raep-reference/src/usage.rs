@@ -1,12 +1,8 @@
-#![warn(missing_docs)]
-
-//! Portable usage observations.
+//! Reference usage observations.
 //!
-//! Missing information is absent, never zero: a runtime that cannot count
-//! tokens reports nothing instead of fabricating a number. Every field says
-//! who measured it, because provider-reported, host-measured and estimated
-//! values are not interchangeable.
-
+//! Missing information is absent, never zero. Every field says who measured
+//! it because provider-reported, host-measured and estimated values are not
+//! interchangeable.
 use serde::{Deserialize, Serialize};
 
 /// Who produced one usage value.

@@ -9,6 +9,7 @@ version.workspace = true
 
 [dependencies]
 raep-types.workspace = true
+raep-reference.workspace = true
 raep-ports.workspace = true
 raep-server.workspace = true
 raep-http.workspace = true

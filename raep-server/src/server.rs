@@ -8,8 +8,8 @@ use std::{
 
 use raep_ports::DurableSessionJournal;
 use raep_types::{
-    Attachment, AttachmentId, CapabilitySet, ConnectionId, Control, Envelope, FrameId, Hello,
-    HelloLimits, SessionId, StandardCapability,
+    Attachment, AttachmentId, CapabilitySet, ConnectionId, Control, Domain, DomainIdentity,
+    Envelope, FrameId, Hello, HelloLimits, SessionId, StandardCapability,
 };
 
 use crate::{
@@ -26,37 +26,47 @@ mod coordinator;
 mod negotiation;
 mod session_directory;
 
-pub(crate) struct Binding {
-    pub(crate) session: Arc<Session>,
+pub(crate) struct Binding<D: Domain> {
+    pub(crate) session: Arc<Session<D>>,
     pub(crate) connection: ConnectionId,
     pub(crate) generation: u64,
 }
 
-#[derive(Default)]
-pub(crate) struct Directory {
-    pub(crate) sessions: BTreeMap<SessionId, Arc<Session>>,
-    pub(crate) bindings: BTreeMap<AttachmentId, Binding>,
+pub(crate) struct Directory<D: Domain> {
+    pub(crate) sessions: BTreeMap<SessionId, Arc<Session<D>>>,
+    pub(crate) bindings: BTreeMap<AttachmentId, Binding<D>>,
     pending_creates: usize,
+}
+
+impl<D: Domain> Default for Directory<D> {
+    fn default() -> Self {
+        Self {
+            sessions: BTreeMap::new(),
+            bindings: BTreeMap::new(),
+            pending_creates: 0,
+        }
+    }
 }
 
 /// Immutable server composition. The runtime owns agent effects; the server
 /// owns protocol admission, session attachments and delivery.
-pub struct ProtocolServer {
+pub struct ProtocolServer<D: Domain> {
     config: ServerConfig,
+    domain: DomainIdentity,
     hello_limits: HelloLimits,
-    pub(crate) runtime: Arc<RuntimeBinding>,
-    pub(crate) journal: Option<Arc<dyn DurableSessionJournal>>,
+    pub(crate) runtime: Arc<RuntimeBinding<D>>,
+    pub(crate) journal: Option<Arc<dyn DurableSessionJournal<D>>>,
     pub(crate) lease_millis: i64,
     pub(crate) retention_millis: i64,
     pub(crate) owner: String,
-    pub(crate) bootstrap: Arc<Mutex<Bootstrap>>,
-    directory: Arc<Mutex<Directory>>,
+    pub(crate) bootstrap: Arc<Mutex<Bootstrap<D>>>,
+    directory: Arc<Mutex<Directory<D>>>,
     connections: Arc<ConnectionRegistry>,
     pub(crate) tasks: Arc<ProtocolTasks>,
     pub(crate) observers: Arc<ProtocolTasks>,
 }
 
-impl ProtocolServer {
+impl<D: Domain> ProtocolServer<D> {
     /// Builds the complete Core from effective limits and a concrete host.
     ///
     /// # Errors
@@ -65,9 +75,10 @@ impl ProtocolServer {
     /// cannot be represented faithfully.
     pub fn with_runtime(
         config: ServerConfig,
-        runtime: RuntimeBinding,
+        runtime: RuntimeBinding<D>,
     ) -> Result<Self, ConfigError> {
         let (hello_limits, lease_millis, retention_millis) = config.validated_limits()?;
+        let domain = D::identity().map_err(|_| ConfigError::Unrepresentable)?;
         let bootstrap =
             raep_core::IdempotencyRegistry::retaining(config.admission.receipts_per_session.get())
                 .map_err(|_| ConfigError::Unrepresentable)?;
@@ -78,6 +89,7 @@ impl ProtocolServer {
         let observers = Arc::new(ProtocolTasks::new(config.admission.observation_tasks));
         Ok(Self {
             config,
+            domain,
             hello_limits,
             runtime: Arc::new(runtime),
             journal: None,
@@ -94,7 +106,7 @@ impl ProtocolServer {
 
     /// Installs the consumer's journal before handing the server to a carrier.
     #[must_use]
-    pub fn with_durable_journal(mut self, journal: Arc<dyn DurableSessionJournal>) -> Self {
+    pub fn with_durable_journal(mut self, journal: Arc<dyn DurableSessionJournal<D>>) -> Self {
         self.journal = Some(journal);
         self
     }
@@ -132,6 +144,7 @@ impl ProtocolServer {
             (),
             Control::Hello(Hello {
                 server_version: self.config.server_version.clone(),
+                domain: self.domain.clone(),
                 capabilities: effective.advertised(),
                 limits: self.hello_limits.clone(),
             }),
@@ -179,7 +192,7 @@ impl ProtocolServer {
             .map_err(ServerError::from)
     }
 
-    pub(crate) fn directory(&self) -> MutexGuard<'_, Directory> {
+    pub(crate) fn directory(&self) -> MutexGuard<'_, Directory<D>> {
         self.directory
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -189,7 +202,7 @@ impl ProtocolServer {
         &self,
         connection: &ConnectionContext,
         attachment: &AttachmentId,
-    ) -> Result<(Arc<Session>, u64), crate::ServerError> {
+    ) -> Result<(Arc<Session<D>>, u64), crate::ServerError> {
         let directory = self.directory();
         let binding = directory
             .bindings
@@ -200,7 +213,7 @@ impl ProtocolServer {
     }
 
     fn describe_attachment(
-        session: &Session,
+        session: &Session<D>,
         attachment: &AttachmentId,
         generation: u64,
         connection: &ConnectionContext,

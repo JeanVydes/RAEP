@@ -2,7 +2,7 @@
 //! dispatch shortcut. Unexpected frames fail the stage instead of being skipped.
 use super::{auth, execution, host, input, session, Stage};
 use futures_util::{SinkExt, StreamExt};
-use raep_types::*;
+use raep_reference::*;
 use std::net::SocketAddr;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as WsMessage};
 
@@ -36,18 +36,18 @@ fn receive(socket: &mut Socket) -> impl std::future::Future<Output = Frame> + '_
 }
 
 async fn negotiate(address: SocketAddr, stage: Stage) -> Socket {
-    let mut request = format!("ws://{address}/raep/v2/ws")
+    let mut request = format!("ws://{address}/raep/v3/ws")
         .into_client_request()
         .unwrap();
     request
         .headers_mut()
-        .insert("Sec-WebSocket-Protocol", "raep.v2".parse().unwrap());
+        .insert("Sec-WebSocket-Protocol", "raep.v3".parse().unwrap());
     request.headers_mut().insert(
         "Authorization",
         format!("Bearer {}", auth::TOKEN).parse().unwrap(),
     );
     let (mut socket, response) = tokio_tungstenite::connect_async(request).await.unwrap();
-    assert_eq!(response.headers()["Sec-WebSocket-Protocol"], "raep.v2");
+    assert_eq!(response.headers()["Sec-WebSocket-Protocol"], "raep.v3");
     let Frame::Control(Envelope {
         message: Control::Hello(hello),
         ..
@@ -72,6 +72,7 @@ async fn negotiate(address: SocketAddr, stage: Stage) -> Socket {
             (),
             Control::Negotiate(Negotiate {
                 client: ClientId::generate(),
+                domain: ReferenceDomain::identity().unwrap(),
                 capabilities: offered.advertised(),
             }),
         )

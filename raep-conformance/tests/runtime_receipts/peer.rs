@@ -1,7 +1,7 @@
 use raep_memory::MemoryAuthorizer;
 use raep_ports::{Authentication, ScopeCheck};
+use raep_reference::*;
 use raep_server::{ConnectionContext, ProtocolServer, RuntimeBinding, ServerConfig};
-use raep_types::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 pub(super) fn now() -> i64 {
     i64::try_from(
@@ -13,9 +13,9 @@ pub(super) fn now() -> i64 {
     .unwrap()
 }
 pub(super) struct Peer {
-    pub(super) server: ProtocolServer,
+    pub(super) server: ProtocolServer<ReferenceDomain>,
     pub(super) connection: ConnectionContext,
-    pub(super) grants: MemoryAuthorizer,
+    pub(super) grants: MemoryAuthorizer<ReferenceResource>,
 }
 impl Peer {
     pub(super) async fn send(&self, request: Request) -> Response {
@@ -31,7 +31,7 @@ impl Peer {
     pub(super) fn grant(&mut self, scope: StandardScope, resource: ResourceRef) {
         self.grants.grant(
             self.connection.principal().clone(),
-            ScopeCheck {
+            ScopeCheck::<ReferenceResource> {
                 scope: Scope::Standard(scope),
                 resource,
                 operation: None,
@@ -39,16 +39,19 @@ impl Peer {
         );
     }
     pub(super) async fn attach(
-        binding: RuntimeBinding,
+        binding: RuntimeBinding<ReferenceDomain>,
         capabilities: CapabilitySet,
     ) -> (Self, Attachment) {
         let mut config = ServerConfig::default();
         config.admission.observation_tasks = std::num::NonZeroUsize::MIN;
         config.admission.effect_tasks = std::num::NonZeroUsize::MIN;
-        let server = ProtocolServer::with_runtime(config, binding).unwrap();
+        let server = ProtocolServer::<ReferenceDomain>::with_runtime(config, binding).unwrap();
         Self::connected(server, capabilities).create().await
     }
-    pub(super) fn connected(server: ProtocolServer, capabilities: CapabilitySet) -> Self {
+    pub(super) fn connected(
+        server: ProtocolServer<ReferenceDomain>,
+        capabilities: CapabilitySet,
+    ) -> Self {
         let principal = Principal {
             subject: SubjectId::new("alice").unwrap(),
             tenant: None,
@@ -61,6 +64,7 @@ impl Peer {
                 },
                 Negotiate {
                     client: ClientId::generate(),
+                    domain: ReferenceDomain::identity().unwrap(),
                     capabilities: capabilities.advertised(),
                 },
                 now(),
@@ -69,10 +73,13 @@ impl Peer {
         let mut peer = Self {
             server,
             connection,
-            grants: MemoryAuthorizer::default(),
+            grants: MemoryAuthorizer::<ReferenceResource>::default(),
         };
         let agent = AgentId::new("demo").unwrap();
-        peer.grant(StandardScope::Control, ResourceRef::Agent(agent.clone()));
+        peer.grant(
+            StandardScope::Control,
+            ResourceRef::Domain(ReferenceResource::Agent(agent.clone())),
+        );
         peer
     }
     pub(super) async fn create(self) -> (Self, Attachment) {

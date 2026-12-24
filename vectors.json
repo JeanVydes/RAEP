@@ -5,7 +5,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -21,7 +21,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -37,7 +37,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -45,6 +45,10 @@
         "type": "control.negotiate",
         "payload": {
           "client": "c1",
+          "domain": {
+            "name": "raep.reference.agent",
+            "version": "1"
+          },
           "capabilities": [
             "future_support",
             "example.sample"
@@ -59,7 +63,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -67,6 +71,10 @@
         "type": "control.negotiate",
         "payload": {
           "client": "c1",
+          "domain": {
+            "name": "raep.reference.agent",
+            "version": "1"
+          },
           "capabilities": [
             "bad..name"
           ]
@@ -80,7 +88,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -100,7 +108,7 @@
     "frame": {
       "header": {
         "id": "",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -116,7 +124,7 @@
     "frame": {
       "header": {
         "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -148,7 +156,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -164,7 +172,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -180,7 +188,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "request": "f1"
@@ -200,7 +208,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -218,7 +226,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -240,7 +248,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "session": "s1",
@@ -271,7 +279,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -300,7 +308,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -329,7 +337,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -337,6 +345,10 @@
         "type": "control.hello",
         "payload": {
           "server_version": "sample",
+          "domain": {
+            "name": "raep.reference.agent",
+            "version": "1"
+          },
           "capabilities": [],
           "limits": {
             "max_frame_bytes": 65536,
@@ -352,7 +364,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -375,7 +387,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -401,7 +413,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -423,7 +435,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -441,7 +453,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -463,7 +475,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -486,7 +498,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -501,7 +513,9 @@
               {
                 "image": {
                   "resource": {
-                    "message": "m2"
+                    "domain": {
+                      "message": "m2"
+                    }
                   }
                 }
               }
@@ -517,7 +531,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -546,7 +560,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -574,7 +588,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -596,7 +610,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -619,7 +633,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -641,7 +655,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -664,7 +678,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -686,7 +700,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "session": "s1",
@@ -714,7 +728,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "session": "s1",
@@ -746,7 +760,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "session": "s1",
@@ -784,7 +798,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "session": "s1",
@@ -815,7 +829,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "session": "s1",
@@ -846,7 +860,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "session": "s1",
@@ -877,7 +891,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "request": "q1"
@@ -899,7 +913,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "session": "s1",
@@ -926,7 +940,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "session": "s1",
@@ -953,7 +967,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -983,7 +997,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -1011,7 +1025,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -1037,7 +1051,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "request": "f1"
@@ -1065,7 +1079,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -1086,7 +1100,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -1106,7 +1120,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "request": "f1"
@@ -1138,7 +1152,7 @@
     "frame": {
       "header": {
         "id": "f7",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "session": "s1",
@@ -1161,7 +1175,7 @@
     "frame": {
       "header": {
         "id": "f7",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "session": "s1",
@@ -1186,7 +1200,7 @@
     "frame": {
       "header": {
         "id": "f8",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -1215,7 +1229,7 @@
     "frame": {
       "header": {
         "id": "f8",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -1239,7 +1253,7 @@
     "frame": {
       "header": {
         "id": "f8",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -1267,7 +1281,7 @@
     "frame": {
       "header": {
         "id": "f8",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": {
           "request": "f1"
@@ -1298,7 +1312,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -1308,7 +1322,7 @@
           "after": null,
           "target": {
             "scoped_create": {
-              "agent": "agent",
+              "target": "agent",
               "evidence": [
                 0,
                 255
@@ -1327,7 +1341,7 @@
     "frame": {
       "header": {
         "id": "f1",
-        "version": "2.0",
+        "version": "3.0",
         "timestamp": 1700000000000,
         "metadata": null
       },
@@ -1337,7 +1351,7 @@
           "after": null,
           "target": {
             "scoped_create": {
-              "agent": "agent",
+              "target": "agent",
               "evidence": []
             }
           },

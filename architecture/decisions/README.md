@@ -12,7 +12,12 @@ Decision numbers are stable identifiers, not a reading sequence.
 - [0010 · Execution lifecycle versus activity](0010-lifecycle-activity-separation.md)
 - [0014 · Discoverable operations](0014-discoverable-operations.md)
 - [0015 · Semantic presentation](0015-semantic-presentation.md)
+- [0030 · Generic domain architecture and presentation](0030-generic-domain-and-presentation.md)
+- [0032 · Explicit domain identity and compatibility negotiation](0032-domain-identity-negotiation.md)
+- [0033 · Redacted diagnostics and presentation hardening](0033-redacted-diagnostics-and-presentation-hardening.md)
+- [0034 · RAEP 3.0 closure and resolved external consumer graph](0034-raep-3-0-closure.md)
 - [0029 · Host-delivered evidence for scoped creation](0029-scoped-create-evidence.md)
+- [0031 · Block 3 reconciliation with the generic domain](0031-block3-generic-reconciliation.md)
 
 ## Delivering and recovering observations
 

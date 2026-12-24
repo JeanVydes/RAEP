@@ -1,5 +1,5 @@
 use super::*;
-fn admission(record: &OperationRecord) -> DurableAdmission {
+fn admission<D: Domain>(record: &OperationRecord<D>) -> DurableAdmission<D> {
     if let OperationState::Terminal(outcome) = &record.state {
         DurableAdmission::Replayed {
             outcome: outcome.clone(),
@@ -11,8 +11,8 @@ fn admission(record: &OperationRecord) -> DurableAdmission {
     }
 }
 
-fn expire_terminal_operations(
-    state: &mut State,
+fn expire_terminal_operations<D: Domain>(
+    state: &mut State<D>,
     resource: &str,
     now: i64,
     retention: i64,
@@ -51,13 +51,13 @@ fn expire_terminal_operations(
     Ok(())
 }
 
-impl State {
+impl<D: Domain> State<D> {
     pub(super) fn reserve(
         &mut self,
-        reservation: &OperationReservation,
+        reservation: &OperationReservation<D>,
         max_operations: usize,
         fencing_token: u64,
-    ) -> Result<DurableAdmission, DurableStorageError> {
+    ) -> Result<DurableAdmission<D>, DurableStorageError> {
         if reservation.retention_millis <= 0 {
             return Err(DurableStorageError::Backend(
                 "operation retention must be positive".to_owned(),
@@ -174,6 +174,9 @@ impl State {
             self.pending_submissions.insert(
                 key.clone(),
                 PendingSubmission {
+                    domain: D::identity().map_err(|_| {
+                        DurableStorageError::Integrity("invalid domain identity".into())
+                    })?,
                     key: key.clone(),
                     fingerprint: fingerprint.clone(),
                     input: input.as_ref().clone(),

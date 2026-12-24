@@ -54,13 +54,13 @@ pub fn bearer_credential(header: Option<&str>) -> Result<&str, AuthError> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AllowAll;
 
-impl raep_ports::Authorizer for AllowAll {
+impl<R> raep_ports::Authorizer<R> for AllowAll {
     type Error = std::convert::Infallible;
 
     fn authorize<'a>(
         &'a self,
         _principal: &'a Principal,
-        _scope: &'a raep_ports::ScopeCheck,
+        _scope: &'a raep_ports::ScopeCheck<R>,
     ) -> raep_ports::BoxFuture<'a, Result<raep_ports::Authorization, Self::Error>> {
         Box::pin(async { Ok(raep_ports::Authorization::Allowed) })
     }

@@ -5,31 +5,37 @@
 use raep_conformance::reference_runtime::{operations, ReferenceRuntime};
 use raep_core::{Fingerprint, OperationKey};
 use raep_ports::{InvocationContext, ObservationCursor, RuntimeError};
+use raep_reference::*;
 use raep_server::runtime::RuntimeBinding;
-use raep_types::{
-    AgentId, CapabilitySet, Content, ContentPart, Event, ExecutionId, ExecutionLifecycle,
-    ExecutionObservation, ExecutionOutcome, InteractionEvent, InvocationId, Message, MessageId,
-    Principal, ResourceRef, SessionId, SubjectId, TenantId,
-};
 
-fn caller(action: &str, resource: ResourceRef) -> InvocationContext {
+fn caller(action: &str, resource: ResourceRef) -> InvocationContext<ReferenceResource> {
     let principal = Principal {
         subject: SubjectId::new("alice").unwrap(),
         tenant: None,
     };
-    InvocationContext::new(
-        OperationKey::new(principal, resource, InvocationId::new(action).unwrap()),
+    InvocationContext::<ReferenceResource>::new(
+        OperationKey::<ReferenceResource>::new(
+            principal,
+            resource,
+            InvocationId::new(action).unwrap(),
+        ),
         Fingerprint::new([1; 32]),
         CapabilitySet::new(),
     )
 }
-async fn create(binding: &RuntimeBinding) -> SessionId {
-    let ctx = caller("create", ResourceRef::Agent(AgentId::new("demo").unwrap()));
+async fn create(binding: &RuntimeBinding<ReferenceDomain>) -> SessionId {
+    let ctx = caller(
+        "create",
+        ResourceRef::Domain(ReferenceResource::Agent(AgentId::new("demo").unwrap())),
+    );
     let agents = binding.agents().discover(ctx.principal()).await.unwrap();
-    assert_eq!(agents[0].id, AgentId::new("demo").unwrap());
+    assert_eq!(agents[0].agent.id, AgentId::new("demo").unwrap());
     let sessions = binding.sessions();
-    let session = sessions.create(&ctx, &agents[0].id).await.unwrap();
-    assert_eq!(sessions.create(&ctx, &agents[0].id).await.unwrap(), session);
+    let session = sessions.create(&ctx, &agents[0].agent.id).await.unwrap();
+    assert_eq!(
+        sessions.create(&ctx, &agents[0].agent.id).await.unwrap(),
+        session
+    );
     assert!(sessions.exists(ctx.principal(), &session).await.unwrap());
     session
 }
@@ -42,7 +48,7 @@ fn message() -> Message {
 }
 
 async fn read(
-    binding: &RuntimeBinding,
+    binding: &RuntimeBinding<ReferenceDomain>,
     id: &ExecutionId,
     mut after: Option<ObservationCursor>,
 ) -> Vec<(ObservationCursor, Event)> {
@@ -99,7 +105,7 @@ async fn input_retries_join_one_execution_without_consuming_another_observers_cu
         1
     );
     assert!(second_read.last().unwrap().1.is_terminal());
-    let conflict = InvocationContext::new(
+    let conflict = InvocationContext::<ReferenceResource>::new(
         ctx.key().clone(),
         Fingerprint::new([2; 32]),
         ctx.negotiated().clone(),
@@ -140,8 +146,8 @@ async fn an_idle_read_is_not_settlement_and_cancel_retry_emits_one_terminal() {
         Err(RuntimeError::Conflict { .. })
     ));
     let cancel = caller("cancel", ResourceRef::Execution(id.clone()));
-    let foreign = InvocationContext::new(
-        OperationKey::new(
+    let foreign = InvocationContext::<ReferenceResource>::new(
+        OperationKey::<ReferenceResource>::new(
             Principal {
                 tenant: Some(TenantId::new("another").unwrap()),
                 ..cancel.principal().clone()
@@ -181,7 +187,7 @@ async fn an_idle_read_is_not_settlement_and_cancel_retry_emits_one_terminal() {
 
 #[tokio::test]
 async fn concurrent_invocations_isolate_replies_expiry_and_terminal_observations() {
-    use raep_types::{ApprovalDecision, InteractionAnswer};
+    use raep_reference::*;
     let host = ReferenceRuntime::interactive();
     let binding = host.binding();
     let session = create(&binding).await;
@@ -190,7 +196,7 @@ async fn concurrent_invocations_isolate_replies_expiry_and_terminal_observations
         .create(
             &caller(
                 "create-other",
-                ResourceRef::Agent(AgentId::new("demo").unwrap()),
+                ResourceRef::Domain(ReferenceResource::Agent(AgentId::new("demo").unwrap())),
             ),
             &AgentId::new("demo").unwrap(),
         )
@@ -206,7 +212,7 @@ async fn concurrent_invocations_isolate_replies_expiry_and_terminal_observations
     assert_ne!(left, right);
     assert_eq!(host.execution_count(), 2);
     for id in [&left, &right] {
-        let target = raep_types::ResourceRef::Execution(id.clone());
+        let target = raep_reference::ResourceRef::Execution(id.clone());
         assert!(binding
             .resources()
             .belongs_to(a.principal(), &session, &target)
@@ -272,9 +278,9 @@ fn discovery_and_negotiated_extension_mechanisms_are_distinct() {
     let host = ReferenceRuntime::new();
     let mut ops = operations::registry(host.clone()).unwrap();
     let exact = ops.descriptors().next().unwrap().id.clone();
-    let other = raep_types::OperationContractId {
+    let other = raep_reference::OperationContractId {
         name: exact.name.clone(),
-        version: raep_types::ContractVersion::new("unknown").unwrap(),
+        version: raep_reference::ContractVersion::new("unknown").unwrap(),
     };
     assert!(ops.offer_extension(&other).is_err());
     assert!(ops.offer_extension(&exact).unwrap());

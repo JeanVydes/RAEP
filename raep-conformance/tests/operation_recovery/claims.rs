@@ -1,14 +1,15 @@
 use super::*;
 use raep_ports::InteractionDenial;
+use raep_reference::*;
 
 const CASES: [&str; 3] = ["consumed", "ambiguous", "released"];
 
 fn id() -> InteractionId {
     InteractionId::new("challenge").unwrap()
 }
-fn answer(case: &Case, invocation: &str) -> OperationReservation {
+fn answer(case: &Case, invocation: &str) -> OperationReservation<ReferenceDomain> {
     let mut r = case.reservation.clone();
-    r.key = OperationKey::new(
+    r.key = OperationKey::<ReferenceResource>::new(
         r.key.principal().clone(),
         ResourceRef::Session(r.session.clone()),
         InvocationId::new(invocation).unwrap(),
@@ -21,8 +22,8 @@ fn answer(case: &Case, invocation: &str) -> OperationReservation {
     r
 }
 async fn settle(
-    journal: &dyn DurableSessionJournal,
-    r: &OperationReservation,
+    journal: &dyn DurableSessionJournal<ReferenceDomain>,
+    r: &OperationReservation<ReferenceDomain>,
     receipt: &Response,
     token: u64,
 ) {
@@ -31,7 +32,7 @@ async fn settle(
         .await
         .unwrap();
 }
-fn event(case: &Case, n: u64, value: InteractionEvent) -> JournalEntry {
+fn event(case: &Case, n: u64, value: InteractionEvent) -> JournalEntry<ReferenceDomain> {
     case.entry(
         n,
         Event::Interaction(Observed {
@@ -41,7 +42,7 @@ fn event(case: &Case, n: u64, value: InteractionEvent) -> JournalEntry {
     )
 }
 
-pub(super) async fn prepare(journal: &dyn DurableSessionJournal) {
+pub(super) async fn prepare(journal: &dyn DurableSessionJournal<ReferenceDomain>) {
     for name in CASES {
         let lease = journal.acquire(name, "before", 60_000).await.unwrap();
         let token = lease.fencing_token;
@@ -106,7 +107,7 @@ pub(super) async fn prepare(journal: &dyn DurableSessionJournal) {
         journal.release(&lease).await.unwrap();
     }
 }
-pub(super) async fn verify(journal: &dyn DurableSessionJournal) {
+pub(super) async fn verify(journal: &dyn DurableSessionJournal<ReferenceDomain>) {
     for name in CASES {
         let lease = journal.acquire(name, "after", 60_000).await.unwrap();
         let token = lease.fencing_token;
@@ -170,14 +171,20 @@ pub(super) async fn verify(journal: &dyn DurableSessionJournal) {
 
 #[test]
 fn challenge_state_outlives_receipts_and_volatile_replay() {
-    let journal = MemoryJournal::with_limits(NonZeroUsize::MIN, NonZeroUsize::new(4).unwrap());
+    let journal = MemoryJournal::<ReferenceDomain>::with_limits(
+        NonZeroUsize::MIN,
+        NonZeroUsize::new(4).unwrap(),
+    );
     block_on(prepare(&journal));
     block_on(verify(&journal));
 }
 
 #[test]
 fn concurrent_different_invocations_have_exactly_one_winner() {
-    let journal = MemoryJournal::with_limits(NonZeroUsize::MIN, NonZeroUsize::new(4).unwrap());
+    let journal = MemoryJournal::<ReferenceDomain>::with_limits(
+        NonZeroUsize::MIN,
+        NonZeroUsize::new(4).unwrap(),
+    );
     block_on(prepare(&journal));
     let lease = block_on(journal.acquire("released", "race", 60_000)).unwrap();
     let token = lease.fencing_token;

@@ -6,7 +6,7 @@ use axum::{
     http::{Request as HttpRequest, StatusCode},
 };
 use futures_util::StreamExt;
-use raep_types::*;
+use raep_reference::*;
 use std::{sync::atomic::Ordering, time::Duration};
 use support::*;
 use tower::ServiceExt;
@@ -17,7 +17,7 @@ async fn hello_is_the_actual_offer_without_granting_a_connection() {
     let response = app
         .clone()
         .oneshot(
-            HttpRequest::get("/raep/v2/info")
+            HttpRequest::get("/raep/v3/info")
                 .header("authorization", "Bearer alice")
                 .body(Body::empty())
                 .unwrap(),
@@ -66,7 +66,7 @@ async fn one_effect_replays_with_fresh_correlation_and_sse_ack() {
     }
     assert_eq!(host.count.load(Ordering::SeqCst), 1);
     let get = || {
-        HttpRequest::get("/raep/v2/sessions/s1/events")
+        HttpRequest::get("/raep/v3/sessions/s1/events")
             .header("authorization", "Bearer alice")
             .header("x-raep-connection-id", conn.as_str())
             .header("x-raep-attachment-id", binding.attachment.as_str())
@@ -89,7 +89,9 @@ async fn one_effect_replays_with_fresh_correlation_and_sse_ack() {
     let Some(raep_transport::SseRecord::Event(record)) = records.first() else {
         panic!("not an SSE event")
     };
-    let event = raep_transport::SseCodec::default().decode(record).unwrap();
+    let event = raep_transport::SseCodec::default()
+        .decode::<ReferenceDomain>(record)
+        .unwrap();
     assert!(event.message.is_terminal());
     let position = event.header.metadata.position;
     assert_eq!(position.stream, binding.stream);
@@ -138,7 +140,9 @@ async fn one_effect_replays_with_fresh_correlation_and_sse_ack() {
     let Some(raep_transport::SseRecord::Event(record)) = records.first() else {
         panic!("not a replayed SSE event")
     };
-    let replayed = raep_transport::SseCodec::default().decode(record).unwrap();
+    let replayed = raep_transport::SseCodec::default()
+        .decode::<ReferenceDomain>(record)
+        .unwrap();
     assert_eq!(replayed.header.metadata.position, position);
     assert_eq!(replayed.header.id, event.header.id);
     assert_eq!(host.count.load(Ordering::SeqCst), 1);
@@ -159,7 +163,7 @@ async fn idle_sse_expires_with_the_shorter_request_credential() {
     let conn = negotiate(&app).await;
     let binding = attach(&app, &conn, AttachAccess::Observe).await;
     let get = |token: &str| {
-        HttpRequest::get("/raep/v2/sessions/s1/events")
+        HttpRequest::get("/raep/v3/sessions/s1/events")
             .header("authorization", format!("Bearer {token}"))
             .header("x-raep-connection-id", conn.as_str())
             .header("x-raep-attachment-id", binding.attachment.as_str())

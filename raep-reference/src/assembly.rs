@@ -1,9 +1,9 @@
-//! Bounded output assembly for one ordered, authorized session stream.
-use crate::{Delivery, Processed};
-use raep_types::{
-    Attachment, Content, ContentPart, Event, ExecutionId, Frame, Message, MessageEvent, MessageId,
-    Observed, Sequence, SessionId, StreamId,
+//! Bounded output assembly for one ordered, authorized reference-domain stream.
+use crate::{
+    Content, ContentPart, Event, Frame, Message, MessageEvent, MessageId, Observed, ReferenceDomain,
 };
+use raep_client::{Delivery, Processed};
+use raep_types::{ExecutionId, Sequence, SessionId, StreamId};
 use std::{collections::BTreeMap, io, num::NonZeroUsize};
 
 /// A failed update never advances the message projection. Do not confirm it.
@@ -57,7 +57,7 @@ impl MessageAssembler {
     /// identities (open and closed until settlement) and the total buffered bytes
     /// of JSON-encoded complete parts plus raw UTF-8 delta text.
     pub fn new(
-        attachment: &Attachment,
+        attachment: &raep_types::Attachment,
         after: Option<Sequence>,
         identities: NonZeroUsize,
         bytes: NonZeroUsize,
@@ -72,6 +72,11 @@ impl MessageAssembler {
         }
     }
 
+    /// Remaining byte budget for buffered parts and delta text.
+    pub fn remaining_bytes(&self) -> usize {
+        self.remaining
+    }
+
     /// Only a valid close produces a complete typed message. Execution settlement
     /// discards any unfinished output without fabricating a message. The client
     /// tracker, not this projection, determines which deliveries are duplicates.
@@ -80,7 +85,7 @@ impl MessageAssembler {
     /// Rejects discontinuity, identity mismatch, invalid updates and overflows.
     pub fn apply(
         &mut self,
-        processed: &Processed,
+        processed: &Processed<ReferenceDomain>,
     ) -> Result<Option<Observed<Message>>, AssemblyError> {
         if matches!(
             processed.delivery,
@@ -227,6 +232,3 @@ impl io::Write for Budget {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

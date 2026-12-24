@@ -1,11 +1,11 @@
 //! Bound the receive window and release ordered commands at admission.
 use super::*;
-impl<A, U> Owner<A, U>
+impl<D: Domain, A, U> Owner<D, A, U>
 where
-    A: Authorizer + Send + Sync + 'static,
+    A: Authorizer<D::Resource> + Send + Sync + 'static,
     U: Authenticator + Send + Sync + 'static,
 {
-    pub(super) fn enqueue(&mut self, frame: Frame) -> Option<Frame> {
+    pub(super) fn enqueue(&mut self, frame: Frame<D>) -> Option<Frame<D>> {
         let id = frame.id().clone();
         let urgent = matches!(
             &frame,

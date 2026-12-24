@@ -9,8 +9,8 @@ use peer::Peer;
 use raep_conformance::reference_runtime::ReferenceRuntime;
 use raep_memory::MemoryJournal;
 use raep_ports::{ExecutionControl, InvocationContext, RuntimeError, RuntimeFuture};
+use raep_reference::*;
 use raep_server::{operations::OperationRegistry, ProtocolServer, RuntimeBinding, ServerConfig};
-use raep_types::*;
 use std::{
     num::NonZeroUsize,
     sync::{
@@ -31,7 +31,7 @@ struct Delayed {
     returned: Notify,
 }
 impl Delayed {
-    fn binding(self: &Arc<Self>) -> RuntimeBinding {
+    fn binding(self: &Arc<Self>) -> RuntimeBinding<ReferenceDomain> {
         let h = &self.host;
         RuntimeBinding::new(
             h.clone(),
@@ -40,15 +40,15 @@ impl Delayed {
             h.clone(),
             h.clone(),
             h.clone(),
-            OperationRegistry::new(1, 4096, 1024),
+            OperationRegistry::<ReferenceDomain>::new(1, 4096, 1024),
         )
         .with_client_tools(h.clone())
     }
 }
-impl ExecutionControl for Delayed {
+impl ExecutionControl<ReferenceDomain> for Delayed {
     fn submit<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
         input: Message,
     ) -> RuntimeFuture<'a, ExecutionId> {
@@ -75,7 +75,7 @@ impl ExecutionControl for Delayed {
     }
     fn reconcile_submission<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         session: &'a SessionId,
     ) -> RuntimeFuture<'a, ExecutionId> {
         Box::pin(async move {
@@ -90,7 +90,7 @@ impl ExecutionControl for Delayed {
     }
     fn cancel<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         id: &'a ExecutionId,
     ) -> RuntimeFuture<'a, ()> {
         self.host.cancel(ctx, id)
@@ -106,10 +106,14 @@ async fn seed(durable: bool) -> (Arc<Delayed>, Peer, Attachment, SubmitRequest) 
         returned: Notify::new(),
     });
     let (mut peer, binding) = if durable {
-        let journal = MemoryJournal::with_capacity(NonZeroUsize::new(64).unwrap());
-        let server = ProtocolServer::with_runtime(ServerConfig::default(), delayed.binding())
-            .unwrap()
-            .with_durable_journal(Arc::new(journal));
+        let journal =
+            MemoryJournal::<ReferenceDomain>::with_capacity(NonZeroUsize::new(64).unwrap());
+        let server = ProtocolServer::<ReferenceDomain>::with_runtime(
+            ServerConfig::default(),
+            delayed.binding(),
+        )
+        .unwrap()
+        .with_durable_journal(Arc::new(journal));
         Peer::connected(server, CapabilitySet::new()).create().await
     } else {
         Peer::attach(delayed.binding(), CapabilitySet::new()).await

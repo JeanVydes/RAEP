@@ -33,10 +33,10 @@ impl<T> Stream<T> {
     }
 }
 
-impl StreamingInput for Providers {
+impl StreamingInput<ReferenceDomain> for Providers {
     fn append<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         r: &'a StreamInputRequest,
     ) -> RuntimeFuture<'a, MessageId> {
         Box::pin(async move {
@@ -57,10 +57,10 @@ impl StreamingInput for Providers {
     }
 }
 
-impl ContentTransfer for Providers {
+impl ContentTransfer<ReferenceDomain> for Providers {
     fn transfer<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         r: &'a TransferRequest,
     ) -> RuntimeFuture<'a, ResourceId> {
         Box::pin(async move {

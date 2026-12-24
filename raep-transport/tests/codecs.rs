@@ -1,8 +1,8 @@
 #![cfg(test)]
 //! SSE codec conformance: incremental decoding, bounds, and framing.
 
+use raep_reference::*;
 use raep_transport::{SseCodec, SseDecoder, SseError, SseEvent, SseRecord};
-use raep_types::*;
 
 #[path = "codecs/fragmentation.rs"]
 mod fragmentation;
@@ -102,7 +102,7 @@ fn an_envelope_round_trips_through_the_codec() {
     let SseRecord::Event(event) = &records[0] else {
         panic!("expected an event");
     };
-    let decoded = codec.decode(event).unwrap();
+    let decoded = codec.decode::<ReferenceDomain>(event).unwrap();
     assert_eq!(decoded, envelope);
 }
 
@@ -117,7 +117,7 @@ fn an_id_that_disagrees_with_the_envelope_seq_is_a_mismatch() {
         retry: None,
     };
     assert_eq!(
-        codec.decode(&event),
+        codec.decode::<ReferenceDomain>(&event),
         Err(SseError::EnvelopeMismatch {
             field: "id".to_owned(),
             expected: "7".to_owned(),
@@ -137,7 +137,7 @@ fn a_missing_sse_id_cannot_become_an_implicit_resume_cursor() {
         retry: None,
     };
     assert_eq!(
-        codec.decode(&event),
+        codec.decode::<ReferenceDomain>(&event),
         Err(SseError::EnvelopeMismatch {
             field: "id".to_owned(),
             expected: "1".to_owned(),
@@ -157,7 +157,7 @@ fn an_event_name_that_disagrees_with_the_envelope_type_is_a_mismatch() {
         retry: None,
     };
     assert_eq!(
-        codec.decode(&event),
+        codec.decode::<ReferenceDomain>(&event),
         Err(SseError::EnvelopeMismatch {
             field: "event".to_owned(),
             expected: "event.execution".to_owned(),
@@ -171,10 +171,10 @@ fn text_bindings_share_frame_shape_and_enforce_size_before_decode() {
     let frame = Frame::Event(envelope(4));
     let raw = serde_json::to_vec(&frame).unwrap();
     let codec = raep_transport::WebSocketCodec::new(raw.len());
-    assert_eq!(codec.decode_text(&raw).unwrap(), frame);
+    assert_eq!(codec.decode_text::<ReferenceDomain>(&raw).unwrap(), frame);
     let small = raep_transport::WebSocketCodec::new(raw.len().saturating_sub(1));
     assert!(matches!(
-        small.decode_text(&raw),
+        small.decode_text::<ReferenceDomain>(&raw),
         Err(raep_transport::WebSocketError::FrameTooLarge { .. })
     ));
 }
@@ -250,7 +250,7 @@ fn the_codec_rejects_an_oversized_envelope_data_field() {
         retry: None,
     };
     assert_eq!(
-        codec.decode(&event),
+        codec.decode::<ReferenceDomain>(&event),
         Err(SseError::RecordTooLarge { limit: 16 })
     );
 }
@@ -276,11 +276,11 @@ fn a_full_size_json_frame_survives_sse_framing_without_relaxing_payload_limits()
         panic!("expected SSE data");
     };
     assert_eq!(record.data.len(), codec.max_data_bytes());
-    assert_eq!(codec.decode(record).unwrap(), full);
+    assert_eq!(codec.decode::<ReferenceDomain>(record).unwrap(), full);
     let small = SseCodec::with_limit(codec.max_data_bytes().saturating_sub(1));
     assert!(small.decoder().feed(raw.as_bytes()).is_ok());
     assert!(matches!(
-        small.decode(record),
+        small.decode::<ReferenceDomain>(record),
         Err(SseError::RecordTooLarge { .. })
     ));
 }

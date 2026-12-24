@@ -1,29 +1,23 @@
-use crate::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-/// Visible input or assembled output, not private inference state.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Message {
-    /// Stable identifier within its typed domain.
-    pub id: MessageId,
-    /// Ordered nonempty visible content.
-    pub content: Content,
-}
 
 /// Host-defined content within the negotiated frame bound.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+///
+/// This is the protocol-owned extension-content carrier: the host that offers
+/// the matching extension mechanism interprets the payload through its typed
+/// DTO.
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionContent {
     /// Case-sensitive public name.
-    pub name: ExtensionName,
+    pub name: crate::ExtensionName,
     /// Extension-owned JSON subject to the carrier frame bound.
     pub payload: serde_json::Value,
 }
 
 impl ExtensionContent {
     /// Constructs extension-owned payload data through its typed DTO.
-    pub fn from_typed<T>(name: ExtensionName, payload: &T) -> Result<Self, serde_json::Error>
+    pub fn from_typed<T>(name: crate::ExtensionName, payload: &T) -> Result<Self, serde_json::Error>
     where
         T: Serialize,
     {
@@ -42,76 +36,22 @@ impl ExtensionContent {
     }
 }
 
-/// Complete new part with a zero-based contiguous index.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PartAdded {
-    /// Identity of the message being updated.
-    pub message: MessageId,
-    /// Zero-based contiguous fragment or part index.
-    pub index: u32,
-    /// New complete part at the next contiguous index.
-    pub part: ContentPart,
-}
-
-/// UTF-8 text appended at this exact byte offset; valid only for text parts.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PartDelta {
-    /// Identity of the message being updated.
-    pub message: MessageId,
-    /// Zero-based index of the text part to extend.
-    pub index: u32,
-    /// Zero-based byte offset of the next fragment.
-    pub offset: u64,
-    /// Visible UTF-8 text appended without interpreting it as structured content.
-    pub text: String,
-}
-/// Visible content. Media references resolve to host-validated resources.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum ContentPart {
-    /// Text variant.
-    Text(String),
-    /// Image variant.
-    Image(MediaSource),
-    /// Audio variant.
-    Audio(MediaSource),
-    /// Video variant.
-    Video(MediaSource),
-    /// File variant.
-    File(ResourceRef),
-    /// Structured variant.
-    Structured(serde_json::Value),
-    /// Extension variant.
-    Extension(ExtensionContent),
-}
-/// Ordered visible output of one message.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum MessageEvent {
-    /// Opened variant.
-    Opened(MessageId),
-    /// PartAdded variant.
-    PartAdded(PartAdded),
-    /// PartDelta variant.
-    PartDelta(PartDelta),
-    /// Closed variant.
-    Closed(MessageId),
-}
 /// Input is admitted only on explicit finish.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+///
+/// `P` is the domain-defined content fragment.
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum InputChunk {
+pub enum InputChunk<P> {
     /// Part variant.
-    Part(ContentPart),
+    Part(P),
     /// Finish variant.
     Finish,
     /// Abort variant.
     Abort,
 }
+
 /// Upload one fragment or end the transfer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum TransferChunk {
     /// Data variant.
@@ -121,12 +61,7 @@ pub enum TransferChunk {
     /// Abort variant.
     Abort,
 }
-/// Media references are resolved under resource authorization, never by fetching arbitrary URLs.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct MediaSource {
-    /// Reference to the typed media resource. The host validates media class and size on access.
-    pub resource: ResourceRef,
-}
+
 /// Content construction failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PayloadError {
@@ -134,10 +69,11 @@ pub enum PayloadError {
     #[error("content outside allowed length")]
     InvalidLength,
 }
+
 macro_rules! bounded {
     ($name:ident,$item:ty,$source:literal,$limit:literal,$doc:literal) => {
         #[doc=$doc]
-        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+        #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
         #[serde(try_from=$source)]
         #[schemars(!try_from)]
         pub struct $name(#[schemars(length(min=1,max=$limit))] Vec<$item>);
@@ -168,13 +104,7 @@ macro_rules! bounded {
         }
     };
 }
-bounded!(
-    Content,
-    ContentPart,
-    "Vec<ContentPart>",
-    256,
-    "A nonempty ordered collection of at most 256 parts."
-);
+
 bounded!(
     BoundedBytes,
     u8,
@@ -182,3 +112,45 @@ bounded!(
     65536,
     "A nonempty transfer fragment of at most 64 KiB."
 );
+
+impl std::fmt::Debug for ExtensionContent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ExtensionContent")
+            .field("name", &self.name)
+            .field("payload", &"<redacted>")
+            .finish()
+    }
+}
+
+impl<P> std::fmt::Debug for InputChunk<P> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Part(_) => formatter.write_str("InputChunk::Part(<redacted>)"),
+            Self::Finish => formatter.write_str("InputChunk::Finish"),
+            Self::Abort => formatter.write_str("InputChunk::Abort"),
+        }
+    }
+}
+
+impl std::fmt::Debug for TransferChunk {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Data(bytes) => {
+                write!(
+                    formatter,
+                    "TransferChunk::Data({} bytes)",
+                    bytes.as_slice().len()
+                )
+            }
+            Self::Finish => formatter.write_str("TransferChunk::Finish"),
+            Self::Abort => formatter.write_str("TransferChunk::Abort"),
+        }
+    }
+}
+
+impl std::fmt::Debug for BoundedBytes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "BoundedBytes({} bytes)", self.0.len())
+    }
+}

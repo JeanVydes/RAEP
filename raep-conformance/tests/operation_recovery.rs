@@ -2,118 +2,31 @@
 //! Long operation evidence must survive independently of the replay window.
 //! The same assertions exercise the volatile journal and a process-reopened
 //! private file fixture, not a new production backend.
+#[path = "operation_recovery/case.rs"]
+mod case;
 #[path = "operation_recovery/claims.rs"]
 mod claims;
 #[path = "operation_recovery/disclosure.rs"]
 mod disclosure;
+use case::Case;
 mod support;
 use futures_lite::future::block_on;
 use raep_core::{Fingerprint, OperationKey};
 use raep_memory::MemoryJournal;
 use raep_ports::{
-    DurableAdmission, DurableSessionJournal, DurableStorageError, JournalEntry, ObservationCursor,
-    OperationIntent, OperationReservation,
+    DurableAdmission, DurableSessionJournal, DurableStorageError, JournalEntry, OperationIntent,
+    OperationReservation,
 };
-use raep_types::*;
+use raep_reference::*;
 use std::num::NonZeroUsize;
 
-struct Case {
-    reservation: OperationReservation,
-    execution: ExecutionId,
-    contract: OperationContractId,
-    stream: StreamId,
-}
-impl Case {
-    async fn open(journal: &dyn DurableSessionJournal, session: &str, token: u64) -> Self {
-        let address = SessionId::new(session).unwrap();
-        let contract = OperationContractId {
-            name: ExtensionName::new("demo.measure").unwrap(),
-            version: ContractVersion::new("1").unwrap(),
-        };
-        let recovered = journal.recover(session, 1, 4096, 4, token).await.unwrap();
-        let principal = Principal {
-            subject: SubjectId::new("alice").unwrap(),
-            tenant: None,
-        };
-        Self {
-            reservation: OperationReservation {
-                allow_effect: true,
-                session: address.clone(),
-                key: OperationKey::new(
-                    principal,
-                    ResourceRef::Session(address),
-                    InvocationId::new("run").unwrap(),
-                ),
-                fingerprint: Fingerprint::new([42; 32]),
-                now_millis: 100,
-                retention_millis: 10,
-                intent: OperationIntent::Invocation {
-                    contract: contract.clone(),
-                },
-                retry_with_stable_key: false,
-            },
-            execution: ExecutionId::new("started").unwrap(),
-            contract,
-            stream: recovered.stream,
-        }
-    }
-    fn entry(&self, n: u64, event: Event) -> JournalEntry {
-        let position = StreamPosition {
-            stream: self.stream.clone(),
-            sequence: Sequence::new(n).unwrap(),
-        };
-        let metadata = EventPosition {
-            session: self.reservation.session.clone(),
-            position,
-            request: None,
-        };
-        JournalEntry {
-            envelope: Envelope::new(FrameId::generate(), 1, metadata, event),
-            operation: Some(self.reservation.key.clone()),
-            cursor: Some(ObservationCursor::new(format!("checkpoint-{n}")).unwrap()),
-        }
-    }
-    fn phase(&self, n: u64, phase: ExecutionLifecycle) -> JournalEntry {
-        self.entry(
-            n,
-            Event::Execution(ExecutionObservationPayload {
-                execution_id: self.execution.clone(),
-                observation: ExecutionObservation::Lifecycle(phase),
-            }),
-        )
-    }
-    fn result(&self, n: u64, contract: OperationContractId) -> JournalEntry {
-        self.entry(
-            n,
-            Event::OperationResult(Observed {
-                execution: self.execution.clone(),
-                value: OperationOutput {
-                    contract,
-                    output: serde_json::json!(42),
-                },
-            }),
-        )
-    }
-    fn outcome(&self) -> Response {
-        Response::Invoked(InvocationOutcome::Started(self.execution.clone()))
-    }
-    fn completed(&self, n: u64) -> JournalEntry {
-        self.phase(
-            n,
-            ExecutionLifecycle::Settled {
-                outcome: ExecutionOutcome::Completed { stop_reason: None },
-            },
-        )
-    }
-}
-
-async fn prepare(journal: &dyn DurableSessionJournal) {
+async fn prepare(journal: &dyn DurableSessionJournal<ReferenceDomain>) {
     for name in ["missing", "produced"] {
         let lease = journal.acquire(name, "before", 60_000).await.unwrap();
         let token = lease.fencing_token;
         let case = Case::open(journal, name, token).await;
         let r = &case.reservation;
-        let blocked = OperationReservation {
+        let blocked = OperationReservation::<ReferenceDomain> {
             allow_effect: false,
             ..r.clone()
         };
@@ -129,7 +42,7 @@ async fn prepare(journal: &dyn DurableSessionJournal) {
             journal.reserve_operation(&blocked, token).await.unwrap(),
             DurableAdmission::InFlight
         );
-        let mismatch = OperationReservation {
+        let mismatch = OperationReservation::<ReferenceDomain> {
             fingerprint: Fingerprint::new([88; 32]),
             ..blocked
         };
@@ -190,7 +103,7 @@ async fn prepare(journal: &dyn DurableSessionJournal) {
     }
 }
 
-async fn verify(journal: &dyn DurableSessionJournal) {
+async fn verify(journal: &dyn DurableSessionJournal<ReferenceDomain>) {
     for name in ["missing", "produced"] {
         let lease = journal.acquire(name, "after", 60_000).await.unwrap();
         let token = lease.fencing_token;
@@ -264,7 +177,7 @@ async fn verify(journal: &dyn DurableSessionJournal) {
 
 #[test]
 fn output_evidence_outlives_volatile_replay_retention() {
-    let journal = MemoryJournal::with_capacity(NonZeroUsize::MIN);
+    let journal = MemoryJournal::<ReferenceDomain>::with_capacity(NonZeroUsize::MIN);
     block_on(prepare(&journal));
     block_on(verify(&journal));
 }
@@ -292,6 +205,32 @@ fn output_evidence_survives_process_restart() {
     assert!(journal.lease_deadline_ms("produced").unwrap().is_none());
     assert_eq!(journal.inspect("produced").unwrap().0, 3);
     block_on(verify(&journal));
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(directory).unwrap();
+}
+
+#[test]
+fn persisted_snapshot_from_another_domain_is_rejected_without_deleting_data() {
+    let directory = std::env::temp_dir().join(format!("raep-domain-{}", FrameId::generate()));
+    std::fs::create_dir(&directory).unwrap();
+    let path = directory.join("snapshot.json");
+    let matching = serde_json::json!({
+        "domain": {"name": "raep.reference.agent", "version": "1"},
+        "sessions": {},
+        "leases": {},
+        "next_fence": 0
+    });
+    std::fs::write(&path, serde_json::to_vec(&matching).unwrap()).unwrap();
+    support::DurableFixture::open(&path).unwrap();
+    let foreign = serde_json::json!({
+        "domain": {"name": "raep.test.service", "version": "1"},
+        "sessions": {},
+        "leases": {},
+        "next_fence": 0
+    });
+    std::fs::write(&path, serde_json::to_vec(&foreign).unwrap()).unwrap();
+    assert!(support::DurableFixture::open(&path).is_err());
+    assert!(path.exists());
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(directory).unwrap();
 }

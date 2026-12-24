@@ -12,20 +12,27 @@ bindings.
 Call this helper inside a Tokio runtime with a trusted origin and a bearer
 value obtained from your credential store. It returns the server's advertised
 frame limit in bytes, not the smaller local limit the carrier may enforce.
-Use `endpoint.http_sse().await?` in place of `websocket()` for HTTP/SSE.
+Use `endpoint.http_sse().await?` in place of `websocket::<ReferenceDomain>()` for HTTP/SSE.
 
 ```rust
 use raep_client::Client;
 use raep_net::Endpoint;
-use raep_types::{ClientId, Negotiate};
+use raep_reference::ReferenceDomain;
+use raep_types::{ClientId, Domain, Negotiate};
 
 async fn frame_limit(origin: &str, bearer: &str) -> Result<u64, Box<dyn std::error::Error>> {
     let endpoint = Endpoint::new(origin, bearer)?;
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![], // Core only
     };
-    let mut client = Client::connect(endpoint.websocket().await?, offer, 32).await?;
+    let mut client = Client::<ReferenceDomain, _>::connect(
+        endpoint.websocket::<ReferenceDomain>().await?,
+        offer,
+        32,
+    )
+    .await?;
     let limit = client.handshake().hello.limits.max_frame_bytes;
     client.shutdown().await?;
     Ok(limit)

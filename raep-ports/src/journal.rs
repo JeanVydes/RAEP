@@ -9,40 +9,17 @@
 
 use crate::BoxFuture;
 use raep_core::{Fingerprint, OperationKey};
-use raep_types::{Response, SessionId};
+use raep_types::{Domain, Response, SessionId};
 use thiserror::Error;
 
+mod admission;
+pub use admission::DurableAdmission;
 mod entry;
 pub use entry::JournalEntry;
 mod interactions;
 mod pending;
 pub use interactions::{InteractionDenial, InteractionLedger};
 pub use pending::*;
-
-/// Durable operation admission classification.
-#[derive(Clone, Debug, PartialEq)]
-pub enum DurableAdmission {
-    /// Execution capacity was unavailable. No record was created or reclaimed.
-    EffectLimit,
-    /// The challenge is not eligible. No new reservation was made.
-    InteractionDenied(InteractionDenial),
-    /// No prior record exists and this call reserved execution.
-    Fresh,
-    /// Atomically reclaimed an exact indeterminate reservation under the fence.
-    /// For a submission this permits only lookup of the original host receipt.
-    Reclaimed,
-    /// The exact operation is executing under another request.
-    InFlight,
-    /// A terminal outcome is available for replay.
-    Replayed {
-        /// Original operation outcome.
-        outcome: Box<Response>,
-    },
-    /// The operation may have taken effect and requires reconciliation.
-    Indeterminate,
-    /// An operation identity was reused with different semantics.
-    Conflict,
-}
 
 /// Fenced ownership of one session's durable writes.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -109,6 +86,14 @@ pub enum CloseSettlement {
 
 /// The durable storage contract used by RAEP protocol servers.
 ///
+/// Implementations MUST store the exact `DomainIdentity` (available as
+/// `D::identity()`) with persisted state and MUST verify it before returning
+/// entries, pending executions or pending submissions. Opening state from a
+/// different domain or vocabulary version MUST fail with
+/// `DurableStorageError::Integrity` without modifying, deleting or silently
+/// reinterpreting the stored data. Live compatibility declared by a domain
+/// does not authorize interpreting previously persisted values.
+///
 /// Every method takes `&self`. Implementations own their synchronization and
 /// may execute independent session operations concurrently. The contract
 /// serializes and fences writes per resource; it does not impose a
@@ -138,7 +123,7 @@ pub enum CloseSettlement {
 ///   identity and fingerprint.
 /// - Every mutation validates the supplied fencing token in the same atomic
 ///   operation as its state change.
-pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
+pub trait DurableSessionJournal<D: Domain>: Send + Sync + std::fmt::Debug {
     /// Acquires or renews ownership of one session.
     ///
     /// Renewals for the same live owner preserve its token. A new owner
@@ -167,7 +152,7 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
         max_bytes: usize,
         max_operations: usize,
         fencing_token: u64,
-    ) -> BoxFuture<'a, Result<JournalRecovery, DurableStorageError>>;
+    ) -> BoxFuture<'a, Result<JournalRecovery<D>, DurableStorageError>>;
 
     /// Reads one consistent bounded snapshot of outstanding work after initial
     /// journal recovery. Implementations reject the snapshot if either list
@@ -177,13 +162,13 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
         session: &'a str,
         max_operations: usize,
         fencing_token: u64,
-    ) -> BoxFuture<'a, Result<PendingWork, DurableStorageError>>;
+    ) -> BoxFuture<'a, Result<PendingWork<D>, DurableStorageError>>;
 
     /// Appends one contiguous event durably and updates execution recovery
     /// indexes in the same atomic mutation.
     fn append<'a>(
         &'a self,
-        entry: JournalEntry,
+        entry: JournalEntry<D>,
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>>;
 
@@ -192,10 +177,10 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
     /// work and the observation cursor are updated in the same transaction.
     fn append_and_settle_operation<'a>(
         &'a self,
-        entry: JournalEntry,
-        key: &'a OperationKey,
+        entry: JournalEntry<D>,
+        key: &'a OperationKey<D::Resource>,
         fingerprint: &'a Fingerprint,
-        outcome: &'a Response,
+        outcome: &'a Response<D>,
         recorded_at_millis: i64,
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>>;
@@ -210,9 +195,9 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
     /// intent also stores its bounded input before any runtime side effect.
     fn reserve_operation<'a>(
         &'a self,
-        reservation: &'a OperationReservation,
+        reservation: &'a OperationReservation<D>,
         fencing_token: u64,
-    ) -> BoxFuture<'a, Result<DurableAdmission, DurableStorageError>>;
+    ) -> BoxFuture<'a, Result<DurableAdmission<D>, DurableStorageError>>;
 
     /// Persists a successful or rejected operation outcome. An Accepted
     /// response moves the prepared input to pending execution in this same
@@ -223,9 +208,9 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
     fn settle_operation<'a>(
         &'a self,
         session: &'a SessionId,
-        key: &'a OperationKey,
+        key: &'a OperationKey<D::Resource>,
         fingerprint: &'a Fingerprint,
-        outcome: &'a Response,
+        outcome: &'a Response<D>,
         recorded_at_millis: i64,
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>>;
@@ -237,7 +222,7 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
     fn settle_closed<'a>(
         &'a self,
         session: &'a SessionId,
-        key: &'a OperationKey,
+        key: &'a OperationKey<D::Resource>,
         fingerprint: &'a Fingerprint,
         now_millis: i64,
         fencing_token: u64,
@@ -247,7 +232,7 @@ pub trait DurableSessionJournal: Send + Sync + std::fmt::Debug {
     fn mark_operation_indeterminate<'a>(
         &'a self,
         session: &'a SessionId,
-        key: &'a OperationKey,
+        key: &'a OperationKey<D::Resource>,
         fingerprint: &'a Fingerprint,
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>>;

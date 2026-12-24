@@ -1,26 +1,30 @@
-//! Deployment bounds and validation of untrusted semantic view trees.
-use super::{Component, View};
+//! Deployment bounds and mandatory validation of untrusted semantic views.
+use super::View;
+use crate::{Domain, PresentationVocabulary};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::io::{self, Write};
 
-/// Bounds applied to every presentation tree.
+/// Bounds applied at the protocol presentation boundary.
+///
+/// `max_nodes` is an aggregate budget for the complete view: root and fallback
+/// share one [`PresentationBudget`]. `max_depth` applies to each presentation
+/// tree (root and fallback each start at depth 1), `max_string_chars` applies
+/// to each string and `max_items` to each collection. `max_bytes` bounds the
+/// complete serialized view, including metadata and fallback, and is always
+/// enforced incrementally by RAEP.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PresentationLimits {
-    /// Maximum nesting depth.
+    /// Maximum domain-defined nesting depth.
     pub max_depth: usize,
-    /// Maximum nodes in one view.
+    /// Maximum domain-defined nodes in one view.
     pub max_nodes: usize,
     /// Maximum characters in one string.
     pub max_string_chars: usize,
     /// Maximum entries in one collection.
     pub max_items: usize,
-    /// Maximum samples in one series.
-    pub max_samples: usize,
     /// Maximum bytes of the whole serialized view, metadata and fallback
     /// included.
-    ///
-    /// Item, node and string bounds do not bound the total: many small nodes,
-    /// or a metadata tree of small values, can still be large.
     pub max_bytes: usize,
 }
 
@@ -31,9 +35,44 @@ impl Default for PresentationLimits {
             max_nodes: 4096,
             max_string_chars: 16 * 1024,
             max_items: 1024,
-            max_samples: 4096,
             max_bytes: 256 * 1024,
         }
+    }
+}
+
+/// Shared node budget for one complete view, covering root and fallback.
+///
+/// `PresentationLimits::max_nodes` is a per-view aggregate. Domains charge one
+/// unit per vocabulary node through this budget; root and fallback receive the
+/// same mutable budget.
+pub struct PresentationBudget {
+    remaining: usize,
+}
+
+impl PresentationBudget {
+    /// Creates a budget with `limits.max_nodes` available nodes.
+    pub fn new(limits: &PresentationLimits) -> Self {
+        Self {
+            remaining: limits.max_nodes,
+        }
+    }
+
+    /// Nodes still available in this view.
+    pub fn remaining(&self) -> usize {
+        self.remaining
+    }
+
+    /// Charges nodes for the complete view.
+    ///
+    /// # Errors
+    /// Returns [`PresentationError::TooManyNodes`] when the aggregate budget
+    /// would be exceeded.
+    pub fn charge(&mut self, nodes: usize) -> Result<(), PresentationError> {
+        self.remaining = self
+            .remaining
+            .checked_sub(nodes)
+            .ok_or(PresentationError::TooManyNodes)?;
+        Ok(())
     }
 }
 
@@ -42,20 +81,18 @@ impl Default for PresentationLimits {
 pub enum PresentationError {
     /// Nesting exceeded the depth limit.
     TooDeep,
-    /// The tree exceeded the node limit.
+    /// The view exceeded the node limit.
     TooManyNodes,
     /// A string exceeded the character limit.
     StringTooLong,
     /// A collection exceeded the item limit.
     TooManyItems,
-    /// A series exceeded the sample limit.
-    TooManySamples,
     /// The serialized view exceeded the byte limit.
     TooLarge {
         /// Serialized size.
         bytes: usize,
     },
-    /// The view is not decodable under the given limits.
+    /// The view is not decodable or its domain vocabulary is invalid.
     Invalid {
         /// What was rejected.
         reason: String,
@@ -65,11 +102,10 @@ pub enum PresentationError {
 impl std::fmt::Display for PresentationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::TooDeep => formatter.write_str("component nesting exceeds the depth limit"),
+            Self::TooDeep => formatter.write_str("presentation nesting exceeds the depth limit"),
             Self::TooManyNodes => formatter.write_str("view exceeds the node limit"),
             Self::StringTooLong => formatter.write_str("a string exceeds the character limit"),
             Self::TooManyItems => formatter.write_str("a collection exceeds the item limit"),
-            Self::TooManySamples => formatter.write_str("a series exceeds the sample limit"),
             Self::TooLarge { bytes } => {
                 write!(formatter, "view is {bytes} bytes, over the byte limit")
             }
@@ -80,12 +116,13 @@ impl std::fmt::Display for PresentationError {
 
 impl std::error::Error for PresentationError {}
 
-impl View {
-    /// Validates the view against presentation limits.
+impl<D: Domain> View<D> {
+    /// Validates the view against the protocol shell and the domain vocabulary.
     ///
-    /// Covers the identity strings, the title and accessible label, the root
-    /// component, the fallback, every metadata key and value (as JSON text
-    /// bounded by `max_string_chars`) and the total serialized size.
+    /// RAEP bounds the view identity, title and accessible label, metadata,
+    /// total serialized size and aggregate node budget, and always calls the
+    /// domain's mandatory [`PresentationVocabulary::validate`](crate::PresentationVocabulary::validate)
+    /// for both root and fallback with the same [`PresentationBudget`].
     ///
     /// # Errors
     ///
@@ -98,17 +135,15 @@ impl View {
         {
             validate_str(text, limits)?;
         }
-        let mut budget = limits.max_nodes;
-        validate_component(&self.root, limits, 1, &mut budget)?;
+        let mut budget = PresentationBudget::new(limits);
+        self.root.validate(limits, &mut budget)?;
         if let Some(fallback) = &self.fallback {
-            validate_component(fallback, limits, 1, &mut budget)?;
+            fallback.validate(limits, &mut budget)?;
         }
         validate_metadata(&self.metadata, limits)?;
-        let bytes = serde_json::to_vec(self).map_err(|error| PresentationError::Invalid {
-            reason: error.to_string(),
-        })?;
-        if bytes.len() > limits.max_bytes {
-            return Err(PresentationError::TooLarge { bytes: bytes.len() });
+        let mut writer = LimitWriter::new(Some(limits.max_bytes), None);
+        if let Err(error) = serde_json::to_writer(&mut writer, self) {
+            return Err(writer.error(error));
         }
         Ok(())
     }
@@ -126,123 +161,77 @@ fn validate_metadata(
     check_len(metadata.len(), limits)?;
     for (key, value) in metadata {
         validate_str(key, limits)?;
-        let text = serde_json::to_string(value).map_err(|error| PresentationError::Invalid {
-            reason: error.to_string(),
-        })?;
-        validate_str(&text, limits)?;
+        let mut writer = LimitWriter::new(Some(limits.max_bytes), Some(limits.max_string_chars));
+        if let Err(error) = serde_json::to_writer(&mut writer, value) {
+            return Err(writer.error(error));
+        }
     }
     Ok(())
+}
+
+/// Counting writer that aborts as soon as a byte or character bound is crossed,
+/// without buffering the complete serialized document.
+struct LimitWriter {
+    bytes: usize,
+    chars: usize,
+    max_bytes: Option<usize>,
+    max_chars: Option<usize>,
+    failure: Option<PresentationError>,
+}
+
+impl LimitWriter {
+    fn new(max_bytes: Option<usize>, max_chars: Option<usize>) -> Self {
+        Self {
+            bytes: 0,
+            chars: 0,
+            max_bytes,
+            max_chars,
+            failure: None,
+        }
+    }
+
+    fn error(&mut self, fallback: serde_json::Error) -> PresentationError {
+        self.failure
+            .take()
+            .unwrap_or_else(|| PresentationError::Invalid {
+                reason: fallback.to_string(),
+            })
+    }
+}
+
+impl Write for LimitWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let next_bytes = self.bytes.checked_add(buffer.len()).ok_or_else(|| {
+            self.failure = Some(PresentationError::TooLarge { bytes: usize::MAX });
+            io::Error::other("presentation byte limit")
+        })?;
+        let added_chars = buffer.iter().filter(|byte| (**byte & 0xc0) != 0x80).count();
+        let next_chars = self.chars.checked_add(added_chars);
+        if self.max_bytes.is_some_and(|max| next_bytes > max) {
+            self.failure = Some(PresentationError::TooLarge { bytes: next_bytes });
+            return Err(io::Error::other("presentation byte limit"));
+        }
+        let Some(next_chars) = next_chars else {
+            self.failure = Some(PresentationError::StringTooLong);
+            return Err(io::Error::other("presentation character limit"));
+        };
+        if self.max_chars.is_some_and(|max| next_chars > max) {
+            self.failure = Some(PresentationError::StringTooLong);
+            return Err(io::Error::other("presentation character limit"));
+        }
+        self.bytes = next_bytes;
+        self.chars = next_chars;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn validate_str(value: &str, limits: &PresentationLimits) -> Result<(), PresentationError> {
     if value.chars().count() > limits.max_string_chars {
         return Err(PresentationError::StringTooLong);
-    }
-    Ok(())
-}
-
-fn take_node(budget: &mut usize) -> Result<(), PresentationError> {
-    *budget = budget
-        .checked_sub(1)
-        .ok_or(PresentationError::TooManyNodes)?;
-    Ok(())
-}
-
-fn validate_component(
-    component: &Component,
-    limits: &PresentationLimits,
-    depth: usize,
-    budget: &mut usize,
-) -> Result<(), PresentationError> {
-    if depth > limits.max_depth {
-        return Err(PresentationError::TooDeep);
-    }
-    take_node(budget)?;
-    let child_depth = depth.checked_add(1).ok_or(PresentationError::TooDeep)?;
-    match component {
-        Component::Text { text } | Component::Markdown { text } => validate_str(text, limits)?,
-        Component::Properties { entries } => {
-            check_len(entries.len(), limits)?;
-            for (key, value) in entries {
-                validate_str(key, limits)?;
-                validate_component(value, limits, child_depth, budget)?;
-            }
-        }
-        Component::List { items, .. }
-        | Component::Group {
-            children: items, ..
-        } => {
-            check_len(items.len(), limits)?;
-            for item in items {
-                validate_component(item, limits, child_depth, budget)?;
-            }
-        }
-        Component::Table { columns, rows } => {
-            check_len(columns.len(), limits)?;
-            check_len(rows.len(), limits)?;
-            for column in columns {
-                validate_str(column, limits)?;
-            }
-            for row in rows {
-                check_len(row.len(), limits)?;
-                for cell in row {
-                    validate_component(cell, limits, child_depth, budget)?;
-                }
-            }
-        }
-        Component::Progress { label, .. } => {
-            if let Some(label) = label {
-                validate_str(label, limits)?;
-            }
-        }
-        Component::Status { text, .. } => validate_str(text, limits)?,
-        Component::Metric { name, unit, .. } => {
-            validate_str(name, limits)?;
-            if let Some(unit) = unit {
-                validate_str(unit, limits)?;
-            }
-        }
-        Component::Series { label, samples } => {
-            validate_str(label, limits)?;
-            if samples.len() > limits.max_samples {
-                return Err(PresentationError::TooManySamples);
-            }
-        }
-        Component::Action {
-            operation, label, ..
-        } => {
-            validate_str(operation.name.as_str(), limits)?;
-            validate_str(operation.version.as_str(), limits)?;
-            validate_str(label, limits)?;
-        }
-        Component::Form {
-            operation,
-            submit_label,
-            fields,
-        } => {
-            validate_str(operation.name.as_str(), limits)?;
-            validate_str(operation.version.as_str(), limits)?;
-            validate_str(submit_label, limits)?;
-            check_len(fields.len(), limits)?;
-            for field in fields {
-                validate_str(&field.name, limits)?;
-                validate_str(&field.label, limits)?;
-            }
-        }
-        Component::Artifact {
-            artifact_id,
-            mime_type,
-            name,
-            alt,
-        } => {
-            validate_str(artifact_id.as_str(), limits)?;
-            for value in [mime_type, name, alt].into_iter().flatten() {
-                validate_str(value, limits)?;
-            }
-        }
-        // Nothing to bound beyond the node it already consumed: the payload of
-        // an unknown component was dropped at decode time.
-        Component::Unknown => {}
     }
     Ok(())
 }

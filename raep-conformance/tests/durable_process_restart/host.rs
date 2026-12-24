@@ -7,8 +7,8 @@ use raep_ports::{
     InvocationContext, ObservationCursor, ResourceAccess, RuntimeError, RuntimeFuture,
     SessionAccess,
 };
+use raep_reference::*;
 use raep_server::{operations::OperationRegistry, runtime::RuntimeBinding};
-use raep_types::*;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -18,7 +18,7 @@ use tokio::sync::Notify;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 struct Effect {
-    key: OperationKey,
+    key: OperationKey<ReferenceResource>,
     fingerprint: Fingerprint,
     input: Message,
     execution: ExecutionId,
@@ -60,7 +60,7 @@ impl Host {
         })
     }
 
-    pub(super) fn binding(self: &Arc<Self>) -> RuntimeBinding {
+    pub(super) fn binding(self: &Arc<Self>) -> RuntimeBinding<ReferenceDomain> {
         let binding = RuntimeBinding::new(
             self.clone(),
             self.clone(),
@@ -68,7 +68,7 @@ impl Host {
             self.clone(),
             self.clone(),
             self.clone(),
-            OperationRegistry::new(1, 4096, 4096),
+            OperationRegistry::<ReferenceDomain>::new(1, 4096, 4096),
         );
         if self.stage.is_tool() {
             binding.with_client_tools(self.clone())
@@ -106,10 +106,10 @@ impl Host {
     }
 }
 
-impl ExecutionControl for Host {
+impl ExecutionControl<ReferenceDomain> for Host {
     fn submit<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         target: &'a SessionId,
         message: Message,
     ) -> RuntimeFuture<'a, ExecutionId> {
@@ -141,7 +141,7 @@ impl ExecutionControl for Host {
 
     fn reconcile_submission<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         target: &'a SessionId,
     ) -> RuntimeFuture<'a, ExecutionId> {
         Box::pin(async move {
@@ -159,7 +159,7 @@ impl ExecutionControl for Host {
 
     fn cancel<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         id: &'a ExecutionId,
     ) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
@@ -171,7 +171,7 @@ impl ExecutionControl for Host {
     }
 }
 
-impl ExecutionObservationPort for Host {
+impl ExecutionObservationPort<ReferenceDomain> for Host {
     fn next<'a>(
         &'a self,
         id: &'a ExecutionId,
@@ -214,32 +214,36 @@ impl ExecutionObservationPort for Host {
     }
 }
 
-impl SessionAccess for Host {
+impl SessionAccess<ReferenceDomain> for Host {
     fn exists<'a>(&'a self, _: &'a Principal, id: &'a SessionId) -> RuntimeFuture<'a, bool> {
         Box::pin(super::close::host_exists(self, id))
     }
     fn create<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a AgentId,
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async { Err(RuntimeError::Unsupported) })
     }
-    fn close<'a>(&'a self, ctx: &'a InvocationContext, id: &'a SessionId) -> RuntimeFuture<'a, ()> {
+    fn close<'a>(
+        &'a self,
+        ctx: &'a InvocationContext<ReferenceResource>,
+        id: &'a SessionId,
+    ) -> RuntimeFuture<'a, ()> {
         Box::pin(super::close::host_close(self, ctx, id))
     }
 }
 
-impl AgentDiscovery for Host {
+impl AgentDiscovery<ReferenceDomain> for Host {
     fn discover<'a>(&'a self, _: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
         Box::pin(async { Ok(vec![]) })
     }
 }
 
-impl InteractionAccess for Host {
+impl InteractionAccess<ReferenceDomain> for Host {
     fn respond<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a SessionId,
         _: &'a InteractionId,
         _: InteractionAnswer,
@@ -248,7 +252,7 @@ impl InteractionAccess for Host {
     }
 }
 
-impl ResourceAccess for Host {
+impl ResourceAccess<ReferenceDomain> for Host {
     fn belongs_to<'a>(
         &'a self,
         principal: &'a Principal,

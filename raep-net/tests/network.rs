@@ -5,8 +5,8 @@ use raep_conformance::reference_runtime::ReferenceRuntime;
 use raep_http::auth::{AllowAll, AuthError};
 use raep_net::{Endpoint, Limits, NetworkCarrier, NetworkError};
 use raep_ports::{Authentication, Authenticator, BoxFuture};
+use raep_reference::*;
 use raep_server::{ProtocolServer, ServerConfig};
-use raep_types::*;
 use std::time::Duration;
 use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 
@@ -53,6 +53,7 @@ async fn serve(app: axum::Router) -> (String, JoinSet<()>) {
 fn offer() -> Negotiate {
     Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![],
     }
 }
@@ -70,7 +71,9 @@ fn attach(target: SessionTarget) -> AttachRequest {
     }
 }
 
-async fn connect(carrier: NetworkCarrier) -> Client<NetworkCarrier> {
+async fn connect(
+    carrier: NetworkCarrier<ReferenceDomain>,
+) -> Client<ReferenceDomain, NetworkCarrier<ReferenceDomain>> {
     let mut client = Client::connect(carrier, offer(), 8).await.unwrap();
     client
         .send(frame(Request::Attach(attach(SessionTarget::Create(
@@ -92,8 +95,8 @@ async fn connect(carrier: NetworkCarrier) -> Client<NetworkCarrier> {
 async fn exercise(ws_first: bool) {
     let (origin, runtime, _tasks) = host().await;
     let ep = Endpoint::new(&origin, "alice").unwrap();
-    let ws = ep.websocket().await.unwrap();
-    let http = ep.http_sse().await.unwrap();
+    let ws = ep.websocket::<ReferenceDomain>().await.unwrap();
+    let http = ep.http_sse::<ReferenceDomain>().await.unwrap();
     let (first, second) = if ws_first { (ws, http) } else { (http, ws) };
     let mut client = connect(first).await;
     let binding = client.attachment().unwrap().clone();
@@ -194,7 +197,7 @@ async fn cancelled_ws_read_resumes_and_shutdown_remains_idempotent() {
     let (origin, _, _tasks) = host().await;
     let mut carrier = Endpoint::new(&origin, "alice")
         .unwrap()
-        .websocket()
+        .websocket::<ReferenceDomain>()
         .await
         .unwrap();
     assert!(carrier.recv().await.unwrap().is_some());
@@ -229,7 +232,10 @@ async fn cancelled_ws_read_resumes_and_shutdown_remains_idempotent() {
 async fn auth_deadline_and_frame_caps_fail_closed_without_disclosing_tokens() {
     let (origin, _, _tasks) = host().await;
     let wrong = Endpoint::new(&origin, "private").unwrap();
-    for result in [wrong.http_sse().await, wrong.websocket().await] {
+    for result in [
+        wrong.http_sse::<ReferenceDomain>().await,
+        wrong.websocket::<ReferenceDomain>().await,
+    ] {
         let Err(error) = result else {
             panic!("bad credentials accepted")
         };
@@ -243,10 +249,10 @@ async fn auth_deadline_and_frame_caps_fail_closed_without_disclosing_tokens() {
         })
         .unwrap();
     assert!(matches!(
-        small.http_sse().await,
+        small.http_sse::<ReferenceDomain>().await,
         Err(NetworkError::Capacity)
     ));
-    let mut socket = small.websocket().await.unwrap();
+    let mut socket = small.websocket::<ReferenceDomain>().await.unwrap();
     assert!(matches!(socket.recv().await, Err(NetworkError::Capacity)));
     let short = Endpoint::new(&origin, "alice")
         .unwrap()
@@ -255,7 +261,7 @@ async fn auth_deadline_and_frame_caps_fail_closed_without_disclosing_tokens() {
             ..Default::default()
         })
         .unwrap();
-    let mut client = connect(short.http_sse().await.unwrap()).await;
+    let mut client = connect(short.http_sse::<ReferenceDomain>().await.unwrap()).await;
     assert!(client.receive().await.is_err());
     client.shutdown().await.unwrap();
 }
@@ -264,7 +270,7 @@ async fn auth_deadline_and_frame_caps_fail_closed_without_disclosing_tokens() {
 async fn redirects_are_not_followed() {
     let app = axum::Router::new()
         .route(
-            "/raep/v2/info",
+            "/raep/v3/info",
             axum::routing::get(|| async { axum::response::Redirect::temporary("/other") }),
         )
         .route(
@@ -274,7 +280,7 @@ async fn redirects_are_not_followed() {
     let (origin, _tasks) = serve(app).await;
     let endpoint = Endpoint::new(&origin, "alice").unwrap();
     assert!(matches!(
-        endpoint.http_sse().await,
+        endpoint.http_sse::<ReferenceDomain>().await,
         Err(NetworkError::Status(307))
     ));
 }

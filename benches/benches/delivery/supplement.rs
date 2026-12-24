@@ -1,6 +1,7 @@
 //! Consumer and carrier codec workloads: no live host, socket or model.
 use super::*;
-use raep_client::{Carrier, Client, ClientError, MessageAssembler, Processed};
+use raep_client::{Carrier, Client, ClientError, Processed};
+use raep_reference::MessageAssembler;
 use std::{collections::VecDeque, num::NonZeroUsize};
 
 pub(super) fn workloads(c: &mut Criterion) {
@@ -12,7 +13,7 @@ pub(super) fn workloads(c: &mut Criterion) {
 // Processed is created only by the public Client; feed the client once,
 // outside timed iterations, with the exact attachment and ordered events.
 struct Input(VecDeque<Frame>);
-impl Carrier for Input {
+impl Carrier<ReferenceDomain> for Input {
     type Error = std::io::Error;
     async fn send(&mut self, _: Frame) -> Result<(), Self::Error> {
         Ok(())
@@ -29,7 +30,7 @@ async fn prepare(
     binding: &Attachment,
     parts: Vec<MessageEvent>,
     execution: &ExecutionId,
-) -> Vec<Processed> {
+) -> Vec<Processed<ReferenceDomain>> {
     let request = Envelope::new(
         FrameId::generate(),
         1,
@@ -45,6 +46,7 @@ async fn prepare(
     let mut input = VecDeque::from([
         control(Control::Hello(Hello {
             server_version: "fixture".into(),
+            domain: measured(ReferenceDomain::identity()),
             capabilities: vec![],
             limits: HelloLimits {
                 max_frame_bytes: 65536,
@@ -53,6 +55,7 @@ async fn prepare(
         })),
         control(Control::Welcome(Welcome {
             connection: ConnectionId::generate(),
+            domain: measured(ReferenceDomain::identity()),
             capabilities: CapabilitySet::new(),
         })),
         Frame::Response(Envelope::new(
@@ -77,6 +80,7 @@ async fn prepare(
             Input(input),
             Negotiate {
                 client: ClientId::generate(),
+                domain: measured(ReferenceDomain::identity()),
                 capabilities: vec![],
             },
             2048,

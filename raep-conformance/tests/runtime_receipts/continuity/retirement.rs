@@ -28,7 +28,7 @@ async fn retrying_a_retired_create_cannot_mint_a_binding_to_a_closed_host_sessio
     let host = ReferenceRuntime::new();
     let mut config = ServerConfig::default();
     config.admission.sessions = std::num::NonZeroUsize::MIN;
-    let server = ProtocolServer::with_runtime(config, host.binding()).unwrap();
+    let server = ProtocolServer::<ReferenceDomain>::with_runtime(config, host.binding()).unwrap();
     let mut peer = Peer::connected(server, CapabilitySet::new());
     let original = create();
     let first = create_then_retire(&mut peer, original.clone()).await;
@@ -57,7 +57,7 @@ async fn scoped_create_keeps_original_waiter_pinned_after_the_worker_settles() {
         subject: SubjectId::new("alice").unwrap(),
         tenant: None,
     };
-    let (server, lanes) = ProtocolServer::with_scoped_creates(
+    let (server, lanes) = ProtocolServer::<ReferenceDomain>::with_scoped_creates(
         ServerConfig::default(),
         host.binding(),
         vec![(principal, agent.clone())],
@@ -68,7 +68,7 @@ async fn scoped_create_keeps_original_waiter_pinned_after_the_worker_settles() {
     let (scope, proof) = lanes[0].issue().unwrap();
     let request = Request::Attach(AttachRequest {
         target: SessionTarget::ScopedCreate {
-            agent: agent.clone(),
+            target: agent.clone(),
             evidence: proof,
         },
         invocation: InvocationId::generate(),
@@ -82,12 +82,12 @@ async fn scoped_create_keeps_original_waiter_pinned_after_the_worker_settles() {
         subject: SubjectId::new("alice").unwrap(),
         tenant: Some(TenantId::new("other").unwrap()),
     };
-    let mut grants = MemoryAuthorizer::default();
+    let mut grants = MemoryAuthorizer::<ReferenceResource>::default();
     grants.grant(
         other.clone(),
-        ScopeCheck {
+        ScopeCheck::<ReferenceResource> {
             scope: Scope::Standard(StandardScope::Control),
-            resource: ResourceRef::Agent(agent),
+            resource: ResourceRef::Domain(ReferenceResource::Agent(agent)),
             operation: None,
         },
     );
@@ -100,6 +100,7 @@ async fn scoped_create_keeps_original_waiter_pinned_after_the_worker_settles() {
             },
             Negotiate {
                 client: ClientId::generate(),
+                domain: ReferenceDomain::identity().unwrap(),
                 capabilities: caps.advertised(),
             },
             now(),
@@ -147,10 +148,10 @@ async fn scoped_create_keeps_original_waiter_pinned_after_the_worker_settles() {
             peer.send(detach.clone()).await,
             StandardErrorCode::Forbidden,
         );
-        let mut session_observer = MemoryAuthorizer::default();
+        let mut session_observer = MemoryAuthorizer::<ReferenceResource>::default();
         session_observer.grant(
             peer.connection.principal().clone(),
-            ScopeCheck {
+            ScopeCheck::<ReferenceResource> {
                 scope: Scope::Standard(StandardScope::Observe),
                 resource: ResourceRef::Session(binding.session.clone()),
                 operation: None,
@@ -179,7 +180,7 @@ async fn scoped_create_keeps_original_waiter_pinned_after_the_worker_settles() {
     assert_eq!(host.creates.load(Ordering::SeqCst), 1);
 
     let new_host = Arc::new(PausedHost::default());
-    let (replacement, new_lanes) = ProtocolServer::with_scoped_creates(
+    let (replacement, new_lanes) = ProtocolServer::<ReferenceDomain>::with_scoped_creates(
         ServerConfig::default(),
         new_host.binding(),
         vec![(

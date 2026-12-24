@@ -15,7 +15,7 @@ use raep_ports::{
     DurableAdmission, DurableSessionJournal, InteractionDenial, OperationIntent,
     OperationReservation,
 };
-use raep_types::{AttachMode, AttachmentId, InteractionId, Response, StandardErrorCode};
+use raep_types::{AttachMode, AttachmentId, Domain, InteractionId, Response, StandardErrorCode};
 
 use crate::{
     admission::{Decision, OperationReceipt},
@@ -38,9 +38,9 @@ pub(crate) enum AdmissionAuthority<'a> {
     RecoveredSubmission,
 }
 
-pub(crate) struct AdmissionPlan<'a> {
-    pub(crate) receipt: OperationReceipt,
-    pub(crate) intent: OperationIntent,
+pub(crate) struct AdmissionPlan<'a, D: Domain> {
+    pub(crate) receipt: OperationReceipt<D>,
+    pub(crate) intent: OperationIntent<D>,
     pub(crate) now_millis: i64,
     pub(crate) retry: bool,
     pub(crate) starts_execution: bool,
@@ -48,25 +48,25 @@ pub(crate) struct AdmissionPlan<'a> {
     pub(crate) authority: AdmissionAuthority<'a>,
 }
 
-pub(crate) enum AdmissionResult {
-    Execute(AdmittedOperation),
-    Replay(Response),
+pub(crate) enum AdmissionResult<D: Domain> {
+    Execute(Box<AdmittedOperation<D>>),
+    Replay(Response<D>),
 }
 
-enum ReservationOwner {
-    Volatile(Option<Reservation>),
+enum ReservationOwner<D: Domain> {
+    Volatile(Option<Reservation<D::Resource>>),
     Durable {
-        journal: Arc<dyn DurableSessionJournal>,
+        journal: Arc<dyn DurableSessionJournal<D>>,
         fencing_token: u64,
     },
 }
 
-pub(crate) struct AdmittedOperation {
-    pub(crate) receipt: OperationReceipt,
+pub(crate) struct AdmittedOperation<D: Domain> {
+    pub(crate) receipt: OperationReceipt<D>,
     pub(crate) submission_path: SubmissionPath,
-    session: Arc<Session>,
-    observer: Option<Box<crate::observations::ObservationReservation>>,
-    owner: ReservationOwner,
+    session: Arc<Session<D>>,
+    observer: Option<Box<crate::observations::ObservationReservation<D>>>,
+    owner: ReservationOwner<D>,
     interaction: Option<InteractionId>,
     submission: Option<Box<raep_types::CapabilitySet>>,
     starts_execution: bool,
@@ -74,12 +74,12 @@ pub(crate) struct AdmittedOperation {
     epoch: u64,
 }
 
-impl ProtocolServer {
+impl<D: Domain> ProtocolServer<D> {
     pub(crate) async fn reserve_effect(
         &self,
-        session: Arc<Session>,
-        plan: AdmissionPlan<'_>,
-    ) -> Result<AdmissionResult, ServerError> {
+        session: Arc<Session<D>>,
+        plan: AdmissionPlan<'_, D>,
+    ) -> Result<AdmissionResult<D>, ServerError> {
         let AdmissionPlan {
             receipt,
             intent,
@@ -182,10 +182,10 @@ impl ProtocolServer {
                     let submission_path =
                         submission::path(&session, &result, &receipt, &reservation.intent)?;
                     begin(&session, starts_execution, close);
-                    Ok(AdmissionResult::Execute(AdmittedOperation {
+                    Ok(AdmissionResult::Execute(Box::new(AdmittedOperation {
                         submission_path,
                         observer,
-                        submission: submission::bind(&session, &receipt, &reservation.intent),
+                        submission: submission::bind(&session, &receipt, &reservation.intent)?,
                         receipt,
                         session: session.clone(),
                         interaction,
@@ -196,7 +196,7 @@ impl ProtocolServer {
                             journal: journal.clone(),
                             fencing_token,
                         },
-                    }))
+                    })))
                 }
                 DurableAdmission::InteractionDenied(denial) => Err(denied(denial)),
                 DurableAdmission::EffectLimit => Err(effect_limit()),
@@ -253,9 +253,9 @@ impl ProtocolServer {
                     }
                 }
                 begin(&session, starts_execution, close);
-                Ok(AdmissionResult::Execute(AdmittedOperation {
+                Ok(AdmissionResult::Execute(Box::new(AdmittedOperation {
                     observer,
-                    submission: submission::bind(&session, &receipt, &intent),
+                    submission: submission::bind(&session, &receipt, &intent)?,
                     receipt,
                     session: session.clone(),
                     submission_path: SubmissionPath::Dispatch,
@@ -264,7 +264,7 @@ impl ProtocolServer {
                     starts_execution,
                     close,
                     epoch,
-                }))
+                })))
             }
             Decision::Replay { outcome, .. } => Ok(AdmissionResult::Replay(*outcome)),
             Decision::Duplicate => Err(ServerError::OperationInFlight),
@@ -273,7 +273,7 @@ impl ProtocolServer {
     }
 }
 
-fn begin(session: &Session, starts_execution: bool, close: bool) {
+fn begin<D: Domain>(session: &Session<D>, starts_execution: bool, close: bool) {
     let mut state = session.state();
     if starts_execution {
         state.starting = state.starting.saturating_add(1);

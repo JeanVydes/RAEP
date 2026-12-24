@@ -1,7 +1,11 @@
-use super::*;
-use crate::Correlated;
-use raep_types::*;
+#![cfg(test)]
+//! Reference-domain message assembly remains a consumer projection over the
+//! generic RAEP client, not a protocol-owned message vocabulary.
+use raep_client::{Correlated, Delivery, Processed};
+use raep_reference::*;
+use raep_reference::{AssemblyError, MessageAssembler};
 use serde_json::json;
+use std::num::NonZeroUsize;
 
 fn attachment() -> Attachment {
     Attachment {
@@ -13,7 +17,7 @@ fn attachment() -> Attachment {
     }
 }
 
-fn frame(binding: &Attachment, sequence: u64, event: Event) -> Processed {
+fn frame(binding: &Attachment, sequence: u64, event: Event) -> Processed<ReferenceDomain> {
     Processed {
         frame: Frame::Event(Envelope::new(
             FrameId::generate(),
@@ -39,7 +43,7 @@ fn output(
     sequence: u64,
     execution: &ExecutionId,
     value: MessageEvent,
-) -> Processed {
+) -> Processed<ReferenceDomain> {
     frame(
         binding,
         sequence,
@@ -105,7 +109,7 @@ fn utf8_offsets_closed_ids_and_redelivery_preserve_each_part() {
     for next in [open, close, delta(0, 3)] {
         assert_eq!(a.apply(&event(6, next)), Err(AssemblyError::Lifecycle));
     }
-    assert_eq!(a.remaining, 512);
+    assert_eq!(a.remaining_bytes(), 512);
 }
 
 #[test]
@@ -194,6 +198,6 @@ fn byte_and_identity_limits_survive_failed_updates_and_release_on_cancellation()
         }),
     });
     assert_eq!(a.apply(&frame(&b, 3, settle)), Ok(None));
-    assert_eq!(a.remaining, bytes);
+    assert_eq!(a.remaining_bytes(), bytes);
     assert_eq!(a.apply(&next(4)), Ok(None));
 }

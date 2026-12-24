@@ -2,6 +2,7 @@
 //! before the protocol can persist or return a positive receipt.
 use super::*;
 use raep_ports::{ClientTools, InvocationContext, ObservationCursor, RuntimeError, RuntimeFuture};
+use raep_reference::*;
 
 impl Stage {
     pub(super) fn is_tool(self) -> bool {
@@ -50,19 +51,23 @@ fn resolved() -> Event {
     })
 }
 fn settled() -> Event {
+    let settlement = result();
     Event::Tool(Observed {
         execution: execution(),
-        value: ToolObservation::Settled(result()),
+        value: ToolObservation::Settled {
+            id: settlement.id,
+            result: settlement.result,
+        },
     })
 }
 
-impl ClientTools for Host {
+impl ClientTools<ReferenceDomain> for Host {
     fn settle<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         target: &'a SessionId,
         id: &'a InteractionId,
-        answer: ToolSettlement,
+        answer: InteractionAnswer,
     ) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
             self.record("received-reply");
@@ -71,7 +76,7 @@ impl ClientTools for Host {
             assert_eq!(ctx.negotiated(), &host::initial_offer(self.stage));
             assert_eq!(target, &session());
             assert_eq!(id, &interaction());
-            assert_eq!(answer, result());
+            assert_eq!(answer, InteractionAnswer::ClientTool(result()));
             let file = fs::File::create_new(self.root.join("tool-result")).unwrap();
             serde_json::to_writer(&file, &answer).unwrap();
             file.sync_all().unwrap();
@@ -103,9 +108,9 @@ pub(super) async fn next(
         "challenge" => {
             host.finish.notified().await;
             assert_eq!(host.stage, Stage::ToolFinish);
-            let saved: ToolSettlement =
+            let saved: InteractionAnswer =
                 serde_json::from_slice(&fs::read(host.root.join("tool-result")).unwrap()).unwrap();
-            assert_eq!(saved, result());
+            assert_eq!(saved, InteractionAnswer::ClientTool(result()));
             ("resolved", resolved())
         }
         "resolved" => ("settled", settled()),

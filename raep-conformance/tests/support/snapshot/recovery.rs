@@ -1,7 +1,7 @@
 //! Recovery reads only a bounded replay suffix without reconstructing grants.
 use super::*;
 impl Session {
-    pub fn pending(&self, max: usize) -> Result<PendingWork, DurableStorageError> {
+    pub fn pending(&self, max: usize) -> Result<PendingWork<ReferenceDomain>, DurableStorageError> {
         if self.executions.len() > max {
             return Err(DurableStorageError::RecoveryLimit { max });
         }
@@ -11,7 +11,8 @@ impl Session {
                 if submissions.len() >= max {
                     return Err(DurableStorageError::RecoveryLimit { max });
                 }
-                submissions.push(PendingSubmission {
+                submissions.push(PendingSubmission::<ReferenceDomain> {
+                    domain: ReferenceDomain::identity().unwrap(),
                     key: op.key.clone(),
                     fingerprint: op.fingerprint.clone(),
                     input: input.clone(),
@@ -19,7 +20,7 @@ impl Session {
                 });
             }
         }
-        Ok(PendingWork {
+        Ok(PendingWork::<ReferenceDomain> {
             executions: self.executions.values().cloned().collect(),
             submissions,
         })
@@ -29,7 +30,7 @@ impl Session {
         max_entries: usize,
         max_bytes: usize,
         max_operations: usize,
-    ) -> Result<JournalRecovery, DurableStorageError> {
+    ) -> Result<JournalRecovery<ReferenceDomain>, DurableStorageError> {
         if [max_entries, max_bytes, max_operations].contains(&0) {
             return Err(DurableStorageError::RecoveryLimit { max: 0 });
         }

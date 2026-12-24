@@ -1,18 +1,26 @@
 use super::{DurableStorageError, JournalEntry};
 use crate::ObservationCursor;
 use raep_core::{Fingerprint, OperationKey};
-use raep_types::{Event, ExecutionId, Message, OperationContractId, SessionId, StreamId};
+use raep_types::{
+    Domain, DomainIdentity, Event, ExecutionId, OperationContractId, SessionId, StreamId,
+};
+
+mod reservation;
+pub use reservation::*;
 
 /// One accepted execution without a terminal observation.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(bound(serialize = "", deserialize = ""))]
 #[serde(deny_unknown_fields)]
-pub struct PendingExecution {
+pub struct PendingExecution<D: Domain> {
+    /// Exact domain vocabulary that created this pending work.
+    pub domain: DomainIdentity,
     /// Exact contract for a started operation; absent for a regular submission.
     pub contract: Option<OperationContractId>,
     /// Runtime-issued execution identity.
     pub execution_id: ExecutionId,
     /// Submission authority and stable invocation.
-    pub key: OperationKey,
+    pub key: OperationKey<D::Resource>,
     /// Exact host position to resume after; absent before the first observation.
     pub cursor: Option<ObservationCursor>,
     /// Most recent authoritative lifecycle, even if its event has been evicted.
@@ -22,7 +30,22 @@ pub struct PendingExecution {
     /// later observations advance the cursor or evict the result from replay.
     pub output_cursor: Option<ObservationCursor>,
 }
-impl PendingExecution {
+impl<D: Domain> PendingExecution<D> {
+    /// Verifies the persisted domain identity before recovery or advance.
+    ///
+    /// # Errors
+    /// Returns an integrity error when this pending work belongs to another domain.
+    pub fn validate_domain(&self) -> Result<(), DurableStorageError> {
+        let local = D::identity()
+            .map_err(|_| DurableStorageError::Integrity("invalid local domain identity".into()))?;
+        if self.domain != local {
+            return Err(DurableStorageError::Integrity(
+                "pending execution belongs to another domain".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Advances the host checkpoint and eventual-result evidence together.
     /// Validate the output payload against the registered schema before
     /// calling this method. The journal stores the resulting projection in the
@@ -34,10 +57,11 @@ impl PendingExecution {
     /// cursor, mismatched or repeated result, or success lacking a result.
     pub fn advance(
         &mut self,
-        event: &Event,
+        event: &Event<D>,
         cursor: &ObservationCursor,
     ) -> Result<(), DurableStorageError> {
         use raep_types::{ExecutionObservation, ExecutionOutcome};
+        self.validate_domain()?;
         let invalid = |reason: &str| DurableStorageError::Integrity(reason.to_owned());
         if self
             .last_lifecycle
@@ -88,98 +112,126 @@ impl PendingExecution {
 }
 
 /// A prepared input whose runtime result needs reconciliation.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(bound(serialize = "", deserialize = ""))]
 #[serde(deny_unknown_fields)]
-pub struct PendingSubmission {
+pub struct PendingSubmission<D: Domain> {
+    /// Exact domain vocabulary that created this pending submission.
+    pub domain: DomainIdentity,
     /// Stable identity of the admitted operation.
-    pub key: OperationKey,
+    pub key: OperationKey<D::Resource>,
     /// Canonical fingerprint bound to the identity.
     pub fingerprint: Fingerprint,
     /// Original negotiated mechanisms, not the recovering peer's offer.
     /// This snapshot is never proof of permission.
     pub negotiated: raep_types::CapabilitySet,
     /// Exact input stored before the runtime call.
-    pub input: Message,
+    pub input: D::Message,
+}
+
+impl<D: Domain> PendingSubmission<D> {
+    /// Verifies the persisted domain identity before recovery.
+    ///
+    /// # Errors
+    /// Returns an integrity error when this submission belongs to another domain.
+    pub fn validate_domain(&self) -> Result<(), DurableStorageError> {
+        let local = D::identity()
+            .map_err(|_| DurableStorageError::Integrity("invalid local domain identity".into()))?;
+        if self.domain != local {
+            return Err(DurableStorageError::Integrity(
+                "pending submission belongs to another domain".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// One consistent view of outstanding session work.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PendingWork {
+#[derive(PartialEq)]
+pub struct PendingWork<D: Domain> {
     /// Accepted executions awaiting terminal observations.
-    pub executions: Vec<PendingExecution>,
+    pub executions: Vec<PendingExecution<D>>,
     /// Prepared submissions awaiting stable-key runtime reconciliation.
-    pub submissions: Vec<PendingSubmission>,
+    pub submissions: Vec<PendingSubmission<D>>,
 }
 
-/// Runtime-independent intent atomically admitted before execution.
-#[derive(Clone, Debug, PartialEq)]
-pub struct OperationReservation {
-    /// Available execution capacity, never permission. A false value forbids
-    /// new reservations and stable-key retries, but must not hide an existing
-    /// receipt, in-flight operation, conflict or non-retryable uncertainty.
-    pub allow_effect: bool,
-    /// Authorized owning session; not part of the semantic invocation key.
-    pub session: SessionId,
-    /// Stable operation identity.
-    pub key: OperationKey,
-    /// Canonical request fingerprint.
-    pub fingerprint: Fingerprint,
-    /// Current admission time used to expire old terminal receipts.
-    pub now_millis: i64,
-    /// Minimum period for replaying terminal outcomes.
-    pub retention_millis: i64,
-    /// Recovery data for a user input, absent for other operations.
-    pub intent: OperationIntent,
-    /// Whether an exact retry may reclaim an indeterminate record because the
-    /// caller guarantees stable identity. Reclaiming a submission only permits
-    /// receipt lookup, never a new host effect.
-    ///
-    /// Implementations must transition the matching indeterminate record back
-    /// to in-flight atomically with the supplied fencing token. The caller
-    /// sets this only for runtime ports that promise cross-restart idempotency.
-    pub retry_with_stable_key: bool,
+impl<D: Domain> Clone for PendingExecution<D> {
+    fn clone(&self) -> Self {
+        Self {
+            domain: self.domain.clone(),
+            contract: self.contract.clone(),
+            execution_id: self.execution_id.clone(),
+            key: self.key.clone(),
+            cursor: self.cursor.clone(),
+            last_lifecycle: self.last_lifecycle.clone(),
+            output_cursor: self.output_cursor.clone(),
+        }
+    }
 }
 
-/// Typed recovery information associated with an admitted operation.
-#[derive(Clone, Debug, PartialEq)]
-pub enum OperationIntent {
-    /// Claim an open challenge with this reservation's stable key, atomically.
-    RespondInteraction {
-        /// Session-local challenge, independent of replay retention.
-        interaction: raep_types::InteractionId,
-        /// Validate before admission; never re-execute after uncertainty.
-        answer: Box<raep_types::InteractionAnswer>,
-    },
-    /// Retain the exact contract for validation of long-running outputs.
-    Invocation {
-        /// Versioned registered operation identity.
-        contract: OperationContractId,
-    },
-    /// The operation has no runtime input that RAEP must reconcile.
-    Command,
-    /// Session closure, never recovered by reissuing the effect.
-    Close,
-    /// A user input reconciled by stable key after an ambiguous process failure.
-    /// A reclaimed input must not be resubmitted to a runtime.
-    Submission {
-        /// Original negotiated mechanisms for host planning on retry.
-        negotiated: raep_types::CapabilitySet,
-        /// Bounded input retained with the original reservation.
-        input: Box<Message>,
-    },
+impl<D: Domain> Clone for PendingSubmission<D> {
+    fn clone(&self) -> Self {
+        Self {
+            domain: self.domain.clone(),
+            key: self.key.clone(),
+            fingerprint: self.fingerprint.clone(),
+            negotiated: self.negotiated.clone(),
+            input: self.input.clone(),
+        }
+    }
 }
 
-/// A bounded snapshot used to restore one session before serving a client.
-#[derive(Clone, Debug, PartialEq)]
-pub struct JournalRecovery {
-    /// Allocated once under the fence, preserved through retention and restart.
-    pub stream: StreamId,
-    /// Durable sequence high-water mark, including evicted events.
-    pub high_water: u64,
-    /// Retained events, oldest first, within the caller's item and byte bounds.
-    pub entries: Vec<JournalEntry>,
-    /// Accepted executions without terminal observations.
-    pub pending_executions: Vec<PendingExecution>,
-    /// Prepared inputs whose result has not been settled.
-    pub pending_submissions: Vec<PendingSubmission>,
+impl<D: Domain> Default for PendingWork<D> {
+    fn default() -> Self {
+        Self {
+            executions: Vec::new(),
+            submissions: Vec::new(),
+        }
+    }
+}
+
+impl<D: Domain> Clone for PendingWork<D> {
+    fn clone(&self) -> Self {
+        Self {
+            executions: self.executions.clone(),
+            submissions: self.submissions.clone(),
+        }
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for PendingExecution<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PendingExecution")
+            .field("domain", &self.domain)
+            .field("contract", &self.contract)
+            .field("execution_id", &self.execution_id)
+            .field("cursor", &self.cursor.is_some())
+            .field("last_lifecycle", &self.last_lifecycle)
+            .field("output_cursor", &self.output_cursor.is_some())
+            .finish()
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for PendingSubmission<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PendingSubmission")
+            .field("domain", &self.domain)
+            .field("key", &self.key)
+            .field("fingerprint", &self.fingerprint)
+            .field("negotiated", &self.negotiated)
+            .field("input", &"<domain message>")
+            .finish()
+    }
+}
+
+impl<D: Domain> std::fmt::Debug for PendingWork<D> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PendingWork")
+            .field("executions", &self.executions.len())
+            .field("submissions", &self.submissions.len())
+            .finish()
+    }
 }

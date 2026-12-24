@@ -2,7 +2,10 @@
 use super::*;
 
 impl Session {
-    pub(super) fn classify_close(&mut self, r: &OperationReservation) -> Option<DurableAdmission> {
+    pub(super) fn classify_close(
+        &mut self,
+        r: &OperationReservation<ReferenceDomain>,
+    ) -> Option<DurableAdmission<ReferenceDomain>> {
         let record = self.operations.iter().find(|op| op.key == r.key)?;
         let close = matches!(r.intent, OperationIntent::Close);
         if !close && record.close.is_none() {
@@ -35,7 +38,7 @@ impl Session {
 
     pub fn prevent_close_append(
         &self,
-        key: &OperationKey,
+        key: &OperationKey<ReferenceResource>,
         outcome: &Response,
     ) -> Result<(), DurableStorageError> {
         if matches!(outcome, Response::Closed(_))
@@ -51,7 +54,7 @@ impl Session {
 
     pub(super) fn reject_generic_close(
         &self,
-        key: &OperationKey,
+        key: &OperationKey<ReferenceResource>,
         outcome: &Response,
         token: u64,
     ) -> Result<(), DurableStorageError> {
@@ -74,7 +77,7 @@ impl Session {
     pub(in crate::support) fn settle_closed(
         &mut self,
         session: &SessionId,
-        key: &OperationKey,
+        key: &OperationKey<ReferenceResource>,
         fingerprint: &Fingerprint,
         now: i64,
         token: u64,
@@ -88,7 +91,7 @@ impl Session {
             .find(|op| &op.key == key && &op.fingerprint == fingerprint)
             .ok_or_else(|| integrity("missing Close reservation"))?;
         let (fence, retention) = op.close.ok_or_else(|| integrity("missing Close intent"))?;
-        if fence != token || key.resource() != &raep_types::ResourceRef::Session(session.clone()) {
+        if fence != token || key.resource() != &ResourceRef::Session(session.clone()) {
             return Err(integrity("mismatched Close reservation"));
         }
         let closed = Response::Closed(session.clone());

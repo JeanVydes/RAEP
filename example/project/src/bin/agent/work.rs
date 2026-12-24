@@ -1,7 +1,7 @@
 //! A line of text, one question and its resulting public observations.
 use super::editor::{conflict, retry};
 use raep_ports::{InvocationContext, RuntimeError};
-use raep_types::*;
+use raep_reference::*;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn now() -> Result<i64, RuntimeError> {
@@ -13,12 +13,12 @@ fn now() -> Result<i64, RuntimeError> {
 }
 
 pub(super) struct Draft {
-    pub submit: InvocationContext,
+    pub submit: InvocationContext<ReferenceResource>,
     pub question: InteractionId,
     pub events: Vec<Event>,
     line: String,
     deadline: i64,
-    receipt: Option<InvocationContext>,
+    receipt: Option<InvocationContext<ReferenceResource>>,
 }
 
 fn phase(id: &ExecutionId, phase: ExecutionLifecycle) -> Event {
@@ -36,7 +36,7 @@ fn interaction(id: &ExecutionId, value: InteractionEvent) -> Event {
 impl Draft {
     pub fn open(
         id: &ExecutionId,
-        ctx: &InvocationContext,
+        ctx: &InvocationContext<ReferenceResource>,
         message: Message,
     ) -> Result<Self, RuntimeError> {
         let [ContentPart::Text(line)] = message.content.as_slice() else {
@@ -90,7 +90,7 @@ impl Draft {
     pub fn finish(
         &mut self,
         id: &ExecutionId,
-        ctx: &InvocationContext,
+        ctx: &InvocationContext<ReferenceResource>,
         decision: Option<ApprovalDecision>,
     ) -> Result<(), RuntimeError> {
         if let Some(previous) = &self.receipt {

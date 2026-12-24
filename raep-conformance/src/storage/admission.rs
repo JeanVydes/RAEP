@@ -5,7 +5,10 @@ const NOW: i64 = 1_000_000;
 const RETENTION: i64 = 1_000;
 
 impl Suite<'_> {
-    fn reservation(&self, intent: OperationIntent) -> OperationReservation {
+    fn reservation(
+        &self,
+        intent: OperationIntent<ReferenceDomain>,
+    ) -> OperationReservation<ReferenceDomain> {
         let key = OperationKey::new(
             Principal {
                 subject: SubjectId::generate(),
@@ -27,8 +30,8 @@ impl Suite<'_> {
     }
     async fn require(
         &self,
-        r: &OperationReservation,
-        expected: DurableAdmission,
+        r: &OperationReservation<ReferenceDomain>,
+        expected: DurableAdmission<ReferenceDomain>,
         label: &'static str,
     ) -> Check {
         let actual = self
@@ -44,8 +47,8 @@ impl Suite<'_> {
     }
     async fn commit(
         &self,
-        r: &OperationReservation,
-        event: JournalEntry,
+        r: &OperationReservation<ReferenceDomain>,
+        event: JournalEntry<ReferenceDomain>,
         result: &Response,
     ) -> Result<(), DurableStorageError> {
         self.journal
@@ -60,7 +63,7 @@ impl Suite<'_> {
             .await
     }
 
-    pub(super) async fn admission(&self) -> Check<OperationReservation> {
+    pub(super) async fn admission(&self) -> Check<OperationReservation<ReferenceDomain>> {
         let input = Message {
             id: MessageId::generate(),
             content: Content::new(vec![ContentPart::Text("conformance input".into())])
@@ -110,7 +113,7 @@ impl Suite<'_> {
         self.accept(&r).await?;
         Ok(r)
     }
-    async fn isolation(&self, r: &OperationReservation) -> Check {
+    async fn isolation(&self, r: &OperationReservation<ReferenceDomain>) -> Check {
         let other = SessionId::generate();
         let lease = self
             .journal
@@ -150,7 +153,7 @@ impl Suite<'_> {
         .await
     }
 
-    async fn accept(&self, r: &OperationReservation) -> Check {
+    async fn accept(&self, r: &OperationReservation<ReferenceDomain>) -> Check {
         let outcome = Response::Accepted(ExecutionAccepted {
             execution: self.execution.clone(),
         });
@@ -287,7 +290,7 @@ impl Suite<'_> {
     }
 }
 
-fn replayed(outcome: Response) -> DurableAdmission {
+fn replayed(outcome: Response) -> DurableAdmission<ReferenceDomain> {
     DurableAdmission::Replayed {
         outcome: Box::new(outcome),
     }

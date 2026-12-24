@@ -28,16 +28,16 @@ fn only_authoritative_lifecycle_observations_are_terminal() {
     use raep_types::ExecutionObservation;
     use raep_types::{ExecutionLifecycle, ExecutionOutcome};
 
-    let active = ExecutionObservation::Lifecycle(ExecutionLifecycle::Active);
+    let active = ExecutionObservation::<()>::Lifecycle(ExecutionLifecycle::Active);
     assert!(!active.is_terminal());
 
-    let settled = ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {
+    let settled = ExecutionObservation::<()>::Lifecycle(ExecutionLifecycle::Settled {
         outcome: ExecutionOutcome::Completed { stop_reason: None },
     });
     assert!(settled.is_terminal());
 
     // An opaque runtime state never acquires terminal authority.
-    let unknown = ExecutionObservation::UnknownState {
+    let unknown = ExecutionObservation::<()>::UnknownState {
         state: "COMPLETED".to_owned(),
     };
     assert!(!unknown.is_terminal());

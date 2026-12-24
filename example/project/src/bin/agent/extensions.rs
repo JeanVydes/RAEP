@@ -3,7 +3,7 @@
 use raep_ports::{
     InvocationContext, OperationHandler, OperationSpec, Presentation, RuntimeError, RuntimeFuture,
 };
-use raep_types::*;
+use raep_reference::*;
 use serde_json::{json, Value};
 
 pub(super) fn descriptor(name: &str, title: &str) -> Result<OperationDescriptor, IdentifierError> {
@@ -27,17 +27,17 @@ pub(super) fn descriptor(name: &str, title: &str) -> Result<OperationDescriptor,
 }
 
 pub(super) struct Count(pub OperationDescriptor);
-impl OperationSpec for Count {
+impl OperationSpec<ReferenceDomain> for Count {
     type Input = String;
     type Output = u64;
     fn descriptor(&self) -> OperationDescriptor {
         self.0.clone()
     }
 }
-impl OperationHandler for Count {
+impl OperationHandler<ReferenceDomain> for Count {
     fn invoke<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a ResourceRef,
         input: String,
     ) -> RuntimeFuture<'a, InvocationOutcome<u64>> {
@@ -58,17 +58,17 @@ pub(super) fn highlight_contract() -> Result<OperationDescriptor, IdentifierErro
 }
 
 pub(super) struct Highlight(pub OperationDescriptor);
-impl OperationSpec for Highlight {
+impl OperationSpec<ReferenceDomain> for Highlight {
     type Input = Value;
     type Output = Value;
     fn descriptor(&self) -> OperationDescriptor {
         self.0.clone()
     }
 }
-impl OperationHandler for Highlight {
+impl OperationHandler<ReferenceDomain> for Highlight {
     fn invoke<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a ResourceRef,
         input: Value,
     ) -> RuntimeFuture<'a, InvocationOutcome<Value>> {
@@ -88,7 +88,7 @@ pub(super) struct Palette {
     pub id: ViewId,
     pub action: OperationContractId,
 }
-impl Presentation for Palette {
+impl Presentation<ReferenceDomain> for Palette {
     fn view<'a>(&'a self, _: &'a Principal, resource: &'a ResourceRef) -> RuntimeFuture<'a, View> {
         Box::pin(async move {
             if !matches!(resource, ResourceRef::Session(_)) {

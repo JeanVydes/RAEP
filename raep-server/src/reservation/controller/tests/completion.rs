@@ -4,10 +4,10 @@ use super::*;
 #[derive(Default)]
 struct Existing(AtomicUsize);
 
-impl InteractionAccess for Existing {
+impl InteractionAccess<ReferenceDomain> for Existing {
     fn respond<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a SessionId,
         _: &'a InteractionId,
         _: InteractionAnswer,

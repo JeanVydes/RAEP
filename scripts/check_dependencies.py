@@ -28,6 +28,21 @@ FORBIDDEN = {
     "raep-memory": INDEPENDENT,
     "raep-http": {"raep-net", "raep-example", "raep-conformance"},
 }
+# The reference domain is a consumer/example vocabulary, never a production dependency
+# of the protocol crates. `raep-reference` may depend on `raep-types` and
+# `raep-client` (for the domain-side message assembler), and nothing else from RAEP.
+REFERENCE_DOMAIN = "raep-reference"
+for _protocol_crate in (
+    "raep-types", "raep-core", "raep-ports", "raep-transport", "raep-server",
+    "raep-client", "raep-net", "raep-memory", "raep-http",
+):
+    FORBIDDEN[_protocol_crate] = FORBIDDEN[_protocol_crate] | {REFERENCE_DOMAIN}
+FORBIDDEN[REFERENCE_DOMAIN] = (
+    (INDEPENDENT - {"raep-client"})
+    | PURE
+    | {"raep-core", "raep-memory", "raep-ports", "raep-transport"}
+)
+
 REFERENCE_REPOS = ("norte", "faceta", "terminalui", "icr", "async-openai", "aws-sdk-bedrock")
 RETIRED = {"raep-application", "raep-domain"}
 FORBIDDEN_STORAGE_PACKAGES = {

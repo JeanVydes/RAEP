@@ -3,105 +3,95 @@
 //! Semantic presentation: views a service exposes without knowing which
 //! client renders them.
 //!
-//! A view is data, never executable code. A client renders what it knows,
-//! falls back for what it does not, and can always invoke an authorized
-//! operation even if it renders nothing. Every collection and string is
-//! bounded, and validation rejects a view that exceeds a bound instead of
-//! truncating it silently.
+//! RAEP owns view identity, revision ordering, resource correlation,
+//! authorization, delivery, replay, operation-reference checking and the
+//! outer wire bounds. Each domain owns its presentation vocabulary through
+//! [`Domain::Presentation`](crate::Domain::Presentation) and must validate it
+//! through the mandatory [`PresentationVocabulary`](crate::PresentationVocabulary)
+//! boundary.
 //!
-//! A decoded [`View`] is untrusted wire data. Require [`ValidatedView::new`]
-//! before rendering, or decode and validate together with [`ValidatedView::from_bytes`]
-//! using the recipient's explicit limits.
+//! A view is data, never executable code. A client renders what its domain
+//! knows, can always invoke an authorized operation even if it renders
+//! nothing, and never trusts a decoded [`View`] before wrapping it in
+//! [`ValidatedView`].
 
-mod components;
+mod traits;
 mod validation;
-pub use components::{Component, FieldKind, FormField, StatusLevel};
-pub use validation::{PresentationError, PresentationLimits};
+pub use validation::{PresentationBudget, PresentationError, PresentationLimits};
 
+use crate::{
+    Domain, DomainSchema, OperationReference, PresentationVocabulary, ResourceRef, ViewId,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// One semantic view of a resource.
 ///
-/// Raw wire projection; require [ValidatedView] before rendering under negotiated limits.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct View {
+/// Raw wire projection; require [`ValidatedView`] before rendering under
+/// negotiated limits. The domain owns `root` and `fallback`.
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(bound(serialize = "", deserialize = ""))]
+#[schemars(bound = "D: DomainSchema")]
+pub struct View<D: Domain> {
     /// View identity, stable across revisions.
-    pub id: crate::ViewId,
+    pub id: ViewId,
     /// Resource the view presents.
-    pub resource: crate::ResourceRef,
+    pub resource: ResourceRef<D::Resource>,
     /// Revision; a client discards older revisions.
     pub revision: u64,
-    /// Human-readable title.
+    /// Human-readable title supplied by the domain.
     pub title: Option<String>,
-    /// Accessible summary of the whole view.
+    /// Accessible summary of the whole view supplied by the domain.
     pub accessible_label: Option<String>,
-    /// Root component.
-    pub root: Component,
+    /// Root domain presentation value.
+    pub root: D::Presentation,
     /// Metadata the client does not render.
     pub metadata: BTreeMap<String, Value>,
-    /// Shown when a client does not support `root`.
-    pub fallback: Option<Box<Component>>,
+    /// Domain-supplied alternative shown when the root cannot be represented.
+    pub fallback: Option<Box<D::Presentation>>,
 }
 
-/// A view that satisfied explicit limits when it was decoded.
+/// A view that satisfied explicit limits when it was constructed.
 ///
 /// The limits are supplied at the boundary because only the deployment knows
 /// them: [`PresentationLimits::default`] documents a typical profile, not a
 /// negotiated policy. Decode with [`ValidatedView::from_json`] or
 /// [`ValidatedView::from_bytes`]; the inner [`View`] is then safe to render.
 ///
-/// The type deliberately has no `Deserialize`: decoding without the limits a
-/// deployment negotiated would silently substitute the default profile.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(transparent)]
-pub struct ValidatedView(View);
+/// The domain's operation references are extracted once during construction
+/// and reused for applicability and authorization checks. The type deliberately
+/// has no `Deserialize`; construction always calls the domain's mandatory
+/// validation.
+pub struct ValidatedView<D: Domain> {
+    view: View<D>,
+    operations: Vec<OperationReference<D::Resource>>,
+}
 
-impl ValidatedView {
-    /// Exact contract references to check against the authorized catalog.
-    /// Includes forms and actions nested inside containers or the fallback;
-    /// all target this view's resource. Work is bounded by validation.
-    pub fn operations(&self) -> Vec<&crate::OperationContractId> {
-        let mut operations = Vec::new();
-        let mut pending = vec![&self.0.root];
-        pending.extend(self.0.fallback.as_deref());
-        while let Some(node) = pending.pop() {
-            match node {
-                Component::Action { operation, .. } | Component::Form { operation, .. } => {
-                    operations.push(operation);
-                }
-                Component::Group { children, .. }
-                | Component::List {
-                    items: children, ..
-                } => {
-                    pending.extend(children);
-                }
-                Component::Properties { entries } => {
-                    pending.extend(entries.iter().map(|(_, value)| value));
-                }
-                Component::Table { rows, .. } => pending.extend(rows.iter().flatten()),
-                Component::Text { .. }
-                | Component::Markdown { .. }
-                | Component::Progress { .. }
-                | Component::Status { .. }
-                | Component::Metric { .. }
-                | Component::Series { .. }
-                | Component::Artifact { .. }
-                | Component::Unknown => {}
-            }
-        }
-        operations
+impl<D: Domain> ValidatedView<D> {
+    /// Exact operation references extracted once from the domain root and
+    /// fallback, with the exact resource each reference targets.
+    pub fn operations(&self) -> &[OperationReference<D::Resource>] {
+        &self.operations
     }
 
     /// Validates an already-constructed view under explicit limits.
     ///
+    /// The domain and protocol limits are applied once; operation references
+    /// are extracted once, bounded by `limits.max_nodes`, and retained for
+    /// every later applicability and authorization check.
+    ///
     /// # Errors
     ///
-    /// Returns [`PresentationError`] describing the first violated bound.
-    pub fn new(view: View, limits: &PresentationLimits) -> Result<Self, PresentationError> {
+    /// Returns [`PresentationError`] describing the first violated bound,
+    /// including an unbounded operation-reference list.
+    pub fn new(view: View<D>, limits: &PresentationLimits) -> Result<Self, PresentationError> {
         view.validate(limits)?;
-        Ok(Self(view))
+        let operations = view.operation_references();
+        if operations.len() > limits.max_nodes {
+            return Err(PresentationError::TooManyNodes);
+        }
+        Ok(Self { view, operations })
     }
 
     /// Decodes and validates a JSON view under explicit limits.
@@ -135,7 +125,7 @@ impl ValidatedView {
                 bytes: document.len(),
             });
         }
-        let raw: View =
+        let raw: View<D> =
             serde_json::from_slice(document).map_err(|error| PresentationError::Invalid {
                 reason: error.to_string(),
             })?;
@@ -143,13 +133,23 @@ impl ValidatedView {
     }
 
     /// Returns the validated view.
-    pub fn as_view(&self) -> &View {
-        &self.0
+    pub fn as_view(&self) -> &View<D> {
+        &self.view
     }
 
     /// Consumes the wrapper and returns the validated view.
-    pub fn into_view(self) -> View {
-        self.0
+    pub fn into_view(self) -> View<D> {
+        self.view
+    }
+}
+
+impl<D: Domain> View<D> {
+    fn operation_references(&self) -> Vec<OperationReference<D::Resource>> {
+        let mut operations = self.root.operations(&self.resource);
+        if let Some(fallback) = &self.fallback {
+            operations.extend(fallback.operations(&self.resource));
+        }
+        operations
     }
 }
 
@@ -158,14 +158,15 @@ impl ValidatedView {
 /// A view is revisioned: a client discards a view whose revision it has already
 /// passed, and a request that names an old revision is answered with the current
 /// one so the client can resynchronize instead of mixing two snapshots.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum ViewOutcome {
+#[serde(bound(serialize = ""))]
+pub enum ViewOutcome<D: Domain> {
     /// The current view.
     Current {
         /// The validated view, boxed so one large view does not size every
         /// outcome.
-        view: Box<ValidatedView>,
+        view: Box<ValidatedView<D>>,
     },
     /// The client already holds this revision or a newer one.
     NotModified {
@@ -188,7 +189,7 @@ pub enum ViewOutcome {
     },
 }
 
-impl ViewOutcome {
+impl<D: Domain> ViewOutcome<D> {
     /// Returns whether the outcome ends the exchange without a new view.
     pub fn is_terminal(&self) -> bool {
         matches!(

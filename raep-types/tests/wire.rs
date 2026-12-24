@@ -1,5 +1,5 @@
 #![cfg(test)]
-use raep_types::*;
+use raep_reference::*;
 use serde_json::json;
 
 #[test]
@@ -18,7 +18,7 @@ fn envelope_uses_wire_field_names() -> Result<(), serde_json::Error> {
     ));
     let mut wire = serde_json::to_value(&frame)?;
     assert_eq!(wire["message"]["type"], "request.discover");
-    assert_eq!(wire["header"]["version"], "2.0");
+    assert_eq!(wire["header"]["version"], "3.0");
     assert_eq!(serde_json::from_value::<Frame>(wire.clone())?, frame);
     wire["message"]["type"] = json!("request.cancel");
     assert!(serde_json::from_value::<Frame>(wire).is_err());
@@ -40,7 +40,7 @@ fn user_input_enforces_one_content_form() {
 fn typed_payloads_serialize_to_schema_names() -> Result<(), serde_json::Error> {
     for k in StandardFrameKind::ALL {
         assert_eq!(serde_json::to_value(k)?, k.as_str());
-        assert!(k.payload_schema().as_object().is_some());
+        assert!(k.payload_schema::<ReferenceDomain>().as_object().is_some());
     }
     Ok(())
 }
@@ -79,10 +79,10 @@ fn unknown_observations_cannot_settle() {
 fn scoped_create_is_nested_under_core_attach() {
     let agent = AgentId::new("agent").unwrap();
     let scoped = SessionTarget::ScopedCreate {
-        agent: agent.clone(),
+        target: agent.clone(),
         evidence: AdmissionEvidence::new(vec![0, 255]).unwrap(),
     };
-    let scope_wire = json!({"scoped_create": {"agent": "agent", "evidence": [0, 255]}});
+    let scope_wire = json!({"scoped_create": {"target": "agent", "evidence": [0, 255]}});
     assert_eq!(serde_json::to_value(&scoped).unwrap(), scope_wire);
     assert_eq!(
         serde_json::from_value::<SessionTarget>(scope_wire).unwrap(),
@@ -97,7 +97,7 @@ fn scoped_create_is_nested_under_core_attach() {
         json!({"existing": "session"})
     );
     assert!(serde_json::from_value::<SessionTarget>(
-        json!({"scoped_create": {"agent": "agent", "evidence": [0], "after": null}})
+        json!({"scoped_create": {"target": "agent", "evidence": [0], "after": null}})
     )
     .is_err());
 
@@ -129,4 +129,13 @@ fn scoped_create_evidence_is_bounded_and_redacted() {
     assert!(serde_json::from_value::<AdmissionEvidence>(json!([])).is_err());
     let excessive = AdmissionEvidence::MAX_BYTES.checked_add(1).unwrap();
     assert!(serde_json::from_value::<AdmissionEvidence>(json!(vec![0; excessive])).is_err());
+}
+
+#[test]
+fn previous_wire_version_is_rejected() {
+    let wire = json!({
+        "header":{"version":"2.0","id":"f","timestamp":1,"metadata":null},
+        "message":{"type":"request.discover","payload":{}}
+    });
+    assert!(serde_json::from_value::<Frame>(wire).is_err());
 }

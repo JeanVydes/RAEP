@@ -111,7 +111,11 @@ fn contract(guarantee: Idempotency) -> OperationDescriptor {
         idempotency: guarantee,
     }
 }
-fn discover_op(c: &mut Client<Script>, s: &Script, descriptor: OperationDescriptor) {
+fn discover_op(
+    c: &mut Client<ReferenceDomain, Script>,
+    s: &Script,
+    descriptor: OperationDescriptor,
+) {
     let id = run(c.send(discover())).unwrap();
     s.answer(
         id,

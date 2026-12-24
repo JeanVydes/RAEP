@@ -3,12 +3,8 @@
 //! it counts the supplied characters and implements no context policy.
 use super::ReferenceRuntime;
 use raep_ports::{InvocationContext, OperationHandler, OperationSpec, RuntimeError, RuntimeFuture};
+use raep_reference::*;
 use raep_server::operations::{OperationError, OperationRegistry};
-use raep_types::{
-    CapabilitySet, Content, ContentPart, ContractVersion, ExtensionName, Idempotency,
-    InvocationMode, InvocationOutcome, Message, MessageId, OperationContractId,
-    OperationDescriptor, OperationOutput, ResourceKind, ResourceRef, Scope, SideEffect,
-};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +13,9 @@ use serde::{Deserialize, Serialize};
 ///
 /// # Errors
 /// Returns registration errors for invalid or unsupported fixture contracts.
-pub fn registry(host: ReferenceRuntime) -> Result<OperationRegistry, OperationError> {
+pub fn registry(
+    host: ReferenceRuntime,
+) -> Result<OperationRegistry<ReferenceDomain>, OperationError> {
     let mut operations = OperationRegistry::new(2, 16 * 1024, 64 * 1024);
     operations.register(Distance(contract(
         "demo.distance",
@@ -75,17 +73,17 @@ struct Measurement {
 struct Converted {
     centimetres: u32,
 }
-impl OperationSpec for Distance {
+impl OperationSpec<ReferenceDomain> for Distance {
     type Input = Measurement;
     type Output = Converted;
     fn descriptor(&self) -> OperationDescriptor {
         self.0.clone()
     }
 }
-impl OperationHandler for Distance {
+impl OperationHandler<ReferenceDomain> for Distance {
     fn invoke<'a>(
         &'a self,
-        _: &'a InvocationContext,
+        _: &'a InvocationContext<ReferenceResource>,
         _: &'a ResourceRef,
         input: Measurement,
     ) -> RuntimeFuture<'a, InvocationOutcome<Converted>> {
@@ -109,17 +107,17 @@ struct Text {
 struct Counted {
     characters: u64,
 }
-impl OperationSpec for Count {
+impl OperationSpec<ReferenceDomain> for Count {
     type Input = Text;
     type Output = Counted;
     fn descriptor(&self) -> OperationDescriptor {
         self.1.clone()
     }
 }
-impl OperationHandler for Count {
+impl OperationHandler<ReferenceDomain> for Count {
     fn invoke<'a>(
         &'a self,
-        ctx: &'a InvocationContext,
+        ctx: &'a InvocationContext<ReferenceResource>,
         resource: &'a ResourceRef,
         input: Text,
     ) -> RuntimeFuture<'a, InvocationOutcome<Counted>> {

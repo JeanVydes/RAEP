@@ -278,7 +278,7 @@ fn replay_capacity_must_be_positive() {
         Some(DeliveryError::InvalidCapacity)
     );
     assert_eq!(
-        raep_core::IdempotencyRegistry::<()>::new(0).err(),
+        raep_core::IdempotencyRegistry::<(), ()>::new(0).err(),
         Some(DeliveryError::InvalidCapacity)
     );
 }

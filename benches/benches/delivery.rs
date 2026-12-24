@@ -5,12 +5,12 @@ use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use raep_client::{Delivery, StreamTracker};
 use raep_conformance::reference_runtime::{operations, ReferenceRuntime};
 use raep_core::{OperationKey, ReplayWindow, Sequencer};
+use raep_reference::*;
 use raep_server::{
     admission::{AdmissionPipeline, Decision, OperationReceipt},
     delivery::SessionDelivery,
     ServerConfig, ServerError,
 };
-use raep_types::*;
 use std::hint::black_box;
 use std::time::Duration;
 
@@ -153,7 +153,7 @@ fn publication(c: &mut Criterion) {
         group.throughput(Throughput::Elements(count));
         group.bench_function(count.to_string(), |b| {
             b.iter(|| {
-                let mut delivery = measured(SessionDelivery::new(
+                let mut delivery = measured(SessionDelivery::<ReferenceDomain>::new(
                     session.clone(),
                     stream.clone(),
                     &config,
@@ -208,12 +208,23 @@ fn admission(c: &mut Criterion) {
     };
     let request = Request::Submit(submit.clone());
     submit.message.content = measured(Content::new(vec![ContentPart::Text("other".into())]));
-    let original = measured(OperationReceipt::new(&request, key.clone()));
-    let changed = measured(OperationReceipt::new(&Request::Submit(submit), key.clone()));
+    let original = measured(OperationReceipt::<ReferenceDomain>::new(
+        &request,
+        key.clone(),
+    ));
+    let changed = measured(OperationReceipt::<ReferenceDomain>::new(
+        &Request::Submit(submit),
+        key.clone(),
+    ));
     c.bench_function("v2/admission/canonical_receipt", |b| {
-        b.iter(|| measured(OperationReceipt::new(black_box(&request), key.clone())))
+        b.iter(|| {
+            measured(OperationReceipt::<ReferenceDomain>::new(
+                black_box(&request),
+                key.clone(),
+            ))
+        })
     });
-    let mut pipeline = measured(AdmissionPipeline::new(1024));
+    let mut pipeline = measured(AdmissionPipeline::<ReferenceDomain>::new(1024));
     let first = measured(pipeline.admit(original.clone()));
     let Decision::Execute(_, reservation) = first else {
         return measured(Err("not reserved"));

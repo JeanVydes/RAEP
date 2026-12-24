@@ -16,7 +16,15 @@ impl DurableFixture {
     // cached value cannot hide a missing or malformed persisted field.
     pub(super) fn load(&self) -> Result<Snapshot, DurableStorageError> {
         match std::fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(backend),
+            Ok(bytes) => {
+                let snapshot: Snapshot = serde_json::from_slice(&bytes).map_err(backend)?;
+                if snapshot.domain != ReferenceDomain::identity().unwrap() {
+                    return Err(DurableStorageError::Integrity(
+                        "journal belongs to another domain".into(),
+                    ));
+                }
+                Ok(snapshot)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Snapshot::default()),
             Err(error) => Err(backend(error)),
         }
@@ -32,7 +40,10 @@ impl DurableFixture {
     }
 
     /// Inspect the crash window without acquiring a lease or turning pending work indeterminate.
-    pub fn inspect(&self, session: &str) -> Result<(u64, PendingWork), DurableStorageError> {
+    pub fn inspect(
+        &self,
+        session: &str,
+    ) -> Result<(u64, PendingWork<ReferenceDomain>), DurableStorageError> {
         match self.load()?.sessions.get(session) {
             Some(s) => Ok((s.high_water(), s.pending(4096)?)),
             None => Ok((0, PendingWork::default())),

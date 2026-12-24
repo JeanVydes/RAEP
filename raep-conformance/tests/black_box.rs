@@ -12,8 +12,8 @@ use raep_conformance::reference_runtime::ReferenceRuntime;
 use raep_ports::{
     Authentication, Authenticator as AuthPort, Authorization, Authorizer, BoxFuture, ScopeCheck,
 };
+use raep_reference::*;
 use raep_server::{ProtocolServer, RuntimeBinding, ServerConfig};
-use raep_types::*;
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -61,12 +61,12 @@ impl AuthPort for Policy {
         self.authenticate(c)
     }
 }
-impl Authorizer for Policy {
+impl Authorizer<ReferenceResource> for Policy {
     type Error = std::convert::Infallible;
     fn authorize<'a>(
         &'a self,
         p: &'a Principal,
-        check: &'a ScopeCheck,
+        check: &'a ScopeCheck<ReferenceResource>,
     ) -> BoxFuture<'a, Result<Authorization, Self::Error>> {
         Box::pin(async move {
             if self.deny_read.load(Ordering::SeqCst)
@@ -80,12 +80,13 @@ impl Authorizer for Policy {
         })
     }
 }
-fn app<A: Authorizer + Send + Sync + 'static>(
-    host: RuntimeBinding,
+fn app<A: Authorizer<ReferenceResource> + Send + Sync + 'static>(
+    host: RuntimeBinding<ReferenceDomain>,
     policy: A,
     identity: Policy,
 ) -> Router {
-    let server = ProtocolServer::with_runtime(ServerConfig::default(), host).unwrap();
+    let server =
+        ProtocolServer::<ReferenceDomain>::with_runtime(ServerConfig::default(), host).unwrap();
     raep_http::router(raep_http::shared_state(server, policy, identity, 8).unwrap())
 }
 fn negotiation() -> Frame {
@@ -95,6 +96,7 @@ fn negotiation() -> Frame {
         (),
         Control::Negotiate(Negotiate {
             client: ClientId::generate(),
+            domain: ReferenceDomain::identity().unwrap(),
             capabilities: vec![],
         }),
     )
@@ -137,7 +139,7 @@ struct HttpPeer {
 impl HttpPeer {
     async fn start(host: &ReferenceRuntime, policy: Policy) -> Self {
         let router = app(host.binding(), policy.clone(), policy);
-        let info = Http::get("/raep/v2/info")
+        let info = Http::get("/raep/v3/info")
             .header("authorization", "Bearer alice")
             .body(Body::empty())
             .unwrap();
@@ -169,7 +171,7 @@ impl HttpPeer {
         }
     }
     async fn post(router: &Router, connection: Option<&ConnectionId>, frame: Frame) -> HttpReply {
-        let mut req = Http::post("/raep/v2/commands")
+        let mut req = Http::post("/raep/v3/commands")
             .header("authorization", "Bearer alice")
             .header("content-type", "application/json");
         if let Some(id) = connection {
@@ -206,7 +208,7 @@ impl HttpPeer {
         Self::send(&self.router, &self.connection, command, status).await
     }
     async fn subscribe(&self, after: Option<&str>) -> HttpReply {
-        let mut req = Http::get(format!("/raep/v2/sessions/{}/events", self.binding.session))
+        let mut req = Http::get(format!("/raep/v3/sessions/{}/events", self.binding.session))
             .header("authorization", "Bearer alice")
             .header("x-raep-attachment-id", self.binding.attachment.as_str())
             .header("x-raep-connection-id", self.connection.as_str());

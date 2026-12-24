@@ -16,8 +16,8 @@ use axum::{
 use raep_ports::{Authentication, Authenticator, Authorizer};
 use raep_server::{dispatch::AdmissionBarrier, ConnectionContext};
 use raep_types::{
-    AttachMode, AttachmentId, Control, DeliveryInterrupted, Envelope, Event, Frame, FrameId,
-    ProtocolError, Request, Response as Reply, StandardErrorCode as Code,
+    AttachMode, AttachmentId, Control, DeliveryInterrupted, Domain, Envelope, Event, Frame,
+    FrameId, ProtocolError, Request, Response as Reply, StandardErrorCode as Code,
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{
@@ -35,10 +35,10 @@ pub use upgrade::upgrade;
 const REQUEST_SLOTS: usize = 16;
 const CONTROL_RESERVE: usize = 4;
 
-type BatchResult = (
+type BatchResult<D> = (
     AttachmentId,
     tokio::time::Instant,
-    Result<Vec<Envelope<Event>>, ProtocolError>,
+    Result<Vec<Envelope<Event<D>>>, ProtocolError>,
 );
 
 async fn write(socket: &mut WebSocket, message: Message) -> Result<(), ()> {
@@ -48,34 +48,46 @@ async fn write(socket: &mut WebSocket, message: Message) -> Result<(), ()> {
         .map_err(|_| ())
 }
 
-async fn send<A, U>(state: &Shared<A, U>, socket: &mut WebSocket, frame: &Frame) -> Result<(), ()> {
+async fn send<D: Domain, A, U>(
+    state: &Shared<D, A, U>,
+    socket: &mut WebSocket,
+    frame: &Frame<D>,
+) -> Result<(), ()> {
     let text = state.codec.encode(frame).map_err(|_| ())?;
     write(socket, Message::Text(text.into())).await
 }
 
-async fn receive<A, U>(state: &Shared<A, U>, socket: &mut WebSocket) -> Result<Frame, ()> {
+async fn receive<D: Domain, A, U>(
+    state: &Shared<D, A, U>,
+    socket: &mut WebSocket,
+) -> Result<Frame<D>, ()> {
     loop {
         match socket.recv().await.ok_or(())?.map_err(|_| ())? {
-            Message::Text(text) => return state.codec.decode_text(text.as_bytes()).map_err(|_| ()),
+            Message::Text(text) => {
+                return state
+                    .codec
+                    .decode_text::<D>(text.as_bytes())
+                    .map_err(|_| ())
+            }
             Message::Ping(_) | Message::Pong(_) => continue,
             Message::Close(_) | Message::Binary(_) => return Err(()),
         }
     }
 }
 
-struct Stream<A, U> {
-    _reader: Reader<A, U>,
+struct Stream<D: Domain, A, U> {
+    _reader: Reader<D, A, U>,
     projection_mode: AttachMode,
     pull: Option<AbortHandle>,
 }
 
 // A changed role invalidates the complete unread suffix. The caller must
 // pull again, letting the server project from the last emitted position.
-fn current_projection(
+fn current_projection<D: Domain>(
     prior: &mut AttachMode,
     current: AttachMode,
-    candidate: Envelope<Event>,
-) -> Option<Envelope<Event>> {
+    candidate: Envelope<Event<D>>,
+) -> Option<Envelope<Event<D>>> {
     if *prior == current {
         Some(candidate)
     } else {
@@ -84,29 +96,29 @@ fn current_projection(
     }
 }
 
-struct Completion {
-    answer: Option<Frame>,
+struct Completion<D: Domain> {
+    answer: Option<Frame<D>>,
     replay: Option<AttachmentId>,
 }
 
-struct Owner<A, U> {
-    state: Shared<A, U>,
+struct Owner<D: Domain, A, U> {
+    state: Shared<D, A, U>,
     context: ConnectionContext,
-    readers: BTreeMap<AttachmentId, Stream<A, U>>,
-    events: JoinSet<BatchResult>,
-    commands: JoinSet<Completion>,
+    readers: BTreeMap<AttachmentId, Stream<D, A, U>>,
+    events: JoinSet<BatchResult<D>>,
+    commands: JoinSet<Completion<D>>,
     tail: Option<oneshot::Receiver<()>>,
 }
 
-impl<A, U> Drop for Owner<A, U> {
+impl<D: Domain, A, U> Drop for Owner<D, A, U> {
     fn drop(&mut self) {
         self.state.server.release_connection(self.context.id())
     }
 }
 
-impl<A, U> Owner<A, U>
+impl<D: Domain, A, U> Owner<D, A, U>
 where
-    A: Authorizer + Send + Sync + 'static,
+    A: Authorizer<D::Resource> + Send + Sync + 'static,
     U: Authenticator + Send + Sync + 'static,
 {
     async fn drive(&mut self, socket: &mut WebSocket) -> Result<(), ()> {
@@ -168,7 +180,11 @@ where
         }
     }
 
-    async fn complete(&mut self, socket: &mut WebSocket, completion: Completion) -> Result<(), ()> {
+    async fn complete(
+        &mut self,
+        socket: &mut WebSocket,
+        completion: Completion<D>,
+    ) -> Result<(), ()> {
         if let Some(id) = completion.replay {
             self.renew(id)
         }
@@ -223,7 +239,7 @@ where
         socket: &mut WebSocket,
         id: AttachmentId,
         pulled: tokio::time::Instant,
-        batch: Result<Vec<Envelope<Event>>, ProtocolError>,
+        batch: Result<Vec<Envelope<Event<D>>>, ProtocolError>,
     ) -> Result<(), ()> {
         let events = match batch {
             Ok(batch) if batch.is_empty() => {

@@ -5,13 +5,14 @@ mod auth;
 #[path = "support/ws.rs"]
 mod ws;
 
-use raep_client::{Client, MessageAssembler};
+use raep_client::Client;
 use raep_conformance::{
     reference_runtime::ReferenceRuntime,
     scenarios::{check_client_tool, check_replay, TraceError},
 };
+use raep_reference::MessageAssembler;
+use raep_reference::*;
 use raep_server::{ProtocolServer, ServerConfig};
-use raep_types::*;
 use std::{
     net::SocketAddr,
     num::NonZeroUsize,
@@ -27,14 +28,14 @@ async fn serve(host: &ReferenceRuntime, config: ServerConfig) -> (SocketAddr, Jo
 async fn serve_with_journal(
     host: &ReferenceRuntime,
     config: ServerConfig,
-    journal: Option<std::sync::Arc<raep_memory::MemoryJournal>>,
+    journal: Option<std::sync::Arc<raep_memory::MemoryJournal<ReferenceDomain>>>,
 ) -> (SocketAddr, JoinSet<()>) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis();
     host.advance_to(i64::try_from(now).unwrap());
-    let server = ProtocolServer::with_runtime(config, host.binding()).unwrap();
+    let server = ProtocolServer::<ReferenceDomain>::with_runtime(config, host.binding()).unwrap();
     let server = match journal {
         Some(journal) => server.with_durable_journal(journal),
         None => server,
@@ -234,6 +235,7 @@ async fn client_tool_reply_must_match_once_and_late_cancel_cannot_reopen_work() 
     let (address, mut tasks) = serve(&host, ServerConfig::default()).await;
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: ReferenceDomain::identity().unwrap(),
         capabilities: vec![AdvertisedCapability::Known(StandardCapability::ClientTools)],
     };
     let mut client: Connection = Client::connect(connect_carrier(address).await, offer, 8)

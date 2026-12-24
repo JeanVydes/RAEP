@@ -4,7 +4,7 @@ use raep_ports::{ArtifactStore, Authorization, Authorizer, ScopeCheck};
 
 #[test]
 fn memory_authorizer_and_artifact_store_are_explicit_adapters() {
-    use raep_types::{
+    use raep_reference::{
         Principal, ResourceRef, Scope, SessionId, StandardScope, SubjectId, TenantId,
     };
     let principal = Principal {
@@ -62,8 +62,10 @@ fn exact_close_resettlement_preserves_retention_and_requires_fence() {
             CloseSettlement, DurableAdmission, DurableSessionJournal, OperationIntent,
             OperationReservation,
         };
-        use raep_types::{InvocationId, Principal, ResourceRef, Response, SessionId, SubjectId};
-        let journal = MemoryJournal::with_capacity(8.try_into().unwrap());
+        use raep_reference::{
+            InvocationId, Principal, ReferenceDomain, ResourceRef, Response, SessionId, SubjectId,
+        };
+        let journal = MemoryJournal::<ReferenceDomain>::with_capacity(8.try_into().unwrap());
         let session = SessionId::generate();
         let key = OperationKey::new(
             Principal {

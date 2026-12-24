@@ -2,7 +2,7 @@
 //! durable recovery. It is never reconstructed from the current peer.
 use super::{AdmittedOperation, OperationIntent, OperationReceipt, Session};
 use raep_ports::{DurableAdmission, InvocationContext, PendingSubmission};
-use raep_types::CapabilitySet;
+use raep_types::{CapabilitySet, Domain};
 
 /// Only a reclaimed durable submission requires receipt-only dispatch.
 pub(crate) enum SubmissionPath {
@@ -12,11 +12,11 @@ pub(crate) enum SubmissionPath {
 
 /// Under the session permit, the journal's atomic decision must agree
 /// with the prepared projection. Never redispatch an inconsistent record.
-pub(super) fn path(
-    session: &Session,
-    result: &DurableAdmission,
-    receipt: &OperationReceipt,
-    intent: &OperationIntent,
+pub(super) fn path<D: Domain>(
+    session: &Session<D>,
+    result: &DurableAdmission<D>,
+    receipt: &OperationReceipt<D>,
+    intent: &OperationIntent<D>,
 ) -> Result<SubmissionPath, super::ServerError> {
     let OperationIntent::Submission { input, .. } = intent else {
         return Ok(SubmissionPath::Dispatch);
@@ -38,13 +38,13 @@ pub(super) fn path(
 }
 
 /// Called only after successful reservation, under the ordered session permit.
-pub(super) fn bind(
-    session: &Session,
-    receipt: &OperationReceipt,
-    intent: &OperationIntent,
-) -> Option<Box<CapabilitySet>> {
+pub(super) fn bind<D: Domain>(
+    session: &Session<D>,
+    receipt: &OperationReceipt<D>,
+    intent: &OperationIntent<D>,
+) -> Result<Option<Box<CapabilitySet>>, super::ServerError> {
     let OperationIntent::Submission { input, negotiated } = intent else {
-        return None;
+        return Ok(None);
     };
     let mut state = session.state();
     if let Some(existing) = state
@@ -52,19 +52,20 @@ pub(super) fn bind(
         .iter()
         .find(|pending| pending.key == receipt.key)
     {
-        return Some(Box::new(existing.negotiated.clone()));
+        return Ok(Some(Box::new(existing.negotiated.clone())));
     }
     state.submissions.push(PendingSubmission {
+        domain: D::identity().map_err(|_| super::ServerError::InvalidDurableBinding)?,
         key: receipt.key.clone(),
         fingerprint: receipt.fingerprint.clone(),
         input: input.as_ref().clone(),
         negotiated: negotiated.clone(),
     });
-    Some(Box::new(negotiated.clone()))
+    Ok(Some(Box::new(negotiated.clone())))
 }
 
-impl AdmittedOperation {
-    pub(crate) fn context(&self, peer: &CapabilitySet) -> InvocationContext {
+impl<D: Domain> AdmittedOperation<D> {
+    pub(crate) fn context(&self, peer: &CapabilitySet) -> InvocationContext<D::Resource> {
         InvocationContext::new(
             self.receipt.key.clone(),
             self.receipt.fingerprint.clone(),
