@@ -54,12 +54,6 @@ impl Domain for MinimalDomain {
             ContractVersion::new("1")?,
         ))
     }
-    fn compatible_with(peer: &DomainIdentity) -> bool {
-        let Ok(local) = Self::identity() else {
-            return false;
-        };
-        peer == &local
-    }
     type Agent = ();
     type AgentId = ();
     type Resource = ();

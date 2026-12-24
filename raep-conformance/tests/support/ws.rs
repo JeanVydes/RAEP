@@ -13,19 +13,19 @@ use std::{
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 pub(crate) async fn connect_carrier(address: SocketAddr) -> WebSocketCarrier {
-    let mut request = format!("ws://{address}/raep/v2/ws")
+    let mut request = format!("ws://{address}/raep/v3/ws")
         .into_client_request()
         .expect("valid test WebSocket URL");
     request
         .headers_mut()
-        .insert("Sec-WebSocket-Protocol", "raep.v2".parse().expect("header"));
+        .insert("Sec-WebSocket-Protocol", "raep.v3".parse().expect("header"));
     request
         .headers_mut()
         .insert("Authorization", "Bearer alice".parse().expect("header"));
     let (socket, response) = tokio_tungstenite::connect_async(request)
         .await
         .expect("WebSocket connects");
-    assert_eq!(response.headers()["Sec-WebSocket-Protocol"], "raep.v2");
+    assert_eq!(response.headers()["Sec-WebSocket-Protocol"], "raep.v3");
     WebSocketCarrier(socket)
 }
 

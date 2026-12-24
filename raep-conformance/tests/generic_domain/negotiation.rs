@@ -28,8 +28,8 @@ fn domain_identity_is_explicit_and_distinct_from_protocol_version() {
     assert_ne!(local.version.as_str(), WIRE_VERSION);
     assert_eq!(reference.name.as_str(), "raep.reference.agent");
     assert_ne!(local, reference);
-    assert!(ServiceDomain::compatible_with(&local));
-    assert!(!ServiceDomain::compatible_with(&reference));
+    assert_eq!(ServiceDomain::identity().unwrap(), local);
+    assert_ne!(local, reference);
 }
 
 #[test]

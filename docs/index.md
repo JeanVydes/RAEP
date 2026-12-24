@@ -1,4 +1,4 @@
-# Remote Agent Execution Protocol 2.0
+# Remote Agent Execution Protocol 3.0
 
 A client can discover an agent, submit work, answer an interaction and
 recover a disconnected stream. The host keeps its own execution strategy,
@@ -30,5 +30,5 @@ when testing a specific peer.
 ## Evaluate the implementation
 
 [Architecture and boundaries](https://github.com/JeanVydes/RAEP/blob/main/ARCHITECTURE.md) ·
-[RAEP 2.0 measurements](implementation/benchmarks.md) ·
+[RAEP 3.0 measurements](implementation/benchmarks.md) ·
 [Release procedure](https://github.com/JeanVydes/RAEP/blob/main/docs/release.md)

@@ -6,7 +6,7 @@ result. A second client can observe the same work without acquiring control.
 Neither client needs the host's prompt format, tool registry or database
 schema.
 
-**Status:** wire protocol **2.0** (draft); Rust packages **0.2.0**
+**Status:** wire protocol **3.0** (draft); Rust packages **0.2.0**
 (release candidate, not a publication announcement). These versions are
 independent. Match the protocol in negotiation, not by comparing Cargo
 versions.
@@ -65,7 +65,7 @@ sends this frame (illustrative ID and timestamp):
 
 ```json
 {
-  "header": {"id": "f1", "version": "2.0", "timestamp": 1700000000000, "metadata": null},
+  "header": {"id": "f1", "version": "3.0", "timestamp": 1700000000000, "metadata": null},
   "message": {"type": "request.discover", "payload": {}}
 }
 ```
@@ -86,15 +86,15 @@ for the vocabulary and the actual connection for support.
 
 ## Bindings and Rust components
 
-- **WebSocket:** upgrade at `/raep/v2/ws` with subprotocol `raep.v2`.
+- **WebSocket:** upgrade at `/raep/v3/ws` with subprotocol `raep.v3`.
   One text message carries one JSON frame. Correlated replies and unsolicited
   observations share the socket. Event metadata identifies the session and
   stream, not the attachment. Use separate sockets for simultaneous
   attachments to the same stream; do not guess which one to acknowledge.
-- **HTTP/SSE:** read hello from `/raep/v2/info`, POST negotiation and commands
-  to `/raep/v2/commands`, and read observations from an attachment-scoped
+- **HTTP/SSE:** read hello from `/raep/v3/info`, POST negotiation and commands
+  to `/raep/v3/commands`, and read observations from an attachment-scoped
   event stream. Authenticate every request. `Last-Event-ID` requests replay,
-  not acknowledgement. Explicitly DELETE `/raep/v2/connection` on shutdown.
+  not acknowledgement. Explicitly DELETE `/raep/v3/connection` on shutdown.
 
 Both bindings serve the same semantics. Choose the smallest boundary you need:
 

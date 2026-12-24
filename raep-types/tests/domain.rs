@@ -48,13 +48,6 @@ impl Domain for BareDomain {
         ))
     }
 
-    fn compatible_with(peer: &DomainIdentity) -> bool {
-        let Ok(local) = Self::identity() else {
-            return false;
-        };
-        peer.name == local.name && (peer.version == local.version || peer.version.as_str() == "0")
-    }
-
     type Agent = String;
     type AgentId = String;
     type Resource = String;
@@ -151,19 +144,18 @@ fn a_domain_marker_needs_no_clone_debug_partial_eq_eq_or_default() {
 }
 
 #[test]
-fn domain_identity_models_explicit_version_compatibility() {
+fn domain_identity_is_exact_name_and_version() {
     let current = BareDomain::identity().unwrap();
-    let previous = DomainIdentity::new(
+    let other_version = DomainIdentity::new(
         ExtensionName::new("raep.test.bare").unwrap(),
         ContractVersion::new("0").unwrap(),
     );
-    let future = DomainIdentity::new(
-        ExtensionName::new("raep.test.bare").unwrap(),
-        ContractVersion::new("2").unwrap(),
+    let other_name = DomainIdentity::new(
+        ExtensionName::new("raep.test.other").unwrap(),
+        ContractVersion::new("1").unwrap(),
     );
     assert_eq!(current.name.as_str(), "raep.test.bare");
     assert_eq!(current.version.as_str(), "1");
-    assert!(BareDomain::compatible_with(&current));
-    assert!(BareDomain::compatible_with(&previous));
-    assert!(!BareDomain::compatible_with(&future));
+    assert_ne!(current, other_version);
+    assert_ne!(current, other_name);
 }

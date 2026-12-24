@@ -53,7 +53,7 @@ async fn rejected_rewind_cannot_resume_an_unconfirmed_server_position() {
         .build()
         .unwrap()
         .get(format!(
-            "{origin}/raep/v2/sessions/{}/events",
+            "{origin}/raep/v3/sessions/{}/events",
             binding.session.as_str()
         ))
         .bearer_auth("alice")

@@ -81,7 +81,7 @@ To adapt that composition:
 ## Releasing an HTTP connection
 
 Authenticate each request. A connection ID is not a secret credential.
-Send an authenticated DELETE to `/raep/v2/connection` on shutdown. Closing
+Send an authenticated DELETE to `/raep/v3/connection` on shutdown. Closing
 an SSE response stops that reader, not the logical HTTP connection. Losing
 the client before DELETE must not consume capacity indefinitely.
 

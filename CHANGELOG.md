@@ -6,13 +6,13 @@ All notable changes to RAEP are recorded here. The project follows
 ## [Unreleased] — Rust 0.2.0 candidate
 
 The Rust version identifies the API and packages. The protocol negotiated by
-peers is **2.0**, not the Cargo version. See the [release procedure](docs/release.md).
+peers is **3.0**, not the Cargo version. See the [release procedure](docs/release.md).
 
 ### Breaking changes from the initial draft
 
 - The typed envelope, correlation rules and discovery contracts replace the
-  flat wire format. Peers must agree on the wire version; a 1.0 frame is not
-  a 2.0 request. Keep the [generated reference](docs/frame-index.md),
+  flat wire format. Peers must agree on the wire version; a 1.0 or 2.0 frame is not
+  a 3.0 request. Keep the [generated reference](docs/frame-index.md),
   [schemas](schemas.json) and [vectors](vectors.json) with the matching [RFC](rfc.md).
 - A session can carry independent executions. Operation identity includes
   its exact contract version. Host policy and runtime state stay outside

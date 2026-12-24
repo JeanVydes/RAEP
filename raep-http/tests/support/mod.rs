@@ -202,7 +202,7 @@ pub async fn post(
     id: Option<&ConnectionId>,
     frame: Frame,
 ) -> (StatusCode, Option<Frame>) {
-    let mut req = HttpRequest::post("/raep/v2/commands")
+    let mut req = HttpRequest::post("/raep/v3/commands")
         .header("authorization", format!("Bearer {token}"))
         .header("content-type", "application/json");
     if let Some(id) = id {

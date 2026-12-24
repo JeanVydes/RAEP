@@ -1,9 +1,8 @@
 # Rust release procedure
 
-The **0.2.0** candidate is a Rust package set, not a wire-version change
-or an assertion that any name has been reserved. The
-[RFC](https://github.com/JeanVydes/RAEP/blob/main/rfc.md) defines negotiation
-of protocol **2.0**. The crates use compatible 0.2 requirements for siblings.
+The **0.2.0** candidate is a Rust package set, independent of the wire
+version. The [RFC](https://github.com/JeanVydes/RAEP/blob/main/rfc.md) defines
+protocol **3.0**. The crates use compatible 0.2 requirements for siblings.
 Paths select the checkout during development; Cargo removes those paths from
 the registry manifests.
 

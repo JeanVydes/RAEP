@@ -270,7 +270,7 @@ async fn auth_deadline_and_frame_caps_fail_closed_without_disclosing_tokens() {
 async fn redirects_are_not_followed() {
     let app = axum::Router::new()
         .route(
-            "/raep/v2/info",
+            "/raep/v3/info",
             axum::routing::get(|| async { axum::response::Redirect::temporary("/other") }),
         )
         .route(

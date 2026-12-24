@@ -126,7 +126,7 @@ fn digest<D: Domain>(
         remaining: MAX_FINGERPRINT_INPUT_BYTES,
     };
     let mut payload = serde_json::to_value((
-        WireVersion::V2,
+        WireVersion::V3,
         domain,
         request.frame_kind(),
         key.resource(),

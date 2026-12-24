@@ -4584,7 +4584,7 @@
       "description": "Incompatible protocol baseline. No implicit downgrade.",
       "oneOf": [
         {
-          "const": "2.0",
+          "const": "3.0",
           "description": "Typed envelope baseline.",
           "type": "string"
         }

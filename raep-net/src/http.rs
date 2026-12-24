@@ -49,7 +49,7 @@ impl<D: Domain> Http<D> {
             _domain: PhantomData,
         };
         let response = http
-            .request(Method::GET, "/raep/v2/info")
+            .request(Method::GET, "/raep/v3/info")
             .send()
             .await
             .map_err(failure)?;
@@ -103,7 +103,7 @@ impl<D: Domain> Http<D> {
             _ => false,
         };
         let response = self
-            .request(Method::POST, "/raep/v2/commands")
+            .request(Method::POST, "/raep/v3/commands")
             .header(header::CONTENT_TYPE, "application/json")
             .body(text)
             .send()
@@ -174,7 +174,7 @@ impl<D: Domain> Http<D> {
             if matches!(session, "." | "..") {
                 return Err(Error::Protocol);
             }
-            let mut url = self.endpoint.url("/raep/v2/sessions");
+            let mut url = self.endpoint.url("/raep/v3/sessions");
             url.path_segments_mut()
                 .map_err(|_| Error::Configuration)?
                 .push(session)
@@ -213,7 +213,7 @@ impl<D: Domain> Http<D> {
         self.pending = None;
         if self.connection.is_some() {
             let response = self
-                .request(Method::DELETE, "/raep/v2/connection")
+                .request(Method::DELETE, "/raep/v3/connection")
                 .send()
                 .await
                 .map_err(failure)?;

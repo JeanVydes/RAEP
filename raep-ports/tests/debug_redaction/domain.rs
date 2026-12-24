@@ -62,9 +62,6 @@ impl Domain for SecretDomain {
             ContractVersion::new("1")?,
         ))
     }
-    fn compatible_with(peer: &DomainIdentity) -> bool {
-        Self::identity().is_ok_and(|local| peer == &local)
-    }
 
     type Agent = Secret;
     type AgentId = Secret;

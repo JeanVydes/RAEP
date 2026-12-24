@@ -128,8 +128,9 @@ pub trait PresentationVocabulary: DomainValue {
     /// negotiated capabilities and caller authorization. References without a
     /// more specific target must use `default_resource` (the view's resource).
     ///
-    /// Completeness is a domain obligation: RAEP cannot inspect an opaque
-    /// presentation value to discover an omitted operation reference.
+    /// Completeness and transient extraction cost are domain obligations:
+    /// RAEP cannot inspect an opaque presentation value to discover an
+    /// omitted reference, and only bounds the returned accepted list length.
     fn operations(
         &self,
         default_resource: &ResourceRef<Self::Resource>,
@@ -159,18 +160,6 @@ pub trait Domain: Sized + 'static {
     /// # Errors
     /// Returns an identifier error if the declared name or version is invalid.
     fn identity() -> Result<DomainIdentity, IdentifierError>;
-
-    /// Whether this domain accepts a peer's declared domain identity.
-    ///
-    /// The default requires exact equality of `name` and `version`. A domain
-    /// that intentionally accepts another version must override this with an
-    /// explicit bidirectional compatibility contract covering every payload
-    /// it may exchange; returning true does not authorize any operation.
-    /// Returning false rejects negotiation before a connection can admit
-    /// domain-dependent requests.
-    fn compatible_with(peer: &DomainIdentity) -> bool {
-        Self::identity().is_ok_and(|local| peer == &local)
-    }
 
     /// Public agent representation returned by discovery.
     type Agent: DomainValue;

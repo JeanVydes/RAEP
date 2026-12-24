@@ -183,12 +183,12 @@ fn domain_identity_is_negotiated_before_reference_payloads() {
     let old_scoped = serde_json::json!({"scoped_create":{"agent":"agent","evidence":[0]}});
     assert!(serde_json::from_value::<raep_reference::SessionTarget>(old_scoped).is_err());
     let old_negotiation = serde_json::json!({
-        "header":{"version":"2.0","id":"n","timestamp":1,"metadata":null},
+        "header":{"version":"3.0","id":"n","timestamp":1,"metadata":null},
         "message":{"type":"control.negotiate","payload":{"client":"old","capabilities":[]}}
     });
     assert!(serde_json::from_value::<raep_reference::Frame>(old_negotiation).is_err());
     let negotiation = serde_json::json!({
-        "header":{"version":"2.0","id":"n","timestamp":1,"metadata":null},
+        "header":{"version":"3.0","id":"n","timestamp":1,"metadata":null},
         "message":{"type":"control.negotiate","payload":{"client":"old",
             "domain":{"name":"raep.reference.agent","version":"1"},"capabilities":[]}}
     });

@@ -112,7 +112,7 @@ async fn interrupted_ws_read_flushes_ping_and_preserves_abnormal_close() {
             let close = close.clone();
             move |upgrade: WebSocketUpgrade| async move {
                 upgrade
-                    .protocols(["raep.v2"])
+                    .protocols(["raep.v3"])
                     .on_upgrade(move |mut socket| async move {
                         let body = bytes::Bytes::from_static(b"probe");
                         socket.send(Ws::Ping(body.clone())).await.unwrap();
@@ -132,7 +132,7 @@ async fn interrupted_ws_read_flushes_ping_and_preserves_abnormal_close() {
                     })
             }
         };
-        let app = axum::Router::new().route("/raep/v2/ws", axum::routing::get(handler));
+        let app = axum::Router::new().route("/raep/v3/ws", axum::routing::get(handler));
         let (origin, _tasks) = serve(app).await;
         let mut raw = Endpoint::new(&origin, "alice")
             .unwrap()

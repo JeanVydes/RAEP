@@ -1,4 +1,4 @@
-# RAEP 2.0 benchmarks
+# RAEP 3.0 benchmarks
 
 Current protocol baseline: [`fa9c106e0eda1b035c51c9f38a03614683a69d53`](https://github.com/JeanVydes/RAEP/commit/fa9c106e0eda1b035c51c9f38a03614683a69d53), 2026-12-13 UTC. This is a pinned baseline, not a measurement of every later commit. See the [raw samples and estimates](benchmarks-fa9c106.json) and the [workload definitions](https://github.com/JeanVydes/RAEP/blob/fa9c106e0eda1b035c51c9f38a03614683a69d53/benches/README.md).
 

@@ -36,11 +36,11 @@ pub trait WireMessage: sealed::Sealed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum WireVersion {
     /// Typed envelope baseline.
-    #[serde(rename = "2.0")]
-    V2,
+    #[serde(rename = "3.0")]
+    V3,
 }
 /// Serialized protocol baseline.
-pub const WIRE_VERSION: &str = "2.0";
+pub const WIRE_VERSION: &str = "3.0";
 
 /// Mandatory correlation for every response.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -91,7 +91,7 @@ impl<M: WireMessage> Envelope<M> {
     pub fn new(id: FrameId, timestamp: i64, metadata: M::Metadata, message: M) -> Self {
         Self {
             header: Header {
-                version: WireVersion::V2,
+                version: WireVersion::V3,
                 id,
                 timestamp,
                 metadata,

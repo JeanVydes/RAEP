@@ -60,7 +60,7 @@ async fn post(
     frame: &Frame<ServiceDomain>,
 ) -> (StatusCode, Option<Frame<ServiceDomain>>) {
     let bytes = WebSocketCodec::new(1_048_576).encode(frame).unwrap();
-    let mut request = Http::post("/raep/v2/commands")
+    let mut request = Http::post("/raep/v3/commands")
         .header("authorization", "Bearer alice")
         .header("content-type", "application/json");
     if let Some(id) = connection {

@@ -1,4 +1,4 @@
-# RAEP 2.0 wire reference
+# RAEP 3.0 wire reference
 
 <!-- Generated from the wire declarations. Do not edit. -->
 

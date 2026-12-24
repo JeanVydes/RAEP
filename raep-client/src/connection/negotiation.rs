@@ -47,7 +47,7 @@ pub(crate) async fn negotiate<D: Domain, C: Carrier<D>>(
     if hello.limits.max_frame_bytes == 0 {
         return Err(ConnectError::Negotiation);
     }
-    if hello.domain.name != local.name || !D::compatible_with(&hello.domain) {
+    if hello.domain != local {
         return Err(ConnectError::DomainMismatch);
     }
     let control = Envelope::new(

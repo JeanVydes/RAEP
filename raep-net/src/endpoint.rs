@@ -95,7 +95,7 @@ impl Endpoint {
         Ok(self)
     }
 
-    /// Open a WS carrier with the RAEP 2 subprotocol. Call Client::connect next.
+    /// Open a WS carrier with the RAEP 3 subprotocol. Call Client::connect next.
     ///
     /// # Errors
     /// Fails on timeout, TLS, transport or subprotocol mismatch.

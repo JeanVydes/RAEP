@@ -13,7 +13,7 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
 };
 
-const PROTOCOL: &str = "raep.v2";
+const PROTOCOL: &str = "raep.v3";
 enum Flush {
     Pong,
     Close { normal: bool },
@@ -26,7 +26,7 @@ pub(super) struct Socket {
 
 impl Socket {
     pub(super) async fn open(endpoint: &Endpoint) -> Result<Self> {
-        let mut url = endpoint.url("/raep/v2/ws");
+        let mut url = endpoint.url("/raep/v3/ws");
         let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
         url.set_scheme(scheme).map_err(|_| Error::Configuration)?;
         let mut request = url

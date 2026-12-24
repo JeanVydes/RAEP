@@ -139,7 +139,7 @@ struct HttpPeer {
 impl HttpPeer {
     async fn start(host: &ReferenceRuntime, policy: Policy) -> Self {
         let router = app(host.binding(), policy.clone(), policy);
-        let info = Http::get("/raep/v2/info")
+        let info = Http::get("/raep/v3/info")
             .header("authorization", "Bearer alice")
             .body(Body::empty())
             .unwrap();
@@ -171,7 +171,7 @@ impl HttpPeer {
         }
     }
     async fn post(router: &Router, connection: Option<&ConnectionId>, frame: Frame) -> HttpReply {
-        let mut req = Http::post("/raep/v2/commands")
+        let mut req = Http::post("/raep/v3/commands")
             .header("authorization", "Bearer alice")
             .header("content-type", "application/json");
         if let Some(id) = connection {
@@ -208,7 +208,7 @@ impl HttpPeer {
         Self::send(&self.router, &self.connection, command, status).await
     }
     async fn subscribe(&self, after: Option<&str>) -> HttpReply {
-        let mut req = Http::get(format!("/raep/v2/sessions/{}/events", self.binding.session))
+        let mut req = Http::get(format!("/raep/v3/sessions/{}/events", self.binding.session))
             .header("authorization", "Bearer alice")
             .header("x-raep-attachment-id", self.binding.attachment.as_str())
             .header("x-raep-connection-id", self.connection.as_str());

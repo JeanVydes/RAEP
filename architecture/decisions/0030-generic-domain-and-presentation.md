@@ -64,9 +64,9 @@ presentation validation know tables, forms, Markdown and charts.
 
 `Domain::identity() -> Result<DomainIdentity, IdentifierError>` returns a
 namespaced `name: ExtensionName` and an exact opaque `version: ContractVersion`.
-`Domain::compatible_with(&DomainIdentity)` is the explicit compatibility policy
-between vocabulary versions; exact names are always required. `DomainIdentity`
-is distinct from `WIRE_VERSION` (`2.0`).
+Exact equality of both domain name and version is required; there is no
+cross-version compatibility mechanism. `DomainIdentity` is distinct from
+`WIRE_VERSION` (`3.0`).
 
 - `Hello`, `Negotiate` and `Welcome` carry `domain: DomainIdentity`.
   `ProtocolServer<D>` validates its own identity during construction,
@@ -81,7 +81,7 @@ is distinct from `WIRE_VERSION` (`2.0`).
   `DurableStorageError::Integrity`. Recovered state is validated before use,
   without deleting or reinterpreting stored data. Durable journal
   implementations must persist and verify this metadata.
-- Live `compatible_with` negotiation never authorizes interpreting previously
+- Negotiated domain identity never authorizes interpreting previously
   persisted values under another domain/version; persisted state requires exact
   identity unless an explicit external migration exists.
 
@@ -248,8 +248,8 @@ reconciliation.
 
 ### Wire and schemas
 
-This is an intentionally breaking wire/API change under the existing wire
-version `2.0` (no new version was invented):
+Jean authorized the final closure as RAEP wire version `3.0` (the previous
+2.0 candidate is not supported):
 
 - Agent descriptors become `{"agent": <domain agent>, "resources": [...]}`
   instead of fixed `id`/`name`/`description` fields.

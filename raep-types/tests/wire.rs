@@ -18,7 +18,7 @@ fn envelope_uses_wire_field_names() -> Result<(), serde_json::Error> {
     ));
     let mut wire = serde_json::to_value(&frame)?;
     assert_eq!(wire["message"]["type"], "request.discover");
-    assert_eq!(wire["header"]["version"], "2.0");
+    assert_eq!(wire["header"]["version"], "3.0");
     assert_eq!(serde_json::from_value::<Frame>(wire.clone())?, frame);
     wire["message"]["type"] = json!("request.cancel");
     assert!(serde_json::from_value::<Frame>(wire).is_err());
@@ -129,4 +129,13 @@ fn scoped_create_evidence_is_bounded_and_redacted() {
     assert!(serde_json::from_value::<AdmissionEvidence>(json!([])).is_err());
     let excessive = AdmissionEvidence::MAX_BYTES.checked_add(1).unwrap();
     assert!(serde_json::from_value::<AdmissionEvidence>(json!(vec![0; excessive])).is_err());
+}
+
+#[test]
+fn previous_wire_version_is_rejected() {
+    let wire = json!({
+        "header":{"version":"2.0","id":"f","timestamp":1,"metadata":null},
+        "message":{"type":"request.discover","payload":{}}
+    });
+    assert!(serde_json::from_value::<Frame>(wire).is_err());
 }

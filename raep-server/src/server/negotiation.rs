@@ -49,7 +49,7 @@ impl<D: Domain> ProtocolServer<D> {
         now_millis: i64,
         claim_before: Option<i64>,
     ) -> Result<(ConnectionContext, Welcome), ConnectionError> {
-        if offer.domain.name != self.domain.name || !D::compatible_with(&offer.domain) {
+        if offer.domain != self.domain {
             return Err(ConnectionError::DomainMismatch);
         }
         let installed = self.installed();

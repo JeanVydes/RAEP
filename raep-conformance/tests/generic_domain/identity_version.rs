@@ -13,12 +13,6 @@ impl Domain for ServiceV2 {
             ContractVersion::new("2")?,
         ))
     }
-    fn compatible_with(peer: &DomainIdentity) -> bool {
-        let Ok(local) = Self::identity() else {
-            return false;
-        };
-        peer.name == local.name && (peer.version == local.version || peer.version.as_str() == "1")
-    }
 
     type Agent = <ServiceDomain as Domain>::Agent;
     type AgentId = <ServiceDomain as Domain>::AgentId;

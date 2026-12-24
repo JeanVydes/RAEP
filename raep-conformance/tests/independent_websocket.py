@@ -113,7 +113,7 @@ def accept_websocket(connection):
         headers[name.lower()] = value.strip()
     else:
         raise AssertionError("oversized upgrade headers")
-    assert headers.get("sec-websocket-protocol") == "raep.v2", "RAEP subprotocol missing"
+    assert headers.get("sec-websocket-protocol") == "raep.v3", "RAEP subprotocol missing"
     assert headers.get("authorization") == "Bearer alice", "authentication failed"
     key = headers.get("sec-websocket-key")
     assert key, "WebSocket key missing"
@@ -123,7 +123,7 @@ def accept_websocket(connection):
         "Upgrade: websocket\r\n"
         "Connection: Upgrade\r\n"
         f"Sec-WebSocket-Accept: {accept}\r\n"
-        "Sec-WebSocket-Protocol: raep.v2\r\n\r\n"
+        "Sec-WebSocket-Protocol: raep.v3\r\n\r\n"
     )
     connection.sendall(response.encode("ascii"))
     return WebSocket(connection, file, client_side=False)
@@ -144,7 +144,7 @@ def connect_websocket(url, token):
         f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\n"
         "Upgrade: websocket\r\nConnection: Upgrade\r\n"
         f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
-        "Sec-WebSocket-Protocol: raep.v2\r\n"
+        "Sec-WebSocket-Protocol: raep.v3\r\n"
         f"Authorization: Bearer {token}\r\n\r\n"
     )
     connection.sendall(request.encode("ascii"))
@@ -162,7 +162,7 @@ def connect_websocket(url, token):
     assert " 101 " in status, f"upgrade failed: {status}"
     expected = base64.b64encode(hashlib.sha1((key + GUID).encode("ascii")).digest()).decode("ascii")
     assert headers.get("sec-websocket-accept") == expected, "invalid WebSocket accept key"
-    assert headers.get("sec-websocket-protocol") == "raep.v2", "server did not select raep.v2"
+    assert headers.get("sec-websocket-protocol") == "raep.v3", "server did not select raep.v3"
     return WebSocket(connection, file, client_side=True)
 
 
@@ -174,7 +174,7 @@ DOMAIN = {"name": "raep.reference.agent", "version": "1"}
 def send(ws, kind, payload, metadata=None):
     identifier = f"python-frame-{next(IDS)}"
     ws.send(json.dumps({
-        "header": {"version": "2.0", "id": identifier,
+        "header": {"version": "3.0", "id": identifier,
                    "timestamp": time.time_ns() // 1_000_000, "metadata": metadata},
         "message": {"type": kind, "payload": payload},
     }))
@@ -185,7 +185,7 @@ def receive(ws, kind=None):
     frame = ws.receive()
     assert frame is not None, f"closed while awaiting {kind}"
     header, message = frame["header"], frame["message"]
-    assert header["version"] == "2.0" and header["id"], header
+    assert header["version"] == "3.0" and header["id"], header
     assert isinstance(header["timestamp"], int)
     if kind is not None:
         assert message["type"] == kind, message

@@ -1,7 +1,7 @@
 # ADR-0033 - Redacted diagnostics and presentation hardening
 
 **Status:** accepted in code; independent review pending
-**Wire version:** remains RAEP `2.0` (version change is reserved to Jean)
+**Wire version:** is RAEP `3.0`
 
 ## Context
 
@@ -63,8 +63,10 @@ incorrectly when `root` and `fallback` both exist.
 - `LimitWriter` enforces `max_bytes` (and metadata character bounds)
   incrementally, aborting before a full serialized view is allocated.
 - `ValidatedView::new` rejects more than `limits.max_nodes` operation
-  references with `PresentationError::TooManyNodes`, bounding extraction
-  cardinality even for a domain that emits too many references.
+  references with `PresentationError::TooManyNodes`, bounding the accepted
+  cardinality. The domain returns a `Vec` before this check, so the domain must
+  also bound its own extraction work; RAEP cannot prevent transient allocation
+  inside a defective domain implementation.
 - Tests:
   - `raep-types/tests/profiles/view_limits.rs::root_and_fallback_share_one_aggregate_node_budget`
   - `raep-types/tests/minimal_domain.rs::operation_reference_cardinality_is_bounded_by_max_nodes`
@@ -75,29 +77,27 @@ incorrectly when `root` and `fallback` both exist.
 - `scripts/verify.sh` runs the standalone fixture:
   `raep-conformance/tests/external_consumer`
   with `CARGO_TARGET_DIR="$PWD/target/external-consumer"` and `--locked`.
-- `scripts/check_external_consumer.py` verifies that its direct normal
-  dependencies are exactly `raep-client`, `raep-net` and `service-domain`, and
-  that the normal dependency graph contains no server, storage, conformance or
-  reference-domain package.
+- `scripts/check_external_consumer.py` runs
+  `cargo metadata --locked --filter-platform <host>` (without `--offline`) and
+  verifies the resolved package identities, direct normal dependencies
+  (`raep-client`, `raep-net`, `service-domain`), and that the resolved normal
+  graph contains no server, storage, conformance or reference-domain package.
 - The fixture's consumer code imports only `raep_client::types` and its domain;
   `raep-net` is an explicit transport dependency. Dev-dependencies host the
   loopback server used by the integration test.
 
 ### 5. Domain identity compatibility (GD-R24)
 
-- `Domain::compatible_with` now has an exact name+version default.
-- Overriding it is an explicit semantic compatibility decision; production
-  reference/service domains use exact equality.
-- ADR-0032 documents the bidirectional compatibility obligations and the
-  recommendation to require exact equality until Jean decides the policy.
-- `DomainIdentity` remains separate from `WIRE_VERSION`.
+- `Domain::compatible_with` was removed after Jean's final closure decision.
+- Exact equality of domain name and version is required by the protocol.
+- `DomainIdentity` remains separate from `WIRE_VERSION` (`3.0`).
 
 ### 6. Wire version (GD-R28)
 
-- No wire version change was made.
-- No legacy fallback was added.
-- The final decision remains reserved to Jean. The incompatibility is
-  documented in ADR-0030 and ADR-0032 and is not hidden by negotiation.
+- Jean authorized RAEP wire version `3.0`.
+- No legacy fallback or adapter was added.
+- Old `2.0` frames are rejected and no legacy compatibility is provided. The
+  incompatibility is documented in ADR-0030 and ADR-0032.
 
 ## Consequences
 
@@ -108,4 +108,4 @@ incorrectly when `root` and `fallback` both exist.
   incrementally.
 - The external consumer property is enforced by hosted CI instead of a manual
   command.
-- Independent review and the wire-version decision remain pending.
+- Independent review remains pending.

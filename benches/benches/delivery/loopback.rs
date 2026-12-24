@@ -33,10 +33,10 @@ async fn request(peer: &mut Peer, request: Request) -> Response {
 }
 
 async fn connect(address: SocketAddr) -> Peer {
-    let mut upgrade = measured(format!("ws://{address}/raep/v2/ws").into_client_request());
+    let mut upgrade = measured(format!("ws://{address}/raep/v3/ws").into_client_request());
     upgrade
         .headers_mut()
-        .insert("Sec-WebSocket-Protocol", measured("raep.v2".parse()));
+        .insert("Sec-WebSocket-Protocol", measured("raep.v3".parse()));
     upgrade.headers_mut().insert(
         "Authorization",
         measured(format!("Bearer {}", auth::TOKEN).parse()),
@@ -47,7 +47,7 @@ async fn connect(address: SocketAddr) -> Peer {
             .headers()
             .get("Sec-WebSocket-Protocol")
             .and_then(|v| v.to_str().ok()),
-        Some("raep.v2")
+        Some("raep.v3")
     );
     let offer = Negotiate {
         client: ClientId::generate(),

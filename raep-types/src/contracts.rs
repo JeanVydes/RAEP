@@ -75,7 +75,7 @@ fn principal_tenant_boundary_is_not_a_delimiter() -> Result<(), serde_json::Erro
 
 #[test]
 fn mandatory_correlation_and_direction() {
-    let response = json!({"header":{"version":"2.0","timestamp":1,"id":"a","metadata":null},"message":{"type":"response.accepted","payload":{"execution":"e"}}});
+    let response = json!({"header":{"version":"3.0","timestamp":1,"id":"a","metadata":null},"message":{"type":"response.accepted","payload":{"execution":"e"}}});
     assert!(serde_json::from_value::<Frame>(response).is_err());
 }
 
@@ -148,7 +148,7 @@ fn replay_rejection_preserves_an_empty_retained_window() -> Result<(), serde_jso
 #[test]
 fn a_view_read_never_falls_back_to_core_resource_access() -> Result<(), serde_json::Error> {
     let mut frame = json!({
-        "header":{"version":"2.0","timestamp":1,"id":"f","metadata":null},
+        "header":{"version":"3.0","timestamp":1,"id":"f","metadata":null},
         "message":{"type":"request.presentation","payload":{"attachment":"a","resource":{"session":"s"}}}
     });
     let read = serde_json::from_value::<Frame>(frame.clone())?;

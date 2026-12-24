@@ -1,6 +1,6 @@
 # RAEP: remote interaction with agents
 
-**RAEP 2.0 · Draft specification.** The [wire reference](docs/frame-index.md)
+**RAEP 3.0 · Draft specification.** The [wire reference](docs/frame-index.md)
 identifies the accepted version, message kinds, optional mechanisms and their
 dependencies. The [JSON Schema](schemas.json) is the generated schema for the
 reference domain (`raep_reference::ReferenceDomain`), including discriminators,
@@ -77,7 +77,7 @@ access to a runtime object.
 ## 3. Version and negotiation
 
 Every header, including the first handshake frame, MUST carry the exact
-string `"2.0"`. Reject other versions and incompatible envelope shapes
+string `"3.0"`. Reject other versions and incompatible envelope shapes
 before admission. There is no implicit downgrade or alias translation.
 The route, WebSocket subprotocol, implementation's `server_version`, library
 release and individual operation contract versions do not select or
@@ -91,16 +91,15 @@ initial offer or the client's offer as agreed support.
 
 Domain vocabulary identity is negotiated explicitly: Hello, Negotiate and
 Welcome carry `domain: {"name": <namespaced name>, "version": <exact opaque
-version>}`. The domain name is independent of the RAEP wire version and is
-stable across vocabulary versions; the domain decides compatibility between
-versions through its typed contract. A client MUST reject an incompatible
-server identity before sending a domain-dependent request, and a server MUST
-reject an incompatible client identity before Welcome or any admission.
-Reconnect negotiates again and repeats the check. A successful decode or a
-matching JSON Schema does not prove semantic compatibility. RAEP 2.0 does not
-provide legacy-domain fallback; both peers MUST use a compatible `Domain`
-contract. `schemas.json` describes only the reference domain. Persisted state
-carries its exact creating domain identity and MUST be rejected, not
+version>}`. The domain name and version are independent of the RAEP wire
+version. The protocol requires exact equality of both name and version: a
+client MUST reject a server Hello whose identity differs from its local
+identity before sending a domain-dependent request, and a server MUST reject a
+client Negotiate whose identity differs from its local identity before Welcome
+or any admission. No cross-version compatibility, adapter, fallback or
+schema-based equivalence is negotiated. Reconnect negotiates again and repeats
+the exact check. `schemas.json` describes only the reference domain. Persisted
+state carries its exact creating domain identity and MUST be rejected, not
 reinterpreted, when opened by another identity or vocabulary version.
 
 Start with installed mechanisms enabled by configuration. Intersect with the
@@ -248,20 +247,20 @@ The authenticated server offers Core. The client accepts it, and the
 server issues a connection ID.
 
 ```json
-{"header":{"version":"2.0","id":"h","timestamp":1700000000000,"metadata":null},
+{"header":{"version":"3.0","id":"h","timestamp":1700000000000,"metadata":null},
  "message":{"type":"control.hello","payload":{"server_version":"sample",
  "domain":{"name":"raep.reference.agent","version":"1"},"capabilities":[],
  "limits":{"max_frame_bytes":65536,"replay_buffer_events":10}}}}
 ```
 
 ```json
-{"header":{"version":"2.0","id":"n","timestamp":1700000000001,"metadata":null},
+{"header":{"version":"3.0","id":"n","timestamp":1700000000001,"metadata":null},
  "message":{"type":"control.negotiate","payload":{"client":"c",
  "domain":{"name":"raep.reference.agent","version":"1"},"capabilities":[]}}}
 ```
 
 ```json
-{"header":{"version":"2.0","id":"w","timestamp":1700000000002,"metadata":null},
+{"header":{"version":"3.0","id":"w","timestamp":1700000000002,"metadata":null},
  "message":{"type":"control.welcome","payload":{"connection":"k",
  "domain":{"name":"raep.reference.agent","version":"1"},"capabilities":{"standard":[],"extensions":[]}}}}
 ```
@@ -271,13 +270,13 @@ reference domain's agent ID). It creates a session and acquires control. No
 position has been allocated yet.
 
 ```json
-{"header":{"version":"2.0","id":"a","timestamp":1700000000003,"metadata":null},
+{"header":{"version":"3.0","id":"a","timestamp":1700000000003,"metadata":null},
  "message":{"type":"request.attach","payload":{"target":{"create":"agent"},"invocation":"i1",
  "access":"acquire_controller","after":null}}}
 ```
 
 ```json
-{"header":{"version":"2.0","id":"b","timestamp":1700000000004,"metadata":{"request":"a"}},
+{"header":{"version":"3.0","id":"b","timestamp":1700000000004,"metadata":{"request":"a"}},
  "message":{"type":"response.attached","payload":{"session":"s1","attachment":"a1",
  "mode":"controller","stream":"s","high_water":null}}}
 ```
@@ -286,25 +285,25 @@ The client submits work. The response answers frame `q`; it does not settle
 execution `e`. The first event is processed and acknowledged independently.
 
 ```json
-{"header":{"version":"2.0","id":"q","timestamp":1700000000005,"metadata":null},
+{"header":{"version":"3.0","id":"q","timestamp":1700000000005,"metadata":null},
  "message":{"type":"request.submit","payload":{"attachment":"a1","invocation":"i2",
  "message":{"id":"m","content":[{"text":"Hello"}]}}}}
 ```
 
 ```json
-{"header":{"version":"2.0","id":"r","timestamp":1700000000006,"metadata":{"request":"q"}},
+{"header":{"version":"3.0","id":"r","timestamp":1700000000006,"metadata":{"request":"q"}},
  "message":{"type":"response.accepted","payload":{"execution":"e"}}}
 ```
 
 ```json
-{"header":{"version":"2.0","id":"v","timestamp":1700000000007,
+{"header":{"version":"3.0","id":"v","timestamp":1700000000007,
  "metadata":{"session":"s1","position":{"stream":"s","sequence":1},"request":"q"}},
  "message":{"type":"event.execution","payload":{"execution_id":"e",
  "observation":{"kind":"lifecycle","value":{"phase":"admitted"}}}}}
 ```
 
 ```json
-{"header":{"version":"2.0","id":"k1","timestamp":1700000000008,"metadata":null},
+{"header":{"version":"3.0","id":"k1","timestamp":1700000000008,"metadata":null},
  "message":{"type":"control.ack","payload":{"attachment":"a1","position":{"stream":"s","sequence":1}}}}
 ```
 
@@ -602,7 +601,7 @@ alone cannot confirm a semantic effect.
 
 ### WebSocket
 
-Upgrade at `/raep/v2/ws` with subprotocol `raep.v2`. Require successful
+Upgrade at `/raep/v3/ws` with subprotocol `raep.v3`. Require successful
 subprotocol selection. Exchange one JSON frame per text message. The server
 sends hello, the client replies with negotiate, and the server sends welcome.
 Reject binary application messages. WebSocket ping and pong are not RAEP
@@ -638,16 +637,16 @@ or guarantee that the attachment is still authorized.
 
 ### HTTP and server-sent events
 
-Obtain hello with GET `/raep/v2/info`. POST the negotiate frame as
-`application/json` to `/raep/v2/commands` to obtain welcome. POST subsequent
+Obtain hello with GET `/raep/v3/info`. POST the negotiate frame as
+`application/json` to `/raep/v3/commands` to obtain welcome. POST subsequent
 commands to the same resource with `x-raep-connection-id` set to the identity
-from welcome. Use GET `/raep/v2/sessions/{session_id}/events` with
+from welcome. Use GET `/raep/v3/sessions/{session_id}/events` with
 `Accept: text/event-stream`, that connection header and
 `x-raep-attachment-id` identifying the current binding. Decode each SSE data
 value as a JSON frame, not one frame per TCP read. Authenticate each request
 and bind the connection to the same principal. Neither header is a credential.
 End delivery when either the connection authority or the GET credential
-expires. Authenticate DELETE `/raep/v2/connection` with the current bearer
+expires. Authenticate DELETE `/raep/v3/connection` with the current bearer
 and `x-raep-connection-id`. Success (204) releases only that connection and
 its attachments; it does not close sessions or cancel running work.
 

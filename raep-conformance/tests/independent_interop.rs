@@ -93,7 +93,7 @@ async fn finish(mut child: ChildGuard) {
 
 async fn python_client(address: SocketAddr, mode: &str) {
     let child = peer(mode)
-        .arg(format!("ws://{address}/raep/v2/ws"))
+        .arg(format!("ws://{address}/raep/v3/ws"))
         .arg(TOKEN)
         .spawn()
         .expect("Python client starts");

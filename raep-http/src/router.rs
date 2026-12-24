@@ -15,7 +15,7 @@ use raep_types::Domain;
 use std::sync::Arc;
 
 /// WebSocket subprotocol required by this wire version.
-pub const WEBSOCKET_PROTOCOL: &str = "raep.v2";
+pub const WEBSOCKET_PROTOCOL: &str = "raep.v3";
 
 /// All operations, resource reads and controls share the same command endpoint.
 pub fn router<D, A, U>(state: Shared<D, A, U>) -> Router
@@ -25,12 +25,12 @@ where
     U: raep_ports::Authenticator + Send + Sync + 'static,
 {
     Router::new()
-        .route("/raep/v2/ws", get(websocket::upgrade::<D, A, U>))
-        .route("/raep/v2/connection", delete(commands::release::<D, A, U>))
-        .route("/raep/v2/info", get(commands::info::<D, A, U>))
-        .route("/raep/v2/commands", post(commands::commands::<D, A, U>))
+        .route("/raep/v3/ws", get(websocket::upgrade::<D, A, U>))
+        .route("/raep/v3/connection", delete(commands::release::<D, A, U>))
+        .route("/raep/v3/info", get(commands::info::<D, A, U>))
+        .route("/raep/v3/commands", post(commands::commands::<D, A, U>))
         .route(
-            "/raep/v2/sessions/{session_id}/events",
+            "/raep/v3/sessions/{session_id}/events",
             get(sse::events::<D, A, U>),
         )
         .layer(DefaultBodyLimit::max(state.frame_bytes))

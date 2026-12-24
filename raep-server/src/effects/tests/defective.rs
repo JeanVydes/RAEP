@@ -13,9 +13,6 @@ impl Domain for DefectiveDomain {
     fn identity() -> Result<rt::DomainIdentity, rt::IdentifierError> {
         ReferenceDomain::identity()
     }
-    fn compatible_with(peer: &rt::DomainIdentity) -> bool {
-        ReferenceDomain::compatible_with(peer)
-    }
 
     type Agent = <ReferenceDomain as Domain>::Agent;
     type AgentId = <ReferenceDomain as Domain>::AgentId;
