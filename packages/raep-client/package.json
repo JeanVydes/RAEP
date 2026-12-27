@@ -1,0 +1,20 @@
+{
+  "name": "@raep/client",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Domain-agnostic TypeScript facade for RAEP WASM domain bindings.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/client.test.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

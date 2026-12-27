@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  RaepClient,
+  RaepClientError,
+  closeCookieSession,
+  eventStream,
+  resolveEndpoints,
+} from "../src/index.ts";
+import type { DomainAdapter, RaepConnection } from "../src/index.ts";
+
+function fakeConnection(
+  domain: { name: string; version: string },
+  items: readonly string[],
+): RaepConnection<string> & { closed: number } {
+  let index = 0;
+  const conn = {
+    domain,
+    closed: 0,
+    async nextEvent(): Promise<string | null> {
+      if (index >= items.length) {
+        return null;
+      }
+      const next = items[index] ?? null;
+      index += 1;
+      return next;
+    },
+    events(): AsyncIterable<string> {
+      return eventStream(() => conn.nextEvent());
+    },
+    async close(): Promise<void> {
+      conn.closed += 1;
+    },
+    async [Symbol.asyncDispose](): Promise<void> {
+      await conn.close();
+    },
+  };
+  return conn;
+}
+
+test("resolveEndpoints rejects credentials, query strings, fragments, and bad schemes", () => {
+  assert.deepEqual(resolveEndpoints("https://daemon.example/"), {
+    httpBaseUrl: "https://daemon.example",
+    wsUrl: "wss://daemon.example/raep/v3/ws",
+  });
+  assert.deepEqual(resolveEndpoints("ws://127.0.0.1:8080/raep/v3/ws"), {
+    httpBaseUrl: "http://127.0.0.1:8080",
+    wsUrl: "ws://127.0.0.1:8080/raep/v3/ws",
+  });
+  for (const bad of [
+    "https://user:pass@daemon.example",
+    "https://daemon.example?token=secret",
+    "https://daemon.example#frag",
+    "ftp://daemon.example",
+    "not-a-url",
+  ]) {
+    assert.throws(
+      () => resolveEndpoints(bad),
+      (err: unknown) => err instanceof RaepClientError && err.kind === "configuration",
+    );
+  }
+});
+
+test("RaepClient.connect mints cookie session, validates domain, and iterates events", async () => {
+  const seen: Array<{ url: string; method: string; auth: string | null; credentials: string | undefined }> = [];
+  const fetchImpl: typeof globalThis.fetch = async (input, init) => {
+    const headers = new Headers(init?.headers);
+    seen.push({
+      url: String(input),
+      method: init?.method ?? "GET",
+      auth: headers.get("authorization"),
+      credentials: init?.credentials,
+    });
+    if (init?.method === "POST") {
+      return new Response(JSON.stringify({ expires_at_millis: 123456 }), { status: 201 });
+    }
+    return new Response(null, { status: 204 });
+  };
+
+  const identity = { name: "example.domain", version: "1" };
+  const adapter: DomainAdapter<RaepConnection<string> & { closed: number }> = {
+    identity,
+    async connect(opts) {
+      assert.equal(opts.httpBaseUrl, "https://daemon.example");
+      assert.equal(opts.wsUrl, "wss://daemon.example/raep/v3/ws");
+      return fakeConnection(identity, ["e1", "e2"]);
+    },
+  };
+
+  const client = await RaepClient.connect({
+    endpoint: "https://daemon.example",
+    token: "short-lived",
+    domain: adapter,
+    fetchImpl,
+  });
+  assert.deepEqual(seen, [
+    {
+      url: "https://daemon.example/raep/v3/session",
+      method: "POST",
+      auth: "Bearer short-lived",
+      credentials: "include",
+    },
+  ]);
+
+  const received: string[] = [];
+  for await (const evt of client.events()) {
+    received.push(evt);
+  }
+  assert.deepEqual(received, ["e1", "e2"]);
+  await client[Symbol.asyncDispose]();
+  assert.equal(client.closed, 1);
+
+  await closeCookieSession("https://daemon.example", { fetchImpl });
+  assert.equal(seen[1]?.method, "DELETE");
+});
+
+test("RaepClient.connect closes connection and throws domain_mismatch on identity mismatch", async () => {
+  const conn = fakeConnection({ name: "other.domain", version: "1" }, []);
+  const adapter: DomainAdapter<RaepConnection<string>> = {
+    identity: { name: "expected.domain", version: "1" },
+    async connect() {
+      return conn;
+    },
+  };
+  await assert.rejects(
+    () => RaepClient.connect({ endpoint: "https://daemon.example", domain: adapter }),
+    (err: unknown) => err instanceof RaepClientError && err.kind === "domain_mismatch",
+  );
+  assert.equal(conn.closed, 1);
+});
+
+test("session mint surfaces typed HTTP errors without leaking token", async () => {
+  const fetchImpl: typeof globalThis.fetch = async () =>
+    new Response("denied", { status: 403 });
+  const adapter: DomainAdapter<RaepConnection<string>> = {
+    identity: { name: "example.domain", version: "1" },
+    async connect() {
+      throw new Error("must not connect");
+    },
+  };
+  await assert.rejects(
+    () =>
+      RaepClient.connect({
+        endpoint: "https://daemon.example",
+        token: "super-secret-token",
+        domain: adapter,
+        fetchImpl,
+      }),
+    (err: unknown) =>
+      err instanceof RaepClientError &&
+      err.kind === "forbidden" &&
+      err.status === 403 &&
+      !err.message.includes("super-secret-token"),
+  );
+});
