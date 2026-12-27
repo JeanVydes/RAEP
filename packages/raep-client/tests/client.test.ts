@@ -7,23 +7,38 @@ import {
   eventStream,
   resolveEndpoints,
 } from "../src/index.ts";
-import type { DomainAdapter, RaepConnection } from "../src/index.ts";
+import type { DomainAdapter, RaepConnection, ReceivedDelivery } from "../src/index.ts";
 
 function fakeConnection(
   domain: { name: string; version: string },
   items: readonly string[],
-): RaepConnection<string> & { closed: number } {
+): RaepConnection<string> & { closed: number; confirmed: string[] } {
   let index = 0;
+  let nextExpected = 0;
+  const confirmed: string[] = [];
   const conn = {
     domain,
     closed: 0,
-    async nextEvent(): Promise<string | null> {
+    confirmed,
+    async nextDelivery(): Promise<ReceivedDelivery<string> | null> {
       if (index >= items.length) {
         return null;
       }
       const next = items[index] ?? null;
+      const ackToken = String(index + 1);
       index += 1;
-      return next;
+      return next === null ? null : { event: next, ackToken };
+    },
+    async confirmProcessed(ackToken: string): Promise<void> {
+      if (ackToken !== String(nextExpected + 1)) {
+        throw new RaepClientError("protocol", "out-of-order confirmation");
+      }
+      nextExpected += 1;
+      confirmed.push(ackToken);
+    },
+    async nextEvent(): Promise<string | null> {
+      const delivery = await conn.nextDelivery();
+      return delivery === null ? null : delivery.event;
     },
     events(): AsyncIterable<string> {
       return eventStream(() => conn.nextEvent());
@@ -112,6 +127,23 @@ test("RaepClient.connect mints cookie session, validates domain, and iterates ev
 
   await closeCookieSession("https://daemon.example", { fetchImpl });
   assert.equal(seen[1]?.method, "DELETE");
+});
+
+test("nextDelivery and confirmProcessed preserve explicit post-application FIFO order", async () => {
+  const conn = fakeConnection({ name: "example.domain", version: "1" }, ["a", "b"]);
+  const d1 = await conn.nextDelivery();
+  const d2 = await conn.nextDelivery();
+  assert.equal(d1?.event, "a");
+  assert.equal(d2?.event, "b");
+  assert.deepEqual(conn.confirmed, []);
+  await assert.rejects(
+    () => conn.confirmProcessed(d2!.ackToken!),
+    (err: unknown) => err instanceof RaepClientError && err.kind === "protocol",
+  );
+  await conn.confirmProcessed(d1!.ackToken!);
+  await conn.confirmProcessed(d2!.ackToken!);
+  assert.deepEqual(conn.confirmed, ["1", "2"]);
+  assert.equal(await conn.nextDelivery(), null);
 });
 
 test("RaepClient.connect closes connection and throws domain_mismatch on identity mismatch", async () => {

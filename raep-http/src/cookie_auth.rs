@@ -30,6 +30,11 @@ use std::{
 };
 use uuid::Uuid;
 
+#[path = "cookie_auth/origin.rs"]
+mod origin;
+
+use origin::validate_origin;
+
 /// Default cookie name for browser sessions.
 pub const DEFAULT_COOKIE_NAME: &str = "raep_session";
 /// Prefix scoping the session cookie strictly to RAEP v3 endpoints.
@@ -76,14 +81,7 @@ impl CookieSessionPolicy {
             return Err("cookie session policy requires at least one allowed origin");
         }
         for origin in &origins {
-            if origin.is_empty()
-                || origin == "*"
-                || (!origin.starts_with("https://") && !origin.starts_with("http://"))
-                || origin.contains(char::is_whitespace)
-                || origin.ends_with('/')
-            {
-                return Err("allowed origin must be an exact scheme://host[:port] value");
-            }
+            validate_origin(origin, security)?;
         }
         let ttl_millis = i64::try_from(ttl.as_millis()).map_err(|_| "cookie ttl overflow")?;
         if ttl_millis < 1_000 {

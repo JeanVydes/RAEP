@@ -14,6 +14,7 @@ export type {
   DomainAdapter,
   DomainIdentity,
   RaepConnection,
+  ReceivedDelivery,
   ResolvedConnectOptions,
 } from "./types.ts";
 
