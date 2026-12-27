@@ -1,0 +1,36 @@
+[package]
+name = "raep-web"
+description = "Browser WebSocket carrier for the portable RAEP client"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+raep-client.workspace = true
+raep-transport.workspace = true
+raep-types.workspace = true
+futures-channel = { version = "0.3", default-features = false, features = ["std", "sink"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "BinaryType",
+    "CloseEvent",
+    "ErrorEvent",
+    "MessageEvent",
+    "WebSocket",
+    "Window",
+    "WorkerGlobalScope",
+] }
+
+[lints]
+workspace = true

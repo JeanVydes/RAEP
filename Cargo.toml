@@ -11,6 +11,7 @@ members = [
     "raep-http",
     "raep-client",
     "raep-net",
+    "raep-web",
     "example/project",
     "benches",
 ]
