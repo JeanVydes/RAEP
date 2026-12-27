@@ -92,7 +92,7 @@ export async function openCookieSession(
     throw mapSessionStatus(response.status, "session mint");
   }
   const body = (await response.json()) as { expires_at_millis?: unknown };
-  if (typeof body.expires_at_millis !== "number") {
+  if (typeof body.expires_at_millis !== "number" || !Number.isFinite(body.expires_at_millis)) {
     throw new RaepClientError("protocol", "session response missing numeric expires_at_millis");
   }
   return { expiresAtMillis: body.expires_at_millis };
@@ -145,8 +145,10 @@ export const RaepClient = {
     options: ConnectOptions & { readonly domain: DomainAdapter<TClient> },
   ): Promise<TClient> {
     const { httpBaseUrl, wsUrl } = resolveEndpoints(options.endpoint);
-    if (options.token !== undefined) {
-      await openCookieSession(httpBaseUrl, options.token, {
+    const token = options.token;
+    const minted = token !== undefined;
+    if (token !== undefined) {
+      await openCookieSession(httpBaseUrl, token, {
         signal: options.signal,
         fetchImpl: options.fetchImpl,
       });
@@ -158,9 +160,20 @@ export const RaepClient = {
       maxFrameBytes: options.maxFrameBytes,
       connectTimeoutMs: options.connectTimeoutMs,
     };
-    const client = await options.domain.connect(resolved);
+    let client: TClient;
+    try {
+      client = await options.domain.connect(resolved);
+    } catch (error) {
+      if (minted) {
+        await closeCookieSession(httpBaseUrl, { fetchImpl: options.fetchImpl }).catch(() => {});
+      }
+      throw error;
+    }
     if (!sameDomain(client.domain, options.domain.identity)) {
-      await client.close();
+      await client.close().catch(() => {});
+      if (minted) {
+        await closeCookieSession(httpBaseUrl, { fetchImpl: options.fetchImpl }).catch(() => {});
+      }
       throw new RaepClientError(
         "domain_mismatch",
         `connected domain ${client.domain.name}@${client.domain.version} does not match expected ${options.domain.identity.name}@${options.domain.identity.version}`,
