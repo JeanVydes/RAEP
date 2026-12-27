@@ -16,41 +16,81 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
-/// Whether a reference store survives process restart.
+/// Whether a journal store survives process restart.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Durability {
     /// State is volatile and lost when its process exits.
     Volatile,
+    /// State is persisted locally with write-ahead logging and checkpoints.
+    Persistent,
 }
 
-#[derive(Clone)]
-struct OperationRecord<D: Domain> {
-    session: SessionId,
-    contract: Option<OperationContractId>,
-    close: Option<(u64, i64)>,
-    interaction: Option<InteractionId>,
-    fingerprint: Fingerprint,
-    state: OperationState<D>,
-    recorded_at_millis: Option<i64>,
+pub(crate) struct OperationRecord<D: Domain> {
+    pub(crate) session: SessionId,
+    pub(crate) contract: Option<OperationContractId>,
+    pub(crate) close: Option<(u64, i64)>,
+    pub(crate) interaction: Option<InteractionId>,
+    pub(crate) fingerprint: Fingerprint,
+    pub(crate) state: OperationState<D>,
+    pub(crate) recorded_at_millis: Option<i64>,
 }
 
-#[derive(Clone)]
-enum OperationState<D: Domain> {
+impl<D: Domain> Clone for OperationRecord<D> {
+    fn clone(&self) -> Self {
+        Self {
+            session: self.session.clone(),
+            contract: self.contract.clone(),
+            close: self.close,
+            interaction: self.interaction.clone(),
+            fingerprint: self.fingerprint.clone(),
+            state: self.state.clone(),
+            recorded_at_millis: self.recorded_at_millis,
+        }
+    }
+}
+
+pub(crate) enum OperationState<D: Domain> {
     InFlight,
     Indeterminate,
     Terminal(Box<Response<D>>),
 }
 
-struct State<D: Domain> {
-    interactions: BTreeMap<String, InteractionLedger<D>>,
-    entries: BTreeMap<String, Vec<JournalEntry<D>>>,
-    high_water: BTreeMap<String, u64>,
-    streams: BTreeMap<String, StreamId>,
-    pending_executions: BTreeMap<String, BTreeMap<ExecutionId, PendingExecution<D>>>,
-    pending_submissions: BTreeMap<OperationKey<D::Resource>, PendingSubmission<D>>,
-    operations: BTreeMap<OperationKey<D::Resource>, OperationRecord<D>>,
-    leases: BTreeMap<String, raep_ports::OwnershipLease>,
-    next_fence: u64,
+impl<D: Domain> Clone for OperationState<D> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::InFlight => Self::InFlight,
+            Self::Indeterminate => Self::Indeterminate,
+            Self::Terminal(response) => Self::Terminal(response.clone()),
+        }
+    }
+}
+
+pub(crate) struct State<D: Domain> {
+    pub(crate) interactions: BTreeMap<String, InteractionLedger<D>>,
+    pub(crate) entries: BTreeMap<String, Vec<JournalEntry<D>>>,
+    pub(crate) high_water: BTreeMap<String, u64>,
+    pub(crate) streams: BTreeMap<String, StreamId>,
+    pub(crate) pending_executions: BTreeMap<String, BTreeMap<ExecutionId, PendingExecution<D>>>,
+    pub(crate) pending_submissions: BTreeMap<OperationKey<D::Resource>, PendingSubmission<D>>,
+    pub(crate) operations: BTreeMap<OperationKey<D::Resource>, OperationRecord<D>>,
+    pub(crate) leases: BTreeMap<String, raep_ports::OwnershipLease>,
+    pub(crate) next_fence: u64,
+}
+
+impl<D: Domain> Clone for State<D> {
+    fn clone(&self) -> Self {
+        Self {
+            interactions: self.interactions.clone(),
+            entries: self.entries.clone(),
+            high_water: self.high_water.clone(),
+            streams: self.streams.clone(),
+            pending_executions: self.pending_executions.clone(),
+            pending_submissions: self.pending_submissions.clone(),
+            operations: self.operations.clone(),
+            leases: self.leases.clone(),
+            next_fence: self.next_fence,
+        }
+    }
 }
 
 impl<D: Domain> Default for State<D> {
@@ -121,11 +161,11 @@ impl<D: Domain> MemoryJournal<D> {
 mod close;
 mod contract;
 mod ownership;
-use ownership::ensure_fence;
+pub(crate) use ownership::ensure_fence;
 mod recovery;
 mod reservation;
 mod transaction;
-use transaction::{
+pub(crate) use transaction::{
     append_validated, apply_observation, check_append, project_interactions, settle,
     validate_record,
 };

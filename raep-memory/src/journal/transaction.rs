@@ -2,7 +2,7 @@ use super::*;
 
 // Stage only the session's bounded challenge projection. Publish after all
 // fallible pending-execution checks, under the very same journal lock.
-pub(super) fn project_interactions<D: Domain>(
+pub(crate) fn project_interactions<D: Domain>(
     state: &State<D>,
     entry: &JournalEntry<D>,
     limit: usize,
@@ -20,7 +20,7 @@ pub(super) fn project_interactions<D: Domain>(
     Ok(Some(ledger))
 }
 
-pub(super) fn check_append<D: Domain>(
+pub(crate) fn check_append<D: Domain>(
     state: &State<D>,
     entry: &JournalEntry<D>,
     token: u64,
@@ -45,7 +45,7 @@ pub(super) fn check_append<D: Domain>(
     Ok(())
 }
 
-pub(super) fn append_validated<D: Domain>(
+pub(crate) fn append_validated<D: Domain>(
     state: &mut State<D>,
     entry: JournalEntry<D>,
     max_entries: usize,
@@ -63,7 +63,7 @@ pub(super) fn append_validated<D: Domain>(
     }
 }
 
-pub(super) fn apply_observation<D: Domain>(
+pub(crate) fn apply_observation<D: Domain>(
     state: &mut State<D>,
     entry: &JournalEntry<D>,
 ) -> Result<(), DurableStorageError> {
@@ -101,7 +101,7 @@ pub(super) fn apply_observation<D: Domain>(
     Ok(())
 }
 
-pub(super) fn validate_record<'a, D: Domain>(
+pub(crate) fn validate_record<'a, D: Domain>(
     state: &'a State<D>,
     session: &SessionId,
     key: &OperationKey<D::Resource>,
@@ -120,7 +120,7 @@ pub(super) fn validate_record<'a, D: Domain>(
         })
 }
 
-pub(super) fn settle<D: Domain>(
+pub(crate) fn settle<D: Domain>(
     state: &mut State<D>,
     session: &SessionId,
     key: &OperationKey<D::Resource>,

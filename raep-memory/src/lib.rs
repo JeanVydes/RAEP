@@ -6,8 +6,10 @@ mod artifacts;
 mod auth;
 mod clock;
 mod journal;
+mod persistent;
 
 pub use artifacts::*;
 pub use auth::*;
 pub use clock::*;
 pub use journal::*;
+pub use persistent::PersistentJournal;

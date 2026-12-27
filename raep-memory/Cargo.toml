@@ -14,7 +14,9 @@ version.workspace = true
 raep-core.workspace = true
 raep-ports.workspace = true
 raep-types.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

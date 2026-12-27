@@ -36,3 +36,21 @@ fn file_fixture_satisfies_the_same_journal_contract_across_snapshot_reopens() {
     std::fs::remove_dir(directory).unwrap();
     result.expect("file fixture satisfies the reusable suite");
 }
+
+#[test]
+fn persistent_journal_satisfies_the_same_durable_journal_contract() {
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("persistent-conformance-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let journal = raep_memory::PersistentJournal::<ReferenceDomain>::open(
+        &directory,
+        NonZeroUsize::new(16).unwrap(),
+        NonZeroUsize::new(16).unwrap(),
+    )
+    .unwrap();
+    let result = block_on(run_storage_conformance(&journal, "persistent-journal"));
+    drop(journal);
+    let _ = std::fs::remove_dir_all(&directory);
+    result.expect("persistent journal satisfies the reusable suite");
+}
