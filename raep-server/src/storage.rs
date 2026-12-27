@@ -2,7 +2,7 @@
 //! stream per logical session. Runtime reattachment is driven by the retained
 //! pending work, not inferred from replayed event text.
 
-use raep_ports::{JournalRecovery, OwnershipLease};
+use raep_ports::{JournalRecovery, OwnershipLease, PendingObservationAck};
 use raep_types::Domain;
 
 use crate::{
@@ -66,7 +66,10 @@ impl<D: Domain> ProtocolServer<D> {
                 lease.fencing_token,
             )
             .await?;
-        self.restore_session(session, lease, snapshot)
+        let pending_acks = journal
+            .pending_acks(session.id().as_str(), lease.fencing_token)
+            .await?;
+        self.restore_session(session, lease, snapshot, pending_acks)
     }
 
     fn restore_session(
@@ -74,6 +77,7 @@ impl<D: Domain> ProtocolServer<D> {
         session: &Session<D>,
         lease: OwnershipLease,
         snapshot: JournalRecovery<D>,
+        pending_acks: Vec<PendingObservationAck>,
     ) -> Result<(), ServerError> {
         for pending in &snapshot.pending_executions {
             pending.validate_domain()?;
@@ -122,8 +126,15 @@ impl<D: Domain> ProtocolServer<D> {
             state.uncertain.clear();
             state.epoch = epoch;
         }
+        let mut acks = std::collections::BTreeMap::new();
+        for ack in pending_acks {
+            if acks.insert(ack.execution_id, ack.cursor).is_some() {
+                return Err(ServerError::InvalidDurableBinding);
+            }
+        }
         state.delivery = delivery;
         state.pending = pending;
+        state.pending_acks = acks;
         state.submissions = snapshot.pending_submissions;
         state.persistence = PersistenceBinding::Owned(lease);
         drop(state);

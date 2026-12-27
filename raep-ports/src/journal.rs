@@ -237,6 +237,27 @@ pub trait DurableSessionJournal<D: Domain>: Send + Sync + std::fmt::Debug {
         fencing_token: u64,
     ) -> BoxFuture<'a, Result<(), DurableStorageError>>;
 
+    /// Lists durable terminal observation acknowledgments awaiting host confirmation.
+    fn pending_acks<'a>(
+        &'a self,
+        _session: &'a str,
+        _fencing_token: u64,
+    ) -> BoxFuture<'a, Result<Vec<PendingObservationAck>, DurableStorageError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Idempotently removes a pending terminal observation acknowledgment after
+    /// the host confirms durable receipt.
+    fn clear_pending_ack<'a>(
+        &'a self,
+        _session: &'a str,
+        _execution: &'a raep_types::ExecutionId,
+        _cursor: &'a crate::ObservationCursor,
+        _fencing_token: u64,
+    ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Retires all retained state for a resource under the current fence.
     fn remove<'a>(
         &'a self,

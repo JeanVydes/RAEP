@@ -146,6 +146,16 @@ impl<D: Domain> PendingSubmission<D> {
     }
 }
 
+/// Durable obligation to deliver a terminal observation acknowledgment to the host.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingObservationAck {
+    /// Runtime-issued execution identity whose terminal event was persisted.
+    pub execution_id: ExecutionId,
+    /// Exact host checkpoint associated with the terminal observation.
+    pub cursor: ObservationCursor,
+}
+
 /// One consistent view of outstanding session work.
 #[derive(PartialEq)]
 pub struct PendingWork<D: Domain> {

@@ -1304,7 +1304,9 @@ dependencies = [
  "raep-ports",
  "raep-reference",
  "raep-types",
+ "serde",
  "serde_json",
+ "sha2",
  "thiserror",
 ]
 

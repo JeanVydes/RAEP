@@ -1,6 +1,6 @@
 use super::*;
 impl<D: Domain> State<D> {
-    pub(super) fn recover(
+    pub(crate) fn recover(
         &mut self,
         session: &str,
         max_entries: usize,
@@ -71,7 +71,7 @@ impl<D: Domain> State<D> {
         })
     }
 
-    pub(super) fn pending_work(
+    pub(crate) fn pending_work(
         &self,
         session: &str,
         max_operations: usize,

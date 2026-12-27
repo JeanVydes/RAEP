@@ -52,7 +52,7 @@ fn expire_terminal_operations<D: Domain>(
 }
 
 impl<D: Domain> State<D> {
-    pub(super) fn reserve(
+    pub(crate) fn reserve(
         &mut self,
         reservation: &OperationReservation<D>,
         max_operations: usize,

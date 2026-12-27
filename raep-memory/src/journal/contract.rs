@@ -171,6 +171,33 @@ impl<D: Domain> DurableSessionJournal<D> for MemoryJournal<D> {
         })
     }
 
+    fn pending_acks<'a>(
+        &'a self,
+        session: &'a str,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<Vec<PendingObservationAck>, DurableStorageError>> {
+        Box::pin(async move {
+            let state = self.lock();
+            ensure_fence(&state, session, fencing_token)?;
+            Ok(list_pending_acks(&state, session))
+        })
+    }
+
+    fn clear_pending_ack<'a>(
+        &'a self,
+        session: &'a str,
+        execution: &'a ExecutionId,
+        cursor: &'a ObservationCursor,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            ensure_fence(&state, session, fencing_token)?;
+            clear_ack_state(&mut state, session, execution, cursor);
+            Ok(())
+        })
+    }
+
     fn remove<'a>(
         &'a self,
         session: &'a str,
@@ -183,6 +210,7 @@ impl<D: Domain> DurableSessionJournal<D> for MemoryJournal<D> {
             state.interactions.remove(session);
             state.high_water.remove(session);
             state.pending_executions.remove(session);
+            state.pending_acks.remove(session);
             state.streams.remove(session);
             state
                 .operations

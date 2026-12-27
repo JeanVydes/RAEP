@@ -7,7 +7,7 @@ fn now_millis() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
-pub(super) fn ensure_fence<D: Domain>(
+pub(crate) fn ensure_fence<D: Domain>(
     state: &State<D>,
     resource: &str,
     token: u64,
@@ -25,7 +25,7 @@ pub(super) fn ensure_fence<D: Domain>(
 }
 
 impl<D: Domain> State<D> {
-    pub(super) fn acquire(
+    pub(crate) fn acquire(
         &mut self,
         resource: &str,
         owner: &str,
