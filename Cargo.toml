@@ -36,7 +36,6 @@ raep-core = { version = "0.2.0", path = "raep-core" }
 raep-http = { version = "0.2.0", path = "raep-http" }
 raep-memory = { version = "0.2.0", path = "raep-memory" }
 raep-net = { version = "0.2.0", path = "raep-net" }
-raep-web = { version = "0.2.0", path = "raep-web" }
 raep-ports = { version = "0.2.0", path = "raep-ports" }
 raep-server = { version = "0.2.0", path = "raep-server" }
 raep-transport = { version = "0.2.0", path = "raep-transport" }
