@@ -3,18 +3,16 @@
 mod codec;
 mod contract;
 mod wal;
+mod worker;
 
-use std::{
-    num::NonZeroUsize,
-    path::Path,
-    sync::{Mutex, MutexGuard},
-};
+use std::{num::NonZeroUsize, path::Path, sync::Arc};
 
 use raep_ports::DurableStorageError;
 use raep_types::Domain;
 
 use crate::journal::{Durability, State};
 use wal::Storage;
+use worker::{DispatchFuture, Worker};
 
 pub(crate) struct Inner<D: Domain> {
     pub(crate) state: State<D>,
@@ -24,14 +22,19 @@ pub(crate) struct Inner<D: Domain> {
 /// Exclusive local persistent implementation of [`raep_ports::DurableSessionJournal`].
 ///
 /// Reuses the exact state machine and invariants of [`crate::MemoryJournal`] while
-/// persisting every committed mutation to a SHA-256-checksummed write-ahead log
-/// before publishing it in memory, with periodic atomic checkpoints. Opening the
-/// same directory concurrently from another handle or process fails with
-/// [`DurableStorageError::LeaseHeld`].
+/// isolating blocking filesystem I/O onto a dedicated OS worker thread, syncing
+/// SHA-256-checksummed WAL frames before publishing state in memory, poisoning the
+/// writer on ambiguous I/O failures, and compacting atomically into `checkpoint.json`.
 pub struct PersistentJournal<D: Domain> {
-    inner: Mutex<Inner<D>>,
+    worker: Arc<Worker<D>>,
     max_entries: NonZeroUsize,
     max_operations: NonZeroUsize,
+}
+
+impl<D: Domain> Drop for PersistentJournal<D> {
+    fn drop(&mut self) {
+        self.worker.shutdown();
+    }
 }
 
 impl<D: Domain> std::fmt::Debug for PersistentJournal<D> {
@@ -59,28 +62,40 @@ impl<D: Domain> PersistentJournal<D> {
         max_operations: NonZeroUsize,
     ) -> Result<Self, DurableStorageError> {
         let (storage, state) = Storage::open::<D>(dir.as_ref().to_path_buf())?;
+        let worker = Worker::spawn(Inner { state, storage })?;
         Ok(Self {
-            inner: Mutex::new(Inner { state, storage }),
+            worker,
             max_entries,
             max_operations,
         })
     }
 
-    pub(crate) fn lock(&self) -> MutexGuard<'_, Inner<D>> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn read<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&State<D>) -> Result<T, DurableStorageError> + Send + 'static,
+    ) -> DispatchFuture<D, T> {
+        DispatchFuture::new(Arc::clone(&self.worker), move |inner| {
+            inner.storage.ensure_healthy()?;
+            op(&inner.state)
+        })
     }
 
-    pub(crate) fn mutate<T>(
+    fn mutate<T: Send + 'static>(
         &self,
-        apply: impl FnOnce(&mut State<D>) -> Result<T, DurableStorageError>,
-    ) -> Result<T, DurableStorageError> {
-        let mut guard = self.lock();
-        let mut next = guard.state.clone();
-        let output = apply(&mut next)?;
-        guard.storage.commit(&next)?;
-        guard.state = next;
-        Ok(output)
+        apply: impl FnOnce(&mut State<D>) -> Result<T, DurableStorageError> + Send + 'static,
+    ) -> DispatchFuture<D, T> {
+        DispatchFuture::new(Arc::clone(&self.worker), move |inner| {
+            inner.storage.ensure_healthy()?;
+            let mut next = inner.state.clone();
+            let output = apply(&mut next)?;
+            inner.storage.append_durable(&next)?;
+            inner.state = next;
+            inner.storage.maybe_compact(&inner.state);
+            Ok(output)
+        })
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/private/persistent_faults.rs"]
+mod fault_tests;

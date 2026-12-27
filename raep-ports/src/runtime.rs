@@ -185,6 +185,18 @@ pub trait ExecutionObservationPort<D: Domain>: Send + Sync {
         execution: &'a ExecutionId,
         after: Option<&'a ObservationCursor>,
     ) -> RuntimeFuture<'a, Option<(ObservationCursor, Event<D>)>>;
+
+    /// Notifies the host that RAEP has durably preserved (or published, when
+    /// volatile) observations for `execution` up through `cursor` (`terminal`
+    /// is `true` after the terminal lifecycle event is committed).
+    fn acknowledge<'a>(
+        &'a self,
+        _execution: &'a ExecutionId,
+        _cursor: &'a ObservationCursor,
+        _terminal: bool,
+    ) -> RuntimeFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Concurrent, read-only, cancellable [`RuntimeFuture`] resource lookup.

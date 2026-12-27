@@ -236,27 +236,33 @@ impl<D: Domain> ObservationWorker<D> {
             }
         }
         let ended = envelope.message.is_terminal();
-        let mut state = session.state();
-        if let Err(error) = state.delivery.publish(envelope) {
-            if self.journal.is_some() {
-                state.persistence = PersistenceBinding::ReloadRequired;
+        {
+            let mut state = session.state();
+            if let Err(error) = state.delivery.publish(envelope) {
+                if self.journal.is_some() {
+                    state.persistence = PersistenceBinding::ReloadRequired;
+                }
+                return Err(error.into());
             }
-            return Err(error.into());
+            if let Some(interactions) = next_interactions {
+                state.interactions = interactions;
+            }
+            if ended {
+                state.pending.remove(&pending.execution_id);
+            } else {
+                let active = state
+                    .pending
+                    .get_mut(&pending.execution_id)
+                    .ok_or(ServerError::InvalidDurableBinding)?;
+                *active = projected;
+            }
         }
-        if let Some(interactions) = next_interactions {
-            state.interactions = interactions;
-        }
-        if ended {
-            state.pending.remove(&pending.execution_id);
-        } else {
-            let active = state
-                .pending
-                .get_mut(&pending.execution_id)
-                .ok_or(ServerError::InvalidDurableBinding)?;
-            *active = projected;
-        }
-        drop(state);
         session.wake();
+        let _ = self
+            .runtime
+            .observation()
+            .acknowledge(&pending.execution_id, &cursor, ended)
+            .await;
         Ok(())
     }
 }

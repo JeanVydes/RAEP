@@ -18,12 +18,22 @@ const CHECKPOINT_FILE: &str = "checkpoint.json";
 const CHECKPOINT_TMP: &str = "checkpoint.json.tmp";
 const WAL_FILE: &str = "wal.log";
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(super) enum FaultKind {
+    WalSync,
+    WalTruncate,
+}
+
 pub(super) struct Storage {
     dir: PathBuf,
     _lock: File,
     wal: File,
     pub(super) seq: u64,
     pub(super) wal_frames: u64,
+    poisoned: bool,
+    #[cfg(test)]
+    fault: Option<FaultKind>,
 }
 
 impl Storage {
@@ -56,57 +66,113 @@ impl Storage {
                 wal,
                 seq,
                 wal_frames,
+                poisoned: false,
+                #[cfg(test)]
+                fault: None,
             },
             state,
         ))
     }
 
-    pub(super) fn commit<D: Domain>(
+    pub(super) fn ensure_healthy(&self) -> Result<(), DurableStorageError> {
+        if self.poisoned {
+            return Err(DurableStorageError::Backend(
+                "persistent journal writer poisoned after ambiguous I/O; reopen to reconcile"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_fault(&mut self, fault: Option<FaultKind>) {
+        self.fault = fault;
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
+    /// Phase 1 (encode) + Phase 2 (poison-before-write/sync). Returns `Ok(())`
+    /// only after the WAL frame is durably synced. On any I/O failure during
+    /// Phase 2, `poisoned` stays `true` so subsequent mutations fail closed
+    /// until the journal is reopened and reconciled.
+    pub(super) fn append_durable<D: Domain>(
         &mut self,
         state: &State<D>,
     ) -> Result<(), DurableStorageError> {
+        self.ensure_healthy()?;
         let next_seq = self
             .seq
             .checked_add(1)
             .ok_or_else(|| integrity("persistent journal sequence exhausted"))?;
         let mut line = encode_envelope::<D>(next_seq, state)?;
         line.push(b'\n');
+
+        self.poisoned = true;
         self.wal.write_all(&line).map_err(backend)?;
+        #[cfg(test)]
+        if matches!(self.fault.take(), Some(FaultKind::WalSync)) {
+            return Err(backend("injected WAL sync failure"));
+        }
         self.wal.sync_all().map_err(backend)?;
+        self.poisoned = false;
         self.seq = next_seq;
         self.wal_frames = self
             .wal_frames
             .checked_add(1)
             .unwrap_or(CHECKPOINT_INTERVAL);
-        if self.wal_frames >= CHECKPOINT_INTERVAL {
-            self.compact(state)?;
-        }
         Ok(())
     }
 
-    fn compact<D: Domain>(&mut self, state: &State<D>) -> Result<(), DurableStorageError> {
-        let bytes = encode_envelope::<D>(self.seq, state)?;
+    /// Phase 3 (best-effort AFTER RAM commit). Failures writing or renaming
+    /// the checkpoint leave WAL and RAM consistent and do not poison. A failure
+    /// truncating the WAL poisons future appends while preserving the commit
+    /// that already succeeded in `checkpoint.json` and RAM.
+    pub(super) fn maybe_compact<D: Domain>(&mut self, state: &State<D>) {
+        if self.poisoned || self.wal_frames < CHECKPOINT_INTERVAL {
+            return;
+        }
+        let Ok(bytes) = encode_envelope::<D>(self.seq, state) else {
+            return;
+        };
         let tmp = self.dir.join(CHECKPOINT_TMP);
         let target = self.dir.join(CHECKPOINT_FILE);
-        let mut file = File::create(&tmp).map_err(backend)?;
-        file.write_all(&bytes).map_err(backend)?;
-        file.sync_all().map_err(backend)?;
-        drop(file);
-        fs::rename(&tmp, &target).map_err(backend)?;
-        sync_dir(&self.dir)?;
+        let staged = (|| -> Result<(), std::io::Error> {
+            let mut file = File::create(&tmp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, &target)?;
+            File::open(&self.dir)?.sync_all()?;
+            Ok(())
+        })();
+        if staged.is_err() {
+            let _ = fs::remove_file(&tmp);
+            return;
+        }
+        if self.truncate_wal().is_err() {
+            self.poisoned = true;
+        }
+    }
+
+    fn truncate_wal(&mut self) -> Result<(), std::io::Error> {
+        #[cfg(test)]
+        if matches!(self.fault.take(), Some(FaultKind::WalTruncate)) {
+            return Err(std::io::Error::other("injected WAL truncate failure"));
+        }
         let wal = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
-            .open(self.dir.join(WAL_FILE))
-            .map_err(backend)?;
-        wal.sync_all().map_err(backend)?;
+            .open(self.dir.join(WAL_FILE))?;
+        wal.sync_all()?;
         drop(wal);
         self.wal = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.dir.join(WAL_FILE))
-            .map_err(backend)?;
+            .open(self.dir.join(WAL_FILE))?;
         self.wal_frames = 0;
         Ok(())
     }
@@ -128,7 +194,7 @@ fn replay_wal<D: Domain>(
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((checkpoint_seq, 0))
+            return Ok((checkpoint_seq, 0));
         }
         Err(error) => return Err(backend(error)),
     };
@@ -169,12 +235,6 @@ fn replay_wal<D: Domain>(
             .ok_or_else(|| integrity("persistent WAL frame counter exhausted"))?;
     }
     Ok((seq, frames))
-}
-
-fn sync_dir(path: &Path) -> Result<(), DurableStorageError> {
-    File::open(path)
-        .and_then(|dir| dir.sync_all())
-        .map_err(backend)
 }
 
 fn backend(error: impl std::fmt::Display) -> DurableStorageError {
