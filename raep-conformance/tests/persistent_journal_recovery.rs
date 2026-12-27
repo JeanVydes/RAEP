@@ -144,6 +144,7 @@ async fn seed_pair(
 async fn spawn_server(
     runtime: raep_conformance::reference_runtime::ReferenceRuntime,
     journal: Arc<PersistentJournal<ReferenceDomain>>,
+    lease_ms: u64,
 ) -> (
     SocketAddr,
     tokio::sync::oneshot::Sender<()>,
@@ -151,7 +152,7 @@ async fn spawn_server(
 ) {
     let mut cfg = ServerConfig::default();
     cfg.replay.events = nz(2);
-    cfg.admission.ownership_lease = std::time::Duration::from_millis(50);
+    cfg.admission.ownership_lease = std::time::Duration::from_millis(lease_ms);
     let server = ProtocolServer::with_runtime(cfg, runtime.binding())
         .unwrap()
         .with_durable_journal(journal);
@@ -244,7 +245,7 @@ async fn server_restart_resumes_unconfirmed_events_and_reports_eviction_gap() {
     seed_pair(&dir.0, "seeder", &session, &stream, "exec-1", 1, 9).await;
     let journal =
         Arc::new(PersistentJournal::<ReferenceDomain>::open(&dir.0, nz(2), nz(16)).unwrap());
-    let (addr, stop_tx, task) = spawn_server(runtime.clone(), journal.clone()).await;
+    let (addr, stop_tx, task) = spawn_server(runtime.clone(), journal.clone(), 200).await;
     let mut client = connect_ws(addr).await;
     let binding = match attach_raw(&mut client, &session, &stream, 1).await {
         Response::Attached(binding) => binding,
@@ -260,12 +261,12 @@ async fn server_restart_resumes_unconfirmed_events_and_reports_eviction_gap() {
     let _ = stop_tx.send(());
     task.await.unwrap();
     drop(journal);
-    tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
     seed_pair(&dir.0, "advancer", &session, &stream, "exec-2", 3, 11).await;
     let journal =
         Arc::new(PersistentJournal::<ReferenceDomain>::open(&dir.0, nz(2), nz(16)).unwrap());
-    let (addr, stop_tx, task) = spawn_server(runtime, journal).await;
+    let (addr, stop_tx, task) = spawn_server(runtime, journal, 5_000).await;
     let mut client = connect_ws(addr).await;
     match attach_raw(&mut client, &session, &stream, 1).await {
         Response::Rejected(error) => {
