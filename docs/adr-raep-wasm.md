@@ -39,7 +39,7 @@ Enabling `uuid` randomness (`uuid/js` on `1.29` or upgrading to `uuid >= 1.30`) 
    - Browser WebSocket futures (`JsFuture`, `web_sys::WebSocket`, closures) are `!Send` on single-threaded `wasm32-unknown-unknown`. `Carrier<D>` requires conditional `#[cfg(not(target_arch = "wasm32"))] Send` bounds (preferred over duplicating the `Client` state machine).
    - `DomainValue` (`raep-types/src/domain.rs:29-31`) also requires `Send + Sync + 'static`, which is satisfied by pure data types like `NorthDomain`.
 
-2. **Clock panic at runtime (`raep-client/src/connection/negotiation.rs:83-87`):**
+2. **Clock panic at runtime (`raep-client/src/connection/negotiation.rs:82-87`):**
    - `negotiation::timestamp()` calls `std::time::SystemTime::now()`, which compiles on `wasm32-unknown-unknown` and **panics at runtime**.
    - Fix: inject a clock function/trait on `Client` (runtime-independent) or use `web-time` behind `target_arch = "wasm32"`.
 
@@ -54,7 +54,7 @@ Enabling `uuid` randomness (`uuid/js` on `1.29` or upgrading to `uuid >= 1.30`) 
 
 ## 3. Browser WebSocket Authentication: Cookie vs Single-Use Ticket
 
-`raep-http/src/state.rs:97` requires `Authorization: Bearer <token>` on `/raep/v3/ws` upgrade (`raep-http/src/websocket/upgrade.rs:21-24`) plus subprotocol `raep.v3`. The browser `new WebSocket(url, protocols)` API **cannot set custom HTTP headers**. Long-lived bearer tokens must never be placed in URL query strings (logged by proxies/history) or `Sec-WebSocket-Protocol` (abuses protocol negotiation and leaks into logs).
+`raep-http/src/state.rs:97` requires `Authorization: Bearer <token>` on `/raep/v3/ws` upgrade (`raep-http/src/websocket/upgrade.rs:21-24`), with subprotocol `raep.v3` checked at `upgrade.rs:15-20`. The browser `new WebSocket(url, protocols)` API **cannot set custom HTTP headers**. Long-lived bearer tokens must never be placed in URL query strings (logged by proxies/history) or `Sec-WebSocket-Protocol` (abuses protocol negotiation and leaks into logs).
 
 | Criterion | Option 1: Session Cookie (`HttpOnly; Secure; SameSite=Strict`) | Option 2: Single-Use WebSocket Ticket |
 |---|---|---|
