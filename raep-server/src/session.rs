@@ -6,7 +6,9 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use raep_ports::{InteractionLedger, OwnershipLease, PendingExecution, PendingSubmission};
+use raep_ports::{
+    InteractionLedger, ObservationCursor, OwnershipLease, PendingExecution, PendingSubmission,
+};
 use raep_types::{Domain, ExecutionId, SessionId, StreamId};
 use tokio::sync::{Notify, Semaphore, SemaphorePermit};
 
@@ -29,6 +31,7 @@ pub(crate) struct SessionState<D: Domain> {
     pub(crate) admission: AdmissionPipeline<D>,
     pub(crate) persistence: PersistenceBinding,
     pub(crate) pending: BTreeMap<ExecutionId, PendingExecution<D>>,
+    pub(crate) pending_acks: BTreeMap<ExecutionId, ObservationCursor>,
     pub(crate) submissions: Vec<PendingSubmission<D>>,
     pub(crate) interactions: InteractionLedger<D>,
     pub(crate) starting: usize,
@@ -74,6 +77,7 @@ impl<D: Domain> Session<D> {
                     PersistenceBinding::Volatile
                 },
                 pending: BTreeMap::new(),
+                pending_acks: BTreeMap::new(),
                 submissions: Vec::new(),
                 interactions: InteractionLedger::default(),
                 starting: 0,

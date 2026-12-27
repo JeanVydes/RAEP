@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use raep_core::{Fingerprint, OperationKey};
 use raep_ports::{
     DurableStorageError, InteractionLedger, JournalEntry, OwnershipLease, PendingExecution,
-    PendingSubmission,
+    PendingObservationAck, PendingSubmission,
 };
 use raep_types::{
     Domain, DomainIdentity, ExecutionId, InteractionId, OperationContractId, Response, SessionId,
@@ -26,6 +26,8 @@ pub(super) struct Snapshot<D: Domain> {
     high_water: BTreeMap<String, u64>,
     streams: BTreeMap<String, StreamId>,
     pending_executions: BTreeMap<String, Vec<(ExecutionId, PendingExecution<D>)>>,
+    #[serde(default)]
+    pending_acks: BTreeMap<String, Vec<PendingObservationAck>>,
     pending_submissions: Vec<(OperationKey<D::Resource>, PendingSubmission<D>)>,
     operations: Vec<(OperationKey<D::Resource>, PersistedOperation<D>)>,
     leases: BTreeMap<String, OwnershipLease>,
@@ -111,12 +113,27 @@ impl<D: Domain> Snapshot<D> {
                 )
             })
             .collect();
+        let pending_acks = state
+            .pending_acks
+            .iter()
+            .map(|(session, items)| {
+                let list = items
+                    .iter()
+                    .map(|(execution_id, cursor)| PendingObservationAck {
+                        execution_id: execution_id.clone(),
+                        cursor: cursor.clone(),
+                    })
+                    .collect();
+                (session.clone(), list)
+            })
+            .collect();
         Self {
             interactions: state.interactions.clone(),
             entries: state.entries.clone(),
             high_water: state.high_water.clone(),
             streams: state.streams.clone(),
             pending_executions,
+            pending_acks,
             pending_submissions,
             operations,
             leases: state.leases.clone(),
@@ -166,12 +183,25 @@ impl<D: Domain> Snapshot<D> {
                 return Err(integrity("duplicate operation record in journal"));
             }
         }
+        let mut pending_acks = BTreeMap::new();
+        for (session, items) in self.pending_acks {
+            let mut map = BTreeMap::new();
+            for ack in items {
+                if map.insert(ack.execution_id, ack.cursor).is_some() {
+                    return Err(integrity("duplicate pending ack in journal"));
+                }
+            }
+            if !map.is_empty() {
+                pending_acks.insert(session, map);
+            }
+        }
         Ok(State {
             interactions: self.interactions,
             entries: self.entries,
             high_water: self.high_water,
             streams: self.streams,
             pending_executions,
+            pending_acks,
             pending_submissions,
             operations,
             leases: self.leases,

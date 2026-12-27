@@ -97,8 +97,48 @@ pub(crate) fn apply_observation<D: Domain>(
         if let Some(index) = state.pending_executions.get_mut(session) {
             index.remove(execution);
         }
+        state
+            .pending_acks
+            .entry(session.to_owned())
+            .or_default()
+            .insert(execution.clone(), cursor.clone());
     }
     Ok(())
+}
+
+pub(crate) fn list_pending_acks<D: Domain>(
+    state: &State<D>,
+    session: &str,
+) -> Vec<PendingObservationAck> {
+    state
+        .pending_acks
+        .get(session)
+        .into_iter()
+        .flat_map(|items| items.iter())
+        .map(|(execution_id, cursor)| PendingObservationAck {
+            execution_id: execution_id.clone(),
+            cursor: cursor.clone(),
+        })
+        .collect()
+}
+
+pub(crate) fn clear_ack_state<D: Domain>(
+    state: &mut State<D>,
+    session: &str,
+    execution: &ExecutionId,
+    cursor: &ObservationCursor,
+) {
+    let empty = if let Some(items) = state.pending_acks.get_mut(session) {
+        if items.get(execution) == Some(cursor) {
+            items.remove(execution);
+        }
+        items.is_empty()
+    } else {
+        false
+    };
+    if empty {
+        state.pending_acks.remove(session);
+    }
 }
 
 pub(crate) fn validate_record<'a, D: Domain>(
@@ -201,7 +241,15 @@ pub(crate) fn settle<D: Domain>(
                 "execution identity reused".into(),
             ));
         }
-        if !entry.is_some_and(|event| event.envelope.message.is_terminal()) {
+        if entry.is_some_and(|event| event.envelope.message.is_terminal()) {
+            if let Some(cursor) = entry.and_then(|event| event.cursor.as_ref()) {
+                state
+                    .pending_acks
+                    .entry(session.as_str().to_owned())
+                    .or_default()
+                    .insert(execution.clone(), cursor.clone());
+            }
+        } else {
             index.insert(execution.clone(), pending);
         }
     } else if let Some(event) = entry {

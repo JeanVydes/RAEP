@@ -3,14 +3,15 @@
 use raep_core::{Fingerprint, OperationKey};
 use raep_ports::{
     BoxFuture, CloseSettlement, DurableAdmission, DurableSessionJournal, DurableStorageError,
-    JournalEntry, JournalRecovery, OperationReservation, OwnershipLease, PendingWork,
+    JournalEntry, JournalRecovery, ObservationCursor, OperationReservation, OwnershipLease,
+    PendingObservationAck, PendingWork,
 };
-use raep_types::{Domain, Response, SessionId};
+use raep_types::{Domain, ExecutionId, Response, SessionId};
 
 use super::PersistentJournal;
 use crate::journal::{
-    append_validated, apply_observation, check_append, ensure_fence, project_interactions, settle,
-    validate_record, OperationState, State,
+    append_validated, apply_observation, check_append, clear_ack_state, ensure_fence,
+    list_pending_acks, project_interactions, settle, validate_record, OperationState, State,
 };
 
 impl<D: Domain> DurableSessionJournal<D> for PersistentJournal<D> {
@@ -214,6 +215,33 @@ impl<D: Domain> DurableSessionJournal<D> for PersistentJournal<D> {
         }))
     }
 
+    fn pending_acks<'a>(
+        &'a self,
+        session: &'a str,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<Vec<PendingObservationAck>, DurableStorageError>> {
+        let session = session.to_owned();
+        Box::pin(self.read(move |state| {
+            ensure_fence(state, &session, fencing_token)?;
+            Ok(list_pending_acks(state, &session))
+        }))
+    }
+
+    fn clear_pending_ack<'a>(
+        &'a self,
+        session: &'a str,
+        execution: &'a ExecutionId,
+        cursor: &'a ObservationCursor,
+        fencing_token: u64,
+    ) -> BoxFuture<'a, Result<(), DurableStorageError>> {
+        let (session, execution, cursor) = (session.to_owned(), execution.clone(), cursor.clone());
+        Box::pin(self.mutate(move |state| {
+            ensure_fence(state, &session, fencing_token)?;
+            clear_ack_state(state, &session, &execution, &cursor);
+            Ok(())
+        }))
+    }
+
     fn remove<'a>(
         &'a self,
         session: &'a str,
@@ -226,6 +254,7 @@ impl<D: Domain> DurableSessionJournal<D> for PersistentJournal<D> {
             state.interactions.remove(&session);
             state.high_water.remove(&session);
             state.pending_executions.remove(&session);
+            state.pending_acks.remove(&session);
             state.streams.remove(&session);
             state
                 .operations

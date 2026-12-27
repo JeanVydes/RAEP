@@ -5,8 +5,9 @@
 use raep_core::{Fingerprint, OperationKey};
 use raep_ports::{
     BoxFuture, CloseSettlement, DurableAdmission, DurableSessionJournal, DurableStorageError,
-    InteractionLedger, JournalEntry, JournalRecovery, OperationIntent, OperationReservation,
-    OwnershipLease, PendingExecution, PendingSubmission,
+    InteractionLedger, JournalEntry, JournalRecovery, ObservationCursor, OperationIntent,
+    OperationReservation, OwnershipLease, PendingExecution, PendingObservationAck,
+    PendingSubmission,
 };
 use raep_types::{
     Domain, ExecutionId, InteractionId, InvocationOutcome, OperationContractId, Response,
@@ -71,6 +72,7 @@ pub(crate) struct State<D: Domain> {
     pub(crate) high_water: BTreeMap<String, u64>,
     pub(crate) streams: BTreeMap<String, StreamId>,
     pub(crate) pending_executions: BTreeMap<String, BTreeMap<ExecutionId, PendingExecution<D>>>,
+    pub(crate) pending_acks: BTreeMap<String, BTreeMap<ExecutionId, ObservationCursor>>,
     pub(crate) pending_submissions: BTreeMap<OperationKey<D::Resource>, PendingSubmission<D>>,
     pub(crate) operations: BTreeMap<OperationKey<D::Resource>, OperationRecord<D>>,
     pub(crate) leases: BTreeMap<String, raep_ports::OwnershipLease>,
@@ -85,6 +87,7 @@ impl<D: Domain> Clone for State<D> {
             high_water: self.high_water.clone(),
             streams: self.streams.clone(),
             pending_executions: self.pending_executions.clone(),
+            pending_acks: self.pending_acks.clone(),
             pending_submissions: self.pending_submissions.clone(),
             operations: self.operations.clone(),
             leases: self.leases.clone(),
@@ -101,6 +104,7 @@ impl<D: Domain> Default for State<D> {
             high_water: BTreeMap::new(),
             streams: BTreeMap::new(),
             pending_executions: BTreeMap::new(),
+            pending_acks: BTreeMap::new(),
             pending_submissions: BTreeMap::new(),
             operations: BTreeMap::new(),
             leases: BTreeMap::new(),
@@ -166,6 +170,6 @@ mod recovery;
 mod reservation;
 mod transaction;
 pub(crate) use transaction::{
-    append_validated, apply_observation, check_append, project_interactions, settle,
-    validate_record,
+    append_validated, apply_observation, check_append, clear_ack_state, list_pending_acks,
+    project_interactions, settle, validate_record,
 };

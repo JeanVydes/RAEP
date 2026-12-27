@@ -1,6 +1,7 @@
 //! Host-owned observations are pulled under a single cursor per execution.
 //! Only after the journal accepts an event does it enter live delivery.
 
+mod ack;
 mod poll;
 
 use std::sync::Arc;
@@ -154,10 +155,17 @@ impl<D: Domain> ObservationWorker<D> {
             }
             self.validate_output(&pending, &event)?;
             let ended = event.is_terminal();
-            self.publish(session, pending, cursor, event).await?;
+            self.publish(session, pending, cursor.clone(), event)
+                .await?;
             if ended {
+                self.flush_terminal_ack(session, id, &cursor).await;
                 return Ok(());
             }
+            let _ = self
+                .runtime
+                .observation()
+                .acknowledge(id, &cursor, false)
+                .await;
         }
     }
 
@@ -249,6 +257,9 @@ impl<D: Domain> ObservationWorker<D> {
             }
             if ended {
                 state.pending.remove(&pending.execution_id);
+                if self.journal.is_some() {
+                    state.pending_acks.insert(pending.execution_id, cursor);
+                }
             } else {
                 let active = state
                     .pending
@@ -258,11 +269,6 @@ impl<D: Domain> ObservationWorker<D> {
             }
         }
         session.wake();
-        let _ = self
-            .runtime
-            .observation()
-            .acknowledge(&pending.execution_id, &cursor, ended)
-            .await;
         Ok(())
     }
 }

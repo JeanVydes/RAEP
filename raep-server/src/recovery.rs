@@ -26,6 +26,7 @@ impl<D: Domain> ProtocolServer<D> {
         // Recover executions already accepted by the host before attempting
         // effects that would compete for their observation slots.
         self.watch_pending(session)?;
+        self.flush_pending_acks(session).await?;
         if self.journal.is_none() {
             return Ok(());
         }
