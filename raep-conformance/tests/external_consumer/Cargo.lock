@@ -1047,7 +1047,9 @@ dependencies = [
  "raep-transport",
  "raep-types",
  "serde_json",
+ "sha2",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
