@@ -28,7 +28,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           toolchain: "1.94.0"
-          targets: wasm32-unknown-unknown
+      - run: rustup target add wasm32-unknown-unknown --toolchain 1.94.0
       - name: Check portable crates for wasm32-unknown-unknown
         run: |
           cargo +1.94.0 check --locked -p raep-types -p raep-core -p raep-ports -p raep-transport -p raep-client -p raep-memory --target wasm32-unknown-unknown
