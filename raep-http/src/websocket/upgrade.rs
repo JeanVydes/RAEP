@@ -18,7 +18,7 @@ where
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let identity = match state.authenticate(&headers).await {
+    let (identity, cookie_key) = match state.authenticate_with_session(&headers).await {
         Ok(v) => v,
         Err(e) => return error(e),
     };
@@ -26,7 +26,7 @@ where
         .protocols([WEBSOCKET_PROTOCOL])
         .max_frame_size(state.frame_bytes)
         .max_message_size(state.frame_bytes)
-        .on_upgrade(move |socket| connection(state, socket, identity))
+        .on_upgrade(move |socket| connection(state, socket, identity, cookie_key))
         .into_response()
 }
 
@@ -34,6 +34,7 @@ async fn connection<D: Domain, A, U>(
     state: Shared<D, A, U>,
     mut socket: WebSocket,
     identity: Authentication,
+    cookie_key: Option<crate::cookie_auth::SessionKey>,
 ) where
     A: Authorizer<D::Resource> + Send + Sync + 'static,
     U: Authenticator + Send + Sync + 'static,
@@ -64,6 +65,7 @@ async fn connection<D: Domain, A, U>(
     let mut owner = Owner {
         state,
         context,
+        cookie_key,
         readers: BTreeMap::new(),
         events: JoinSet::new(),
         commands: JoinSet::new(),
