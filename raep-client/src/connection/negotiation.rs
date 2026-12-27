@@ -80,8 +80,13 @@ pub(crate) async fn negotiate<D: Domain, C: Carrier<D>>(
 }
 
 fn timestamp() -> Result<i64, ClientError> {
-    let elapsed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    #[cfg(not(target_arch = "wasm32"))]
+    use std::time::{SystemTime, UNIX_EPOCH};
+    #[cfg(target_arch = "wasm32")]
+    use web_time::{SystemTime, UNIX_EPOCH};
+
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
         .map_err(|_| ClientError::Protocol)?;
     i64::try_from(elapsed.as_millis()).map_err(|_| ClientError::Protocol)
 }

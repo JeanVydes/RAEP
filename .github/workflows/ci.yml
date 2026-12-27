@@ -21,6 +21,29 @@ jobs:
       - run: uv venv .venv && uv pip install --python .venv/bin/python jsonschema referencing
       - run: ./scripts/verify.sh
 
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: "1.94.0"
+          targets: wasm32-unknown-unknown
+      - name: Check portable crates for wasm32-unknown-unknown
+        run: |
+          cargo +1.94.0 check --locked -p raep-types -p raep-core -p raep-ports -p raep-transport -p raep-client -p raep-memory --target wasm32-unknown-unknown
+      - name: Verify wasm-only dependencies do not leak into native builds
+        run: |
+          set -euo pipefail
+          if cargo +1.94.0 tree --locked -p raep-client -e features -i uuid --target x86_64-unknown-linux-gnu | grep -q 'feature "js"'; then
+            echo "ERROR: uuid/js leaked into native build" >&2
+            exit 1
+          fi
+          if cargo +1.94.0 tree --locked -p raep-client -e features -i web-time --target x86_64-unknown-linux-gnu 2>/dev/null | grep -q 'web-time'; then
+            echo "ERROR: web-time leaked into native build" >&2
+            exit 1
+          fi
+
   pages-build:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
