@@ -26,6 +26,7 @@ pub(super) enum Command {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TerminalReason {
     Overflow,
+    Protocol,
     TransportError,
     Close { normal: bool },
 }
@@ -55,6 +56,7 @@ impl Terminal {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match reason {
             Some(TerminalReason::Overflow) => Some(WebError::Capacity),
+            Some(TerminalReason::Protocol) => Some(WebError::Protocol),
             Some(TerminalReason::TransportError) => Some(WebError::Interrupted),
             Some(TerminalReason::Close { normal: false }) => Some(WebError::Interrupted),
             Some(TerminalReason::Close { normal: true }) | None => None,
@@ -138,6 +140,14 @@ pub(super) async fn drive_socket<D: Domain>(
             }
             Err(_) => Err(WebError::Protocol),
         };
+        if let Err(err) = &decoded {
+            let reason = match err {
+                WebError::Capacity => TerminalReason::Overflow,
+                _ => TerminalReason::Protocol,
+            };
+            signal(&msg_terminal, &mut msg_wake, reason);
+            return;
+        }
         if msg_tx.try_send(decoded).is_err() {
             signal(&msg_terminal, &mut msg_wake, TerminalReason::Overflow);
         }
@@ -154,7 +164,7 @@ pub(super) async fn drive_socket<D: Domain>(
         _close: on_close,
     };
 
-    let Some(mut timer) = BrowserTimer::start(limits.io_timeout) else {
+    let Some(mut timer) = BrowserTimer::start(limits.connect_timeout) else {
         detach(&socket);
         let _ = socket.close();
         let _ = ready_tx.send(Err(WebError::Configuration));

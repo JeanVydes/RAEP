@@ -23,8 +23,8 @@ pub struct Limits {
     pub outbound_capacity: usize,
     /// Maximum `WebSocket.bufferedAmount()` bytes before failing a send loudly.
     pub max_buffered_bytes: u32,
-    /// Deadline for connect, send, and shutdown operations.
-    pub io_timeout: Duration,
+    /// Deadline for the initial WebSocket `connect()` handshake (`onopen`).
+    pub connect_timeout: Duration,
 }
 
 impl Default for Limits {
@@ -34,7 +34,7 @@ impl Default for Limits {
             inbound_capacity: 64,
             outbound_capacity: 16,
             max_buffered_bytes: 1024 * 1024,
-            io_timeout: Duration::from_secs(10),
+            connect_timeout: Duration::from_secs(10),
         }
     }
 }
@@ -75,7 +75,7 @@ impl<D: Domain> BrowserCarrier<D> {
             || limits.inbound_capacity == 0
             || limits.outbound_capacity == 0
             || limits.max_buffered_bytes == 0
-            || limits.io_timeout.is_zero()
+            || limits.connect_timeout.is_zero()
         {
             return Err(WebError::Configuration);
         }
@@ -176,7 +176,13 @@ impl<D: Domain> Carrier<D> for BrowserCarrier<D> {
         {
             return Ok(());
         }
-        ack_rx.await.map_err(|_| WebError::Interrupted)?
+        match ack_rx.await {
+            Ok(result) => result,
+            Err(_) => match self.terminal.to_error() {
+                Some(error) => Err(error),
+                None => Ok(()),
+            },
+        }
     }
 }
 

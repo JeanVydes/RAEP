@@ -20,8 +20,8 @@ pub enum WebError {
     /// Socket failed to open or encountered a transport error.
     #[error("browser WebSocket operation failed")]
     Transport,
-    /// A connect, send, read, or shutdown deadline elapsed.
-    #[error("browser RAEP I/O deadline elapsed")]
+    /// A connect deadline elapsed before the WebSocket opened.
+    #[error("browser WebSocket connect deadline elapsed")]
     Deadline,
     /// Inbound queue, outbound queue, frame size, or `bufferedAmount` exceeded.
     #[error("browser WebSocket buffer or frame limit exceeded")]
