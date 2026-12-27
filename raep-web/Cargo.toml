@@ -11,12 +11,12 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-raep-client.workspace = true
-raep-transport.workspace = true
-raep-types.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+raep-client.workspace = true
+raep-transport.workspace = true
+raep-types.workspace = true
 futures-channel = { version = "0.3", default-features = false, features = ["std", "sink"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 js-sys = "0.3"
