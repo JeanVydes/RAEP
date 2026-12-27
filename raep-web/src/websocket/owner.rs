@@ -214,7 +214,10 @@ pub(super) async fn drive_socket<D: Domain>(
         let next_wake = std::pin::pin!(wake_rx.next());
         let next_cmd = std::pin::pin!(cmd_rx.next());
         match select(next_wake, next_cmd).await {
-            Either::Left(_) => break,
+            Either::Left(_) => {
+                let _ = socket.close();
+                break;
+            }
             Either::Right((Some(Command::Send { text, ack }), _)) => {
                 let queued = socket.buffered_amount();
                 let len = u32::try_from(text.len()).unwrap_or(u32::MAX);
