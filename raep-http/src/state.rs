@@ -21,6 +21,7 @@ pub struct SharedState<D: Domain, A, U> {
     readers: std::sync::Mutex<std::collections::BTreeSet<raep_types::AttachmentId>>,
     pub(crate) authorizer: A,
     authenticator: U,
+    pub(crate) cookie_sessions: Option<crate::cookie_auth::CookieSessions>,
     pub(crate) codec: WebSocketCodec,
     pub(crate) sse: SseCodec,
     pub(crate) frame_bytes: usize,
@@ -46,12 +47,19 @@ impl<D: Domain, A, U> SharedState<D, A, U> {
             readers: Default::default(),
             authorizer,
             authenticator,
+            cookie_sessions: None,
             frame_bytes,
             event_batch_limit,
             codec: WebSocketCodec::new(frame_bytes),
             sse: SseCodec::with_limit(frame_bytes),
         })
     }
+    /// Enables opt-in browser session cookie authentication on this state.
+    pub fn with_cookie_sessions(mut self, policy: crate::cookie_auth::CookieSessionPolicy) -> Self {
+        self.cookie_sessions = Some(crate::cookie_auth::CookieSessions::new(policy));
+        self
+    }
+
     /// Shared protocol server, including the canonical authority registry.
     pub fn server(&self) -> &ProtocolServer<D> {
         &self.server
@@ -89,7 +97,7 @@ impl<D: Domain, A, U> SharedState<D, A, U> {
 }
 
 impl<D: Domain, A, U: Authenticator> SharedState<D, A, U> {
-    pub(crate) async fn authenticate(
+    pub(crate) async fn authenticate_bearer(
         &self,
         headers: &HeaderMap,
     ) -> Result<Authentication, ProtocolError> {
@@ -110,6 +118,30 @@ impl<D: Domain, A, U: Authenticator> SharedState<D, A, U> {
             return Err(denied());
         }
         Ok(result)
+    }
+
+    pub(crate) async fn authenticate_with_session(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(Authentication, Option<crate::cookie_auth::SessionKey>), ProtocolError> {
+        if headers.contains_key(axum::http::header::AUTHORIZATION) {
+            return Ok((self.authenticate_bearer(headers).await?, None));
+        }
+        if let Some(sessions) = &self.cookie_sessions {
+            if let Some((key, identity)) = sessions.authenticate(headers)? {
+                return Ok((identity, Some(key)));
+            }
+        }
+        Err(failure(Code::Unauthorized, "authentication required"))
+    }
+
+    pub(crate) async fn authenticate(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<Authentication, ProtocolError> {
+        self.authenticate_with_session(headers)
+            .await
+            .map(|(identity, _)| identity)
     }
 }
 

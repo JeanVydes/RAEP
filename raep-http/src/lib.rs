@@ -18,10 +18,13 @@
 
 pub mod auth;
 mod commands;
+pub mod cookie_auth;
+mod cookie_session;
 pub mod router;
 pub mod sse;
 pub mod state;
 pub mod websocket;
 
+pub use cookie_auth::{CookieSecurity, CookieSessionPolicy, DEFAULT_COOKIE_NAME};
 pub use router::{reference_state, router, shared_state, WEBSOCKET_PROTOCOL};
 pub use state::{Shared, SharedState};

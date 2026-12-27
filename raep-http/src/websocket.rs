@@ -26,8 +26,9 @@ use tokio::{
     time::timeout,
 };
 
-const WRITE_DEADLINE: Duration = Duration::from_secs(5);
 mod admission;
+mod framing;
+use framing::{receive, send, write, WRITE_DEADLINE};
 #[cfg(test)]
 mod projection_tests;
 mod upgrade;
@@ -40,40 +41,6 @@ type BatchResult<D> = (
     tokio::time::Instant,
     Result<Vec<Envelope<Event<D>>>, ProtocolError>,
 );
-
-async fn write(socket: &mut WebSocket, message: Message) -> Result<(), ()> {
-    timeout(WRITE_DEADLINE, socket.send(message))
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())
-}
-
-async fn send<D: Domain, A, U>(
-    state: &Shared<D, A, U>,
-    socket: &mut WebSocket,
-    frame: &Frame<D>,
-) -> Result<(), ()> {
-    let text = state.codec.encode(frame).map_err(|_| ())?;
-    write(socket, Message::Text(text.into())).await
-}
-
-async fn receive<D: Domain, A, U>(
-    state: &Shared<D, A, U>,
-    socket: &mut WebSocket,
-) -> Result<Frame<D>, ()> {
-    loop {
-        match socket.recv().await.ok_or(())?.map_err(|_| ())? {
-            Message::Text(text) => {
-                return state
-                    .codec
-                    .decode_text::<D>(text.as_bytes())
-                    .map_err(|_| ())
-            }
-            Message::Ping(_) | Message::Pong(_) => continue,
-            Message::Close(_) | Message::Binary(_) => return Err(()),
-        }
-    }
-}
 
 struct Stream<D: Domain, A, U> {
     _reader: Reader<D, A, U>,
@@ -105,6 +72,7 @@ struct Completion<D: Domain> {
 struct Owner<D: Domain, A, U> {
     state: Shared<D, A, U>,
     context: ConnectionContext,
+    cookie_key: Option<crate::cookie_auth::SessionKey>,
     readers: BTreeMap<AttachmentId, Stream<D, A, U>>,
     events: JoinSet<BatchResult<D>>,
     commands: JoinSet<Completion<D>>,
@@ -125,7 +93,7 @@ where
     async fn drive(&mut self, socket: &mut WebSocket) -> Result<(), ()> {
         let mut timer = tokio::time::interval(Duration::from_millis(250));
         loop {
-            if self.context.check_live(now()).is_err() {
+            if self.cookie_revoked() || self.context.check_live(now()).is_err() {
                 return write(
                     socket,
                     Message::Close(Some(CloseFrame {
@@ -157,6 +125,15 @@ where
                 _=timer.tick()=>{},
             }
         }
+    }
+
+    fn cookie_revoked(&self) -> bool {
+        self.cookie_key.is_some_and(|k| {
+            self.state
+                .cookie_sessions
+                .as_ref()
+                .is_none_or(|s| !s.is_live(&k, now()))
+        })
     }
 
     fn pull(&mut self, id: AttachmentId) -> AbortHandle {

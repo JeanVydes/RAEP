@@ -24,7 +24,7 @@ where
     A: raep_ports::Authorizer<D::Resource> + Send + Sync + 'static,
     U: raep_ports::Authenticator + Send + Sync + 'static,
 {
-    Router::new()
+    let mut routes = Router::new()
         .route("/raep/v3/ws", get(websocket::upgrade::<D, A, U>))
         .route("/raep/v3/connection", delete(commands::release::<D, A, U>))
         .route("/raep/v3/info", get(commands::info::<D, A, U>))
@@ -32,7 +32,15 @@ where
         .route(
             "/raep/v3/sessions/{session_id}/events",
             get(sse::events::<D, A, U>),
-        )
+        );
+    if state.cookie_sessions.is_some() {
+        routes = routes.route(
+            "/raep/v3/session",
+            post(crate::cookie_session::create::<D, A, U>)
+                .delete(crate::cookie_session::delete::<D, A, U>),
+        );
+    }
+    routes
         .layer(DefaultBodyLimit::max(state.frame_bytes))
         .with_state(state)
 }
