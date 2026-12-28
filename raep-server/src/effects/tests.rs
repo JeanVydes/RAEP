@@ -1,4 +1,6 @@
 use super::*;
+use crate::operations::OperationError;
+use raep_ports::RuntimeError;
 mod defective;
 use raep_reference::{
     AdmissionEvidence, AgentId, AttachAccess, AttachRequest, AttachmentId, CapabilitySet, Content,
@@ -129,4 +131,75 @@ fn scoped_target_requires_selection_within_core_attach() {
     let negotiated = CapabilitySet::new();
     check_negotiated(&core, &negotiated).unwrap();
     assert!(check_negotiated(&Request::Attach(attach), &negotiated).is_err());
+}
+
+#[test]
+fn runtime_error_taxonomy_preserves_retryability_without_leaking_messages() {
+    use raep_reference::ReferenceDomain;
+    use raep_types::StandardErrorCode as Code;
+
+    let secret = "super-secret-internal-credential-xyz";
+    let cases = [
+        (
+            RuntimeError::Failed {
+                message: secret.into(),
+                retryable: true,
+            },
+            Code::BackendFailure,
+            "retryable",
+        ),
+        (
+            RuntimeError::Failed {
+                message: secret.into(),
+                retryable: false,
+            },
+            Code::BackendFailure,
+            "non-retryable",
+        ),
+        (
+            RuntimeError::Denied {
+                reason: secret.into(),
+            },
+            Code::Forbidden,
+            "not authorized",
+        ),
+        (
+            RuntimeError::Conflict {
+                reason: secret.into(),
+            },
+            Code::Conflict,
+            "rejects the operation",
+        ),
+        (
+            RuntimeError::OutcomeUnknown {
+                message: secret.into(),
+            },
+            Code::Indeterminate,
+            "not confirmed",
+        ),
+        (RuntimeError::Unsupported, Code::Unsupported, "unsupported"),
+        (
+            RuntimeError::InvalidIdentifier,
+            Code::MalformedRequest,
+            "identifier",
+        ),
+        (RuntimeError::NotFound, Code::NotFound, "not available"),
+    ];
+    for (err, expected_code, expected_hint) in cases {
+        let Response::Rejected(proto) = EffectFailure::from(err).into_response::<ReferenceDomain>()
+        else {
+            panic!("expected rejected response");
+        };
+        assert_eq!(proto.code, ErrorCode::Standard(expected_code));
+        assert!(
+            !proto.message.contains(secret),
+            "wire error leaked secret: {}",
+            proto.message
+        );
+        assert!(
+            proto.message.to_ascii_lowercase().contains(expected_hint),
+            "expected {expected_hint:?} in {:?}",
+            proto.message
+        );
+    }
 }

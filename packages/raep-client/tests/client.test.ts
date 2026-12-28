@@ -87,17 +87,24 @@ test("RaepClient.connect mints cookie session, validates domain, and iterates ev
       credentials: init?.credentials,
     });
     if (init?.method === "POST") {
-      return new Response(JSON.stringify({ expires_at_millis: 123456 }), { status: 201 });
+      return new Response(JSON.stringify({ expires_at_millis: 123456 }), {
+        status: 201,
+        headers: {
+          "set-cookie": "raep_session=tok123; HttpOnly; SameSite=Strict; Path=/raep/v3",
+        },
+      });
     }
     return new Response(null, { status: 204 });
   };
 
   const identity = { name: "example.domain", version: "1" };
+  let seenWsHeaders: Readonly<Record<string, string>> | undefined;
   const adapter: DomainAdapter<RaepConnection<string> & { closed: number }> = {
     identity,
     async connect(opts) {
       assert.equal(opts.httpBaseUrl, "https://daemon.example");
       assert.equal(opts.wsUrl, "wss://daemon.example/raep/v3/ws");
+      seenWsHeaders = opts.wsHeaders;
       return fakeConnection(identity, ["e1", "e2"]);
     },
   };
@@ -105,8 +112,13 @@ test("RaepClient.connect mints cookie session, validates domain, and iterates ev
   const client = await RaepClient.connect({
     endpoint: "https://daemon.example",
     token: "short-lived",
+    origin: "https://app.example",
     domain: adapter,
     fetchImpl,
+  });
+  assert.deepEqual(seenWsHeaders, {
+    cookie: "raep_session=tok123",
+    origin: "https://app.example",
   });
   assert.deepEqual(seen, [
     {
@@ -125,8 +137,57 @@ test("RaepClient.connect mints cookie session, validates domain, and iterates ev
   await client[Symbol.asyncDispose]();
   assert.equal(client.closed, 1);
 
-  await closeCookieSession("https://daemon.example", { fetchImpl });
+  await closeCookieSession("https://daemon.example", {
+    fetchImpl,
+    cookiePair: "raep_session=tok123",
+    origin: "https://app.example",
+  });
   assert.equal(seen[1]?.method, "DELETE");
+});
+
+test("bearer mode forwards Authorization header in Node and rejects browser runtimes", async () => {
+  const identity = { name: "example.domain", version: "1" };
+  let capturedHeaders: Readonly<Record<string, string>> | undefined;
+  const adapter: DomainAdapter<RaepConnection<string>> = {
+    identity,
+    async connect(opts) {
+      capturedHeaders = opts.wsHeaders;
+      return fakeConnection(identity, []);
+    },
+  };
+  const client = await RaepClient.connect({
+    endpoint: "http://127.0.0.1:8080",
+    token: "node-bearer-token-fixture",
+    auth: "bearer",
+    domain: adapter,
+  });
+  assert.deepEqual(capturedHeaders, { authorization: "Bearer node-bearer-token-fixture" });
+  await client.close();
+
+  const g = globalThis as { window?: unknown };
+  const prev = g.window;
+  g.window = {};
+  try {
+    await assert.rejects(
+      () =>
+        RaepClient.connect({
+          endpoint: "https://daemon.example",
+          token: "should-reject-in-browser",
+          auth: "bearer",
+          domain: adapter,
+        }),
+      (err: unknown) =>
+        err instanceof RaepClientError &&
+        err.kind === "configuration" &&
+        !err.message.includes("should-reject-in-browser"),
+    );
+  } finally {
+    if (prev === undefined) {
+      delete g.window;
+    } else {
+      g.window = prev;
+    }
+  }
 });
 
 test("nextDelivery and confirmProcessed preserve explicit post-application FIFO order", async () => {

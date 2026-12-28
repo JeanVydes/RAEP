@@ -1,4 +1,5 @@
 //! `Send`-preserving browser WebSocket carrier backed by a `spawn_local` owner.
+mod handshake;
 mod owner;
 
 use crate::WebError;
@@ -70,6 +71,19 @@ impl<D: Domain> BrowserCarrier<D> {
     /// `ready_rx` and causes the owner task to close the socket and detach
     /// every handler.
     pub async fn connect(url: String, limits: Limits) -> Result<Self, WebError> {
+        Self::connect_with_headers(url, limits, Vec::new()).await
+    }
+
+    /// Opens a WebSocket speaking `raep.v3` with an explicit allowlisted set
+    /// of upgrade headers (`cookie`, `origin`, `authorization`) for runtimes
+    /// that support header-bearing WebSocket handshakes (such as Node.js >= 22
+    /// Undici `WebSocket`). Browsers should continue using [`Self::connect`]
+    /// with `HttpOnly; SameSite=Strict` cookies.
+    pub async fn connect_with_headers(
+        url: String,
+        limits: Limits,
+        headers: Vec<(String, String)>,
+    ) -> Result<Self, WebError> {
         if !valid_ws_url(&url)
             || limits.max_frame_bytes == 0
             || limits.inbound_capacity == 0
@@ -87,7 +101,16 @@ impl<D: Domain> BrowserCarrier<D> {
         let owner_terminal = terminal.clone();
 
         wasm_bindgen_futures::spawn_local(async move {
-            drive_socket(url, limits, cmd_rx, inbound_tx, ready_tx, owner_terminal).await;
+            drive_socket(
+                url,
+                limits,
+                headers,
+                cmd_rx,
+                inbound_tx,
+                ready_tx,
+                owner_terminal,
+            )
+            .await;
         });
 
         ready_rx.await.map_err(|_| WebError::Transport)??;
