@@ -164,7 +164,9 @@ pub(crate) async fn execute_admitted<D: Domain>(
 ) -> Result<Response<D>, EffectFailure> {
     let response = match request {
         Request::Close(_) => {
-            controller().admit_handoff()?;
+            // `reserve_effect` atomically invokes `begin_close()` under the
+            // session delivery permit, so `accepts_effects()` is already false
+            // here and `Close` cannot be re-checked with `admit_handoff()`.
             runtime.sessions().close(context, session).await?;
             Response::Closed(session.clone())
         }

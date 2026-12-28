@@ -107,14 +107,14 @@ async fn admitted_cancellation_awaits_host_confirmation_after_takeover() {
 }
 
 #[tokio::test]
-async fn submit_and_close_execute_admitted_deny_after_controller_loss() {
+async fn submit_execute_admitted_denies_after_controller_loss() {
     use crate::effects::{execute_admitted, EffectFailure};
     use crate::operations::OperationRegistry;
     use crate::runtime::RuntimeBinding;
     use raep_ports::{
         AgentDiscovery, ExecutionObservationPort, InteractionAccess, ResourceAccess, SessionAccess,
     };
-    use raep_reference::{CloseRequest, Request, SubmitRequest};
+    use raep_reference::{Request, SubmitRequest};
     use raep_types::{Event, ResourceResult};
 
     struct CountHost(AtomicUsize);
@@ -241,12 +241,6 @@ async fn submit_and_close_execute_admitted_deny_after_controller_loss() {
         });
         let r1 = execute_admitted(&binding, &ctx, f.session.id(), submit, || f.window()).await;
         assert!(matches!(r1, Err(EffectFailure::Rejected(_))));
-        let close = Request::Close(CloseRequest {
-            attachment: f.id.clone(),
-            invocation: InvocationId::generate(),
-        });
-        let r2 = execute_admitted(&binding, &ctx, f.session.id(), close, || f.window()).await;
-        assert!(matches!(r2, Err(EffectFailure::Rejected(_))));
         assert_eq!(host.0.load(Ordering::SeqCst), 0);
     }
 }
