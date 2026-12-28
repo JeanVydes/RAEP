@@ -1,24 +1,24 @@
 # ADR: RAEP WASM Compatibility
 
-- **Status:** `implemented` (RAEP `#17`–`#20`, Norte `#26`–`#27`, ICR `#22`, North `#100`–`#101`, NorthExtensions `#37`; follow-up hardening applied)
-- **Date:** 2026-12-27 (updated after implementation and external audit)
+- **Status:** `implemented` (RAEP `#17`–`#20` + B4.2 Node/header carrier follow-up, Norte `#26`–`#27`, ICR `#22`, North `#100`–`#101` / `#105`, NorthExtensions `#37` / `#40`)
+- **Date:** 2026-12-27 (updated after B4.2 Node.js carrier and Block 5 reconciliation)
 - **Implemented Revisions:**
   - `Norte`: `95bfe9b5372b59f4d1dd6dadec898fbe987f56bd` (`norte-core` optional `runtime` feature)
   - `ICR`: `76ddc5d3b00b5104485d37567eaef8adf52c8ae5`
-  - `RAEP`: `e465f121023047a83b54970cef5dfe6a4d163579` (followed by this audit-remediation PR)
-  - `North`: `a36b96ef1680ce4dec8019e1cf9ce24467e8562f` (followed by `fix/wasm-delivery-and-ci`)
-  - `NorthExtensions`: `128d83e2add296745c6c07ae8a44d9d2e941095c`
+  - `RAEP`: `7cd44fcd61a0c5eef5947d3859ceac7e2beec274` (plus branch `feat/b4-2-node-and-b3-fencing`)
+  - `North`: `cd5969b3a599f9a499dcdb6da9df59942a39bf35` (plus PR `#105`)
+  - `NorthExtensions`: `e69031383cb927e5b9194211734b1bf0cc135cc9` (plus PR `#40`)
 - **Decisions Adopted:**
   1. **Option A** — North-free `@raep/client` + specialized `north-domain-wasm` / `@north/domain`.
   2. **Preserve `Carrier<D>: Send`** — `raep-web` isolates JS objects in a `spawn_local` owner task with bounded `futures-channel` ends, `CancelSafeRead`, zero `unsafe`, zero `tokio`.
   3. **Portable clock & RNG** — target-gated `web-time` in `raep-client` and `uuid/js` in `raep-types` on `wasm32` only (native builds unchanged).
-  4. **Opt-in cookie WebSocket auth** — `POST`/`DELETE /raep/v3/session` (`HttpOnly; SameSite=Strict; Path=/raep/v3[; Secure]`), exact `Origin` allowlist, SHA-256 session table, live WebSocket close code `4001`. `CookieSecurity::LoopbackHttp` strictly restricts non-HTTPS origins to loopback hosts (`localhost`, `127.0.0.1`, `[::1]`).
+  4. **Opt-in cookie WebSocket auth & Node.js header carrier** — `POST`/`DELETE /raep/v3/session` (`HttpOnly; SameSite=Strict; Path=/raep/v3[; Secure]`), exact `Origin` allowlist, SHA-256 session table, live WebSocket close code `4001`. `CookieSecurity::LoopbackHttp` restricts non-HTTPS origins to loopback hosts (`localhost`, `127.0.0.1`, `[::1]`). For Node.js >= 22, `BrowserCarrier::connect_with_headers` forwards an allowlisted header map (`cookie`, `origin`, `authorization`) via Undici `WebSocket` options, and `BrowserTimer` falls back to `globalThis.setTimeout`/`clearTimeout`.
   5. **Explicit post-application confirmation** — `RaepConnection` exposes single-reader `nextDelivery()` + `confirmProcessed(ackToken)` so events are confirmed strictly after application processing, in contiguous FIFO order.
 - **Known Open Gaps:**
-  - `wasm-opt` optimization pass not yet measured (current `north-domain-wasm` release `opt-level=z`, `lto=true`, `codegen-units=1` is `2,323,274` B raw / `528,089` B `gzip -9`).
-  - `@raep/client` and `@north/domain` are currently `private: true` (unpublished to npm/crates.io).
-  - Automated `.d.ts` schema codegen from `NorthDomain` Rust types is not yet implemented (`packages/north-domain/src/types.ts` is manually maintained, with full validation performed in Rust inside `north-domain-wasm`).
-  - `north-store-sql` retention parity and durable result recovery remain out of scope (Block 4).
+  - `wasm-opt` optimization pass is optional/external unless installed; raw and gzip artifact budgets are enforced in North CI.
+  - `@raep/client` and `@north/domain` remain `private: true` (unpublished to npm/crates.io).
+  - Real Node >= 22/24 and headless Chrome end-to-end tests against a real `northd` daemon live in `North` (`tests/wasm_node_interop.py`, `tests/wasm_interop.py`).
+  - `north-store-sql` retention parity remains out of scope.
 
 ---
 

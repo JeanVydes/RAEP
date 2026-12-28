@@ -46,11 +46,16 @@ jobs:
 
   ts-client:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ["22", "24"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: ${{ matrix.node-version }}
+      - name: Type-check @raep/client
+        run: npx --yes -p typescript@5.9 tsc -p packages/raep-client/tsconfig.json --noEmit
       - name: Run @raep/client unit tests
         run: node --test packages/raep-client/tests/client.test.ts
 

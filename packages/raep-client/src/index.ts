@@ -13,6 +13,7 @@ export type {
   ConnectOptions,
   DomainAdapter,
   DomainIdentity,
+  RaepAuthMode,
   RaepConnection,
   ReceivedDelivery,
   ResolvedConnectOptions,
@@ -70,23 +71,48 @@ function mapSessionStatus(status: number, action: string): RaepClientError {
   return new RaepClientError("transport", `${action} failed with HTTP ${status}`, { status });
 }
 
+function extractCookiePair(headers: Headers): string | undefined {
+  const withGetSet = headers as Headers & { getSetCookie?: () => string[] };
+  const raw =
+    typeof withGetSet.getSetCookie === "function"
+      ? withGetSet.getSetCookie()[0]
+      : (headers.get("set-cookie") ?? undefined);
+  if (raw === undefined) {
+    return undefined;
+  }
+  const pair = raw.split(";", 1)[0]?.trim();
+  return pair !== undefined && pair.includes("=") ? pair : undefined;
+}
+
+function isBrowserRuntime(): boolean {
+  return typeof (globalThis as { window?: unknown }).window !== "undefined";
+}
+
 /**
  * Exchanges a bearer token for an `HttpOnly; SameSite=Strict` RAEP session
- * cookie via `POST /raep/v3/session` before opening a browser WebSocket.
+ * cookie via `POST /raep/v3/session` before opening a WebSocket.
+ *
+ * In Node.js, the `Set-Cookie` name=value pair is returned so the caller can
+ * attach it to the WebSocket upgrade headers explicitly (never logged and never
+ * placed in the URL).
  */
 export async function openCookieSession(
   httpBaseUrl: string,
   token: string,
-  options?: { signal?: AbortSignal; fetchImpl?: typeof globalThis.fetch },
-): Promise<{ expiresAtMillis: number }> {
+  options?: { signal?: AbortSignal; fetchImpl?: typeof globalThis.fetch; origin?: string },
+): Promise<{ expiresAtMillis: number; cookiePair?: string }> {
   if (token.length === 0) {
     throw new RaepClientError("configuration", "session token must not be empty");
   }
   const fetchFn = options?.fetchImpl ?? globalThis.fetch;
+  const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+  if (options?.origin !== undefined) {
+    headers.origin = options.origin;
+  }
   const response = await fetchFn(`${httpBaseUrl}/raep/v3/session`, {
     method: "POST",
     credentials: "include",
-    headers: { authorization: `Bearer ${token}` },
+    headers,
     signal: options?.signal,
   });
   if (!response.ok) {
@@ -96,20 +122,36 @@ export async function openCookieSession(
   if (typeof body.expires_at_millis !== "number" || !Number.isFinite(body.expires_at_millis)) {
     throw new RaepClientError("protocol", "session response missing numeric expires_at_millis");
   }
-  return { expiresAtMillis: body.expires_at_millis };
+  const cookiePair = extractCookiePair(response.headers);
+  return cookiePair === undefined
+    ? { expiresAtMillis: body.expires_at_millis }
+    : { expiresAtMillis: body.expires_at_millis, cookiePair };
 }
 
 /**
- * Revokes the active browser session cookie via `DELETE /raep/v3/session`.
+ * Revokes the active session cookie via `DELETE /raep/v3/session`.
  */
 export async function closeCookieSession(
   httpBaseUrl: string,
-  options?: { signal?: AbortSignal; fetchImpl?: typeof globalThis.fetch },
+  options?: {
+    signal?: AbortSignal;
+    fetchImpl?: typeof globalThis.fetch;
+    cookiePair?: string;
+    origin?: string;
+  },
 ): Promise<void> {
   const fetchFn = options?.fetchImpl ?? globalThis.fetch;
+  const headers: Record<string, string> = {};
+  if (options?.cookiePair !== undefined) {
+    headers.cookie = options.cookiePair;
+  }
+  if (options?.origin !== undefined) {
+    headers.origin = options.origin;
+  }
   const response = await fetchFn(`${httpBaseUrl}/raep/v3/session`, {
     method: "DELETE",
     credentials: "include",
+    headers,
     signal: options?.signal,
   });
   if (!response.ok && response.status !== 204) {
@@ -146,13 +188,39 @@ export const RaepClient = {
     options: ConnectOptions & { readonly domain: DomainAdapter<TClient> },
   ): Promise<TClient> {
     const { httpBaseUrl, wsUrl } = resolveEndpoints(options.endpoint);
+    const authMode = options.auth ?? "cookie";
     const token = options.token;
-    const minted = token !== undefined;
-    if (token !== undefined) {
-      await openCookieSession(httpBaseUrl, token, {
+    let mintedCookie: string | undefined;
+    let wsHeaders: Record<string, string> | undefined;
+    if (authMode === "bearer") {
+      if (isBrowserRuntime()) {
+        throw new RaepClientError(
+          "configuration",
+          "bearer WebSocket authentication is supported in Node.js only; use cookie mode in browsers",
+        );
+      }
+      if (token === undefined || token.length === 0) {
+        throw new RaepClientError("configuration", "bearer auth requires a non-empty token");
+      }
+      wsHeaders = { authorization: `Bearer ${token}` };
+    } else if (token !== undefined) {
+      const minted = await openCookieSession(httpBaseUrl, token, {
         signal: options.signal,
         fetchImpl: options.fetchImpl,
+        origin: options.origin,
       });
+      mintedCookie = minted.cookiePair;
+      if (mintedCookie !== undefined || options.origin !== undefined) {
+        wsHeaders = {};
+        if (mintedCookie !== undefined) {
+          wsHeaders.cookie = mintedCookie;
+        }
+        if (options.origin !== undefined) {
+          wsHeaders.origin = options.origin;
+        }
+      }
+    } else if (options.origin !== undefined) {
+      wsHeaders = { origin: options.origin };
     }
     const resolved: ResolvedConnectOptions = {
       httpBaseUrl,
@@ -160,21 +228,27 @@ export const RaepClient = {
       signal: options.signal,
       maxFrameBytes: options.maxFrameBytes,
       connectTimeoutMs: options.connectTimeoutMs,
+      ...(wsHeaders === undefined ? {} : { wsHeaders }),
+    };
+    const cleanupSession = async () => {
+      if (authMode === "cookie" && token !== undefined) {
+        await closeCookieSession(httpBaseUrl, {
+          fetchImpl: options.fetchImpl,
+          cookiePair: mintedCookie,
+          origin: options.origin,
+        }).catch(() => {});
+      }
     };
     let client: TClient;
     try {
       client = await options.domain.connect(resolved);
     } catch (error) {
-      if (minted) {
-        await closeCookieSession(httpBaseUrl, { fetchImpl: options.fetchImpl }).catch(() => {});
-      }
+      await cleanupSession();
       throw error;
     }
     if (!sameDomain(client.domain, options.domain.identity)) {
       await client.close().catch(() => {});
-      if (minted) {
-        await closeCookieSession(httpBaseUrl, { fetchImpl: options.fetchImpl }).catch(() => {});
-      }
+      await cleanupSession();
       throw new RaepClientError(
         "domain_mismatch",
         `connected domain ${client.domain.name}@${client.domain.version} does not match expected ${options.domain.identity.name}@${options.domain.identity.version}`,

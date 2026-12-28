@@ -1,10 +1,11 @@
 //! Runtime calls made only after authorization and admission. These routines
 //! produce receipts, not synthetic execution observations.
 
+mod errors;
 mod retained;
 
-use crate::{operations::OperationError, runtime::RuntimeBinding};
-use raep_ports::{InvocationContext, RuntimeError};
+use crate::runtime::RuntimeBinding;
+use raep_ports::InvocationContext;
 use raep_types::{
     CapabilitySet, Domain, ErrorCode, ExecutionAccepted, InteractionRoute, ProtocolError, Request,
     ResourceRef, Response, SessionId, StandardCapability, StandardErrorCode,
@@ -76,49 +77,6 @@ pub(crate) async fn reconcile_invocation<D: Domain>(
 
 pub(crate) fn protocol_error(code: StandardErrorCode, message: &'static str) -> ProtocolError {
     ProtocolError::new(ErrorCode::Standard(code), message)
-}
-
-impl From<RuntimeError> for EffectFailure {
-    fn from(error: RuntimeError) -> Self {
-        use StandardErrorCode as Code;
-        let (code, message) = match error {
-            RuntimeError::ResultUnavailable { state } => return Self::retained_state(state),
-            RuntimeError::OutcomeUnknown { .. } => return Self::unknown_effect(),
-            RuntimeError::Unsupported => (Code::Unsupported, "runtime operation is unsupported"),
-            RuntimeError::InvalidIdentifier => (Code::MalformedRequest, "invalid identifier"),
-            RuntimeError::NotFound => (Code::NotFound, "target is not available"),
-            RuntimeError::Conflict { .. } => {
-                (Code::Conflict, "runtime state rejects the operation")
-            }
-            RuntimeError::Denied { .. } => (Code::Forbidden, "operation is not authorized"),
-            RuntimeError::Failed { .. } => (Code::BackendFailure, "runtime operation failed"),
-        };
-        Self::rejected(code, message)
-    }
-}
-
-impl From<OperationError> for EffectFailure {
-    fn from(error: OperationError) -> Self {
-        use StandardErrorCode as Code;
-        let (code, message) = match error {
-            OperationError::Runtime(error) => return error.into(),
-            OperationError::Output => return Self::unknown_effect(),
-            OperationError::Unknown => (Code::Unsupported, "operation contract is not registered"),
-            OperationError::Resource => (
-                Code::InvalidPrecondition,
-                "resource does not match the contract",
-            ),
-            OperationError::Capability => return Self::capability(),
-            OperationError::Input => (Code::MalformedRequest, "input does not match the contract"),
-            OperationError::InvalidSchema | OperationError::Duplicate => {
-                (Code::BackendFailure, "operation registry is invalid")
-            }
-            OperationError::Capacity => {
-                (Code::ResourceExhausted, "operation registry limit reached")
-            }
-        };
-        Self::rejected(code, message)
-    }
 }
 
 /// Domain resource references carried by content-bearing request types.
@@ -206,10 +164,14 @@ pub(crate) async fn execute_admitted<D: Domain>(
 ) -> Result<Response<D>, EffectFailure> {
     let response = match request {
         Request::Close(_) => {
+            // `reserve_effect` atomically invokes `begin_close()` under the
+            // session delivery permit, so `accepts_effects()` is already false
+            // here and `Close` cannot be re-checked with `admit_handoff()`.
             runtime.sessions().close(context, session).await?;
             Response::Closed(session.clone())
         }
         Request::Submit(request) => {
+            controller().admit_handoff()?;
             let execution = runtime
                 .execution()
                 .submit(context, session, request.message)
@@ -251,6 +213,7 @@ pub(crate) async fn execute_admitted<D: Domain>(
             Response::InteractionReceived(request.interaction)
         }
         Request::Steer(request) => {
+            controller().admit_handoff()?;
             let receipt = runtime
                 .steering()
                 .ok_or_else(EffectFailure::capability)?
@@ -262,6 +225,7 @@ pub(crate) async fn execute_admitted<D: Domain>(
             Response::Steered(receipt)
         }
         Request::StreamInput(request) => {
+            controller().admit_handoff()?;
             let receipt = runtime
                 .streaming_input()
                 .ok_or_else(EffectFailure::capability)?
@@ -272,13 +236,16 @@ pub(crate) async fn execute_admitted<D: Domain>(
             }
             Response::InputReceived(receipt)
         }
-        Request::Transfer(request) => Response::Transferred(
-            runtime
-                .content_transfer()
-                .ok_or_else(EffectFailure::capability)?
-                .transfer(context, &request)
-                .await?,
-        ),
+        Request::Transfer(request) => {
+            controller().admit_handoff()?;
+            Response::Transferred(
+                runtime
+                    .content_transfer()
+                    .ok_or_else(EffectFailure::capability)?
+                    .transfer(context, &request)
+                    .await?,
+            )
+        }
         Request::Discover(_)
         | Request::Attach(_)
         | Request::Detach(_)

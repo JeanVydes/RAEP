@@ -1,6 +1,6 @@
 //! Single `spawn_local` owner task holding the browser `WebSocket`, closures,
 //! and terminal-reason latch (first reason wins; never crowded out).
-use super::{map_codec, Limits, SUBPROTOCOL};
+use super::{handshake, map_codec, Limits, SUBPROTOCOL};
 use crate::{timer::BrowserTimer, WebError};
 use futures_channel::{mpsc, oneshot};
 use futures_util::{
@@ -87,15 +87,23 @@ fn signal(terminal: &Terminal, wake: &mut mpsc::Sender<()>, reason: TerminalReas
 pub(super) async fn drive_socket<D: Domain>(
     url: String,
     limits: Limits,
+    headers: Vec<(String, String)>,
     mut cmd_rx: mpsc::Receiver<Command>,
     mut inbound_tx: mpsc::Sender<Result<Frame<D>, WebError>>,
     mut ready_tx: oneshot::Sender<Result<(), WebError>>,
     terminal: Terminal,
 ) {
-    let socket = match WebSocket::new_with_str(&url, SUBPROTOCOL) {
+    let checked = match handshake::validate_headers(&headers) {
+        Ok(checked) => checked,
+        Err(err) => {
+            let _ = ready_tx.send(Err(err));
+            return;
+        }
+    };
+    let socket = match handshake::open_websocket(&url, &checked) {
         Ok(socket) => socket,
-        Err(_) => {
-            let _ = ready_tx.send(Err(WebError::Configuration));
+        Err(err) => {
+            let _ = ready_tx.send(Err(err));
             return;
         }
     };

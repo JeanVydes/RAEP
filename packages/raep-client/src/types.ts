@@ -7,17 +7,31 @@ export interface DomainIdentity {
 }
 
 /**
- * Browser session-cookie options passed to `DomainAdapter.connect`.
+ * Session authentication mode.
  *
- * WebSocket upgrades use the `HttpOnly; SameSite=Strict` cookie minted by
- * `POST /raep/v3/session`; bearer tokens are never placed in WebSocket URLs
- * or subprotocols.
+ * - `"cookie"` (default): exchanges `token` via `POST /raep/v3/session` for an
+ *   `HttpOnly; SameSite=Strict` cookie. In Node.js, the `Set-Cookie` pair is
+ *   extracted and forwarded via `wsHeaders` (never via URL or subprotocol).
+ * - `"bearer"`: Node.js-only direct `Authorization: Bearer <token>` header on
+ *   the WebSocket upgrade. Rejected in browser environments.
+ */
+export type RaepAuthMode = "cookie" | "bearer";
+
+/**
+ * Session options passed to `RaepClient.connect`.
+ *
+ * Bearer tokens are never placed in WebSocket URLs, query strings, or
+ * subprotocols.
  */
 export interface ConnectOptions {
   /** Base HTTP(S) or WS(S) RAEP endpoint (e.g. `https://daemon.example`). */
   readonly endpoint: string;
-  /** Optional short-lived bearer token used solely to mint a session cookie via `POST /raep/v3/session`. */
+  /** Optional bearer token used to mint a cookie session (or as a Node.js WS upgrade header when `auth === "bearer"`). */
   readonly token?: string;
+  /** Authentication mechanism (`"cookie"` by default). */
+  readonly auth?: RaepAuthMode;
+  /** Optional explicit `Origin` header for Node.js cookie-auth sessions. */
+  readonly origin?: string;
   /** Optional `AbortSignal` cancelling session minting or connection setup. */
   readonly signal?: AbortSignal;
   /** Optional `fetch` implementation override (primarily for tests). */
@@ -87,4 +101,6 @@ export interface ResolvedConnectOptions {
   readonly signal?: AbortSignal;
   readonly maxFrameBytes?: number;
   readonly connectTimeoutMs?: number;
+  /** Allowlisted upgrade headers for Node.js runtimes (`cookie`, `origin`, `authorization`). */
+  readonly wsHeaders?: Readonly<Record<string, string>>;
 }
